@@ -403,10 +403,11 @@ export function initModels(deps: ModelsDeps) {
 
   async function switchActiveModel(provider: string, model: string) {
     try {
+      const activeSid = (document.getElementById('topbarSessionTag')?.textContent || '').trim() || undefined;
       const res = await fetch('/api/provider', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ provider, model })
+        body: JSON.stringify({ provider, model, ...(activeSid ? { sessionId: activeSid } : {}) })
       });
       if (res.ok) {
         const data = await res.json();

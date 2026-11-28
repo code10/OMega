@@ -9,12 +9,16 @@ export class SessionManager {
   activeSessionId: string;
   sessions: Map<string, any>;
   locks: Map<string, Promise<any>>;
+  preferredProvider?: string;
+  preferredModel?: string;
 
   constructor(baseAgent: any) {
     this.defaultAgent = baseAgent;
     this.activeSessionId = baseAgent?.sessionId || 'session_1';
     this.sessions = new Map();
     this.locks = new Map();
+    this.preferredProvider = baseAgent?.config?.provider;
+    this.preferredModel = baseAgent?.config?.model;
     if (baseAgent?.sessionId) {
       this.sessions.set(baseAgent.sessionId, baseAgent);
     }
@@ -33,6 +37,9 @@ export class SessionManager {
   getAgent(sessionId?: string) {
     const resolvedId = sessionId || this.activeSessionId || this.defaultAgent.sessionId;
     if (!resolvedId || resolvedId === this.defaultAgent.sessionId) {
+      if (this.defaultAgent?.sessionId) {
+        this.sessions.set(this.defaultAgent.sessionId, this.defaultAgent);
+      }
       return this.defaultAgent;
     }
     if (this.sessions.has(resolvedId)) {
@@ -43,8 +50,8 @@ export class SessionManager {
 
     const isolated = new OMAgent({
       ...this.defaultAgent.options,
-      provider: this.defaultAgent.config.provider,
-      model: this.defaultAgent.config.model,
+      provider: this.preferredProvider || this.defaultAgent.config.provider,
+      model: this.preferredModel || this.defaultAgent.config.model,
       maxSteps: this.defaultAgent.config.maxSteps,
       temperature: this.defaultAgent.config.temperature,
       effort: this.defaultAgent.config.effort,
@@ -59,7 +66,15 @@ export class SessionManager {
     isolated.router = this.defaultAgent.router;
     isolated.config.security = this.defaultAgent.config.security;
     try {
-      isolated.resumeSession(resolvedId);
+      const resumed = isolated.resumeSession(resolvedId);
+      if (resumed?.provider && resumed.provider !== 'unknown') {
+        const savedModel = resumed.model && resumed.model !== 'unknown' ? resumed.model : undefined;
+        try {
+          isolated.setProvider(resumed.provider, savedModel);
+        } catch (_) {
+          // Keep current provider if previously saved provider is unavailable
+        }
+      }
     } catch (_) {
       // Fresh session if not yet on disk
     }
@@ -67,12 +82,39 @@ export class SessionManager {
     return isolated;
   }
 
+  private _isSessionEmptyAndIdle(sessionId: string): boolean {
+    if (!sessionId || this.locks.has(sessionId)) return false;
+    const ag = sessionId === this.defaultAgent.sessionId
+      ? this.defaultAgent
+      : this.sessions.get(sessionId);
+    if (!ag) return false;
+    const hasHistory = Array.isArray(ag.history) && ag.history.length > 0;
+    const hasAnswers = Array.isArray(ag.answers) && ag.answers.length > 0;
+    if (hasHistory || hasAnswers) return false;
+    try {
+      const saved = this.defaultAgent.memory?.listSessions?.() || [];
+      if (saved.some((s: any) => s.sessionId === sessionId)) return false;
+    } catch (_) { }
+    return true;
+  }
+
+  private _pruneEmptySession(sessionId?: string) {
+    if (!sessionId) return;
+    if (this._isSessionEmptyAndIdle(sessionId)) {
+      this.sessions.delete(sessionId);
+    }
+  }
+
   createNewSession(): { sessionId: string; agent: any } {
+    if (this.activeSessionId && this._isSessionEmptyAndIdle(this.activeSessionId)) {
+      return { sessionId: this.activeSessionId, agent: this.getAgent(this.activeSessionId) };
+    }
     let maxNum = 0;
     const fromDisk = this.defaultAgent.memory?.getNextSessionId?.() || 'session_1';
     const diskMatch = String(fromDisk).match(/^session_(\d+)$/);
     if (diskMatch) maxNum = Math.max(maxNum, parseInt(diskMatch[1], 10) - 1);
     for (const id of this.sessions.keys()) {
+      if (this._isSessionEmptyAndIdle(id)) continue;
       const m = String(id).match(/^session_(\d+)$/);
       if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
     }
@@ -83,8 +125,12 @@ export class SessionManager {
   }
 
   switchToSession(sessionId: string): { sessionId: string; agent: any; sessionData: any } {
+    const prevSessionId = this.activeSessionId;
     const targetAgent = this.getAgent(sessionId);
     this.activeSessionId = sessionId;
+    if (prevSessionId && prevSessionId !== sessionId) {
+      this._pruneEmptySession(prevSessionId);
+    }
     let sessionData: any = null;
     if (!this.locks.has(sessionId)) {
       try {
@@ -118,12 +164,12 @@ export class SessionManager {
     return res;
   }
 
-  setProvider(provider: string, model?: string) {
-    this.defaultAgent.setProvider(provider, model);
-    for (const sessionAgent of this.sessions.values()) {
-      if (sessionAgent !== this.defaultAgent) {
-        sessionAgent.setProvider(provider, model);
-      }
+  setProvider(provider: string, model?: string, targetSessionId?: string) {
+    this.preferredProvider = provider;
+    this.preferredModel = model;
+    const resolvedTarget = targetSessionId || this.activeSessionId || this.defaultAgent.sessionId;
+    if (resolvedTarget && !this.locks.has(resolvedTarget)) {
+      this.getAgent(resolvedTarget).setProvider(provider, model);
     }
   }
 

@@ -107,7 +107,10 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
     om: (fileConfig.providers?.om?.model || fileConfig.providers?.mock?.model || 'om-turbo').replace(/^om-mock-/, 'om-')
   };
 
-  let model = overrides.model || process.env.OM_MODEL || defaultModels[provider] || fileConfig.model || 'om-turbo';
+  const envModel = process.env.OM_MODEL && process.env.OM_MODEL.toLowerCase() !== 'auto'
+    ? process.env.OM_MODEL
+    : undefined;
+  let model = overrides.model || envModel || fileConfig.model || defaultModels[provider] || 'om-turbo';
   if (typeof model === 'string' && model.startsWith('om-mock-')) {
     model = model.replace('om-mock-', 'om-');
   }

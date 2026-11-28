@@ -32,35 +32,44 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
       return true;
     }
     try {
-      sessionManager.setProvider(provider, model);
-      const isDirectLocal = agent.config.provider === 'local';
-      if (isDirectLocal && agent.config.model && agent.config.model !== 'auto') {
-        agent.config.providers = {
-          ...agent.config.providers,
+      const targetSessionId = typeof data.sessionId === 'string' && data.sessionId.trim()
+        ? data.sessionId.trim()
+        : undefined;
+      sessionManager.setProvider(provider, model, targetSessionId);
+      const activeAgent = sessionManager.getAgent(targetSessionId);
+      const isDirectLocal = activeAgent.config.provider === 'local';
+      if (isDirectLocal && activeAgent.config.model && activeAgent.config.model !== 'auto') {
+        activeAgent.config.providers = {
+          ...activeAgent.config.providers,
           local: {
-            ...agent.config.providers?.local,
-            model: agent.config.model
+            ...activeAgent.config.providers?.local,
+            model: activeAgent.config.model
           }
         };
       }
       if (persistConfig) {
+        agent._ignoreWatchUntil = Date.now() + 1500;
         const patch: Record<string, any> = {
-          provider: agent.config.provider,
-          model: agent.config.model
+          provider: activeAgent.config.provider,
+          model: activeAgent.config.model
         };
-        if (isDirectLocal && agent.config.model && agent.config.model !== 'auto') {
+        if (isDirectLocal && activeAgent.config.model && activeAgent.config.model !== 'auto') {
           patch.providers = {
-            ...agent.config.providers,
+            ...activeAgent.config.providers,
             local: {
-              ...agent.config.providers?.local,
-              model: agent.config.model
+              ...activeAgent.config.providers?.local,
+              model: activeAgent.config.model
             }
           };
         }
         saveConfigPatch(patch, agent.config.rootDir);
       }
-      if (isDirectLocal && typeof (agent.provider as any)?.warmup === 'function') {
-        (agent.provider as any).warmup()
+      if (
+        isDirectLocal &&
+        sessionManager.locks.size === 0 &&
+        typeof (activeAgent.provider as any)?.warmup === 'function'
+      ) {
+        (activeAgent.provider as any).warmup()
           .then((warmedId?: string) => {
             if (warmedId) console.log(`[OMega Local] Model '${warmedId}' ready in memory.`);
           })
@@ -69,14 +78,14 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
       sendJson(res, 200, {
         success: true,
         name: 'OMega',
-        provider: agent.config.provider,
-        model: agent.config.model,
-        target: agent._getTarget(),
-        skillsCount: Array.isArray(agent.skills?.list?.()) ? agent.skills.list().length : undefined,
-        sessionId: agent.sessionId,
-        memoryDir: agent.config.memoryDir,
-        workspaceDir: agent.config.workspaceDir,
-        contextUsage: typeof agent.getContextUsage === 'function' ? agent.getContextUsage() : undefined
+        provider: activeAgent.config.provider,
+        model: activeAgent.config.model,
+        target: activeAgent._getTarget(),
+        skillsCount: Array.isArray(activeAgent.skills?.list?.()) ? activeAgent.skills.list().length : undefined,
+        sessionId: activeAgent.sessionId,
+        memoryDir: activeAgent.config.memoryDir,
+        workspaceDir: activeAgent.config.workspaceDir,
+        contextUsage: typeof activeAgent.getContextUsage === 'function' ? activeAgent.getContextUsage() : undefined
       });
     } catch (err: any) {
       sendJson(res, 400, { error: err.message });
@@ -227,6 +236,7 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
     }
 
     if (persistConfig && Object.keys(configPatch).length > 0) {
+      agent._ignoreWatchUntil = Date.now() + 1500;
       saveConfigPatch(configPatch, agent.config.rootDir);
     }
 
@@ -343,6 +353,7 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
 
     agent.config.routing = currentRouting;
     if (persistConfig) {
+      agent._ignoreWatchUntil = Date.now() + 1500;
       saveConfigPatch({ routing: currentRouting }, agent.config.rootDir);
     }
 
@@ -522,6 +533,7 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
 
     agent.config.security = sec;
     if (persistConfig) {
+      agent._ignoreWatchUntil = Date.now() + 1500;
       saveConfigPatch({ security: sec }, agent.config.rootDir);
     }
 

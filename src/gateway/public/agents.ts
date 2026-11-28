@@ -1262,11 +1262,33 @@ export function initAgents() {
           turnPrompts.push(latestPrompt);
         }
         const turnsCount = turnPrompts.length;
-        const promptPreviewHtml = turnsCount > 1
-          ? `<div class="agent-card-desc">${turnPrompts
-              .map((p, idx) => `<div><strong>${idx + 1}.</strong> ${escapeHtml(p.slice(0, 120))}</div>`)
-              .join('')}</div>`
-          : `<p class="agent-card-desc">${escapeHtml((turnPrompts[0] || s.prompt || '').slice(0, 140))}</p>`;
+        const PREVIEW_LIMIT = 3;
+        let promptPreviewHtml = '';
+        if (turnsCount > PREVIEW_LIMIT + 1) {
+          const headHtml = turnPrompts
+            .slice(0, PREVIEW_LIMIT)
+            .map((p, idx) => `<div class="checkpoint-turn-line"><strong>${idx + 1}.</strong> ${escapeHtml(p.slice(0, 120))}</div>`)
+            .join('');
+          const restCount = turnsCount - PREVIEW_LIMIT;
+          const restHtml = turnPrompts
+            .slice(PREVIEW_LIMIT)
+            .map((p, idx) => `<div class="checkpoint-turn-line"><strong>${idx + PREVIEW_LIMIT + 1}.</strong> ${escapeHtml(p.slice(0, 120))}</div>`)
+            .join('');
+          promptPreviewHtml = `
+            <div class="agent-card-desc">
+              ${headHtml}
+              <details class="checkpoint-turns-dropdown">
+                <summary class="checkpoint-turns-summary">Show ${restCount} more turn${restCount === 1 ? '' : 's'}</summary>
+                <div class="checkpoint-turns-body">${restHtml}</div>
+              </details>
+            </div>`;
+        } else if (turnsCount > 1) {
+          promptPreviewHtml = `<div class="agent-card-desc">${turnPrompts
+            .map((p, idx) => `<div class="checkpoint-turn-line"><strong>${idx + 1}.</strong> ${escapeHtml(p.slice(0, 120))}</div>`)
+            .join('')}</div>`;
+        } else {
+          promptPreviewHtml = `<p class="agent-card-desc">${escapeHtml((turnPrompts[0] || s.prompt || '').slice(0, 140))}</p>`;
+        }
 
         return `
           <div class="agent-card">

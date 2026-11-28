@@ -830,3 +830,43 @@
   overflow: auto;
   white-space: pre;
 }
+
+.checkpoint-turn-line {
+  line-height: 1.45;
+}
+
+.checkpoint-turns-dropdown {
+  margin-top: 6px;
+}
+
+.checkpoint-turns-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--accent-primary);
+  cursor: pointer;
+  user-select: none;
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  background: rgba(229, 169, 60, 0.1);
+  border: 1px solid rgba(229, 169, 60, 0.25);
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.checkpoint-turns-summary:hover {
+  background: rgba(229, 169, 60, 0.18);
+  border-color: var(--accent-primary);
+}
+
+.checkpoint-turns-body {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border-subtle);
+  max-height: 220px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}

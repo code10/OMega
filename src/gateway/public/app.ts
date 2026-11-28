@@ -250,10 +250,35 @@ document.addEventListener('DOMContentLoaded', () => {
   const configTable = byId('configTable');
   const modelsTable = byId('modelsTable');
 
-  let isStreaming = false;
-  let activeStreamAbortController: AbortController | null = null;
+  interface ActiveSessionStream {
+    sessionId: string;
+    userRow: HTMLElement | null;
+    agentRow: HTMLElement;
+    prompt: string;
+    abortController: AbortController;
+  }
+
+  const activeStreams = new Map<string, ActiveSessionStream>();
   const SEND_BTN_ICON = `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"></line><polyline points="12 5 19 12 12 19"></polyline></svg>`;
   const STOP_BTN_ICON = `<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" stroke="none"><rect x="5" y="5" width="14" height="14" rx="2"></rect></svg>`;
+
+  function getCurrentSessionId(): string {
+    return (topbarSessionTag?.textContent || '').trim() || 'session_1';
+  }
+
+  function isCurrentSessionStreaming(): boolean {
+    return activeStreams.has(getCurrentSessionId());
+  }
+
+  function syncCurrentSessionRunUI() {
+    const running = isCurrentSessionStreaming();
+    setSendBtnStopMode(running);
+    setRunControlsLocked(running);
+    if (!running) {
+      if (sendBtn) sendBtn.disabled = false;
+      updateSendBtnState();
+    }
+  }
 
   function setSendBtnStopMode(stopping: boolean) {
     if (!sendBtn) return;
@@ -272,15 +297,16 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   async function stopActiveGeneration() {
-    if (activeStreamAbortController) {
-      try { activeStreamAbortController.abort(); } catch (_) {}
-      activeStreamAbortController = null;
+    const sid = getCurrentSessionId();
+    const stream = activeStreams.get(sid);
+    if (stream) {
+      try { stream.abortController.abort(); } catch (_) {}
     }
     try {
       await fetch('/api/chat/stop', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: topbarSessionTag?.textContent?.trim() || undefined })
+        body: JSON.stringify({ sessionId: sid })
       });
     } catch (_) {
       // ignore network error during stop
@@ -667,13 +693,6 @@ document.addEventListener('DOMContentLoaded', () => {
     updateModelUsageBar
   });
 
-  let activeStreamDOM: {
-    sessionId: string;
-    userRow: HTMLElement | null;
-    agentRow: HTMLElement;
-    prompt: string;
-  } | null = null;
-
   const {
     loadSessions,
     clearChatPage,
@@ -690,7 +709,20 @@ document.addEventListener('DOMContentLoaded', () => {
     scrollToBottom,
     updateModelUsageBar,
     setServerContextUsage,
-    getActiveStream: () => activeStreamDOM,
+    getActiveStream: (sid?: string) => activeStreams.get(sid || getCurrentSessionId()) || null,
+    isSessionRunning: (sid: string) => activeStreams.has(sid),
+    onSessionChanged: (sid: string, preset?: { provider?: string; model?: string; target?: string; contextUsage?: any }) => {
+      if (preset && (preset.provider || preset.model)) {
+        applyStatusToUI({
+          provider: preset.provider,
+          model: preset.model,
+          target: preset.target,
+          sessionId: sid,
+          contextUsage: preset.contextUsage
+        });
+      }
+      syncCurrentSessionRunUI();
+    },
     clearAttachments: () => {
       attachedFiles = [];
       renderAttachedChips();
@@ -766,7 +798,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function setEffortDrawerOpen(isOpen: boolean) {
     if (!chatEffortToggle) return;
-    if (isOpen && isStreaming) return;
+    if (isOpen && isCurrentSessionStreaming()) return;
     chatEffortToggle.classList.toggle('open', isOpen);
     if (effortTriggerBtn) effortTriggerBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
     if (chatEffortOptions) chatEffortOptions.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
@@ -944,6 +976,10 @@ document.addEventListener('DOMContentLoaded', () => {
   // --------------------------------------------------------------------------
 
   function updateSendBtnState() {
+    if (isCurrentSessionStreaming()) {
+      setSendBtnStopMode(true);
+      return;
+    }
     const hasText = promptInput && promptInput.value.trim().length > 0;
     const hasFiles = attachedFiles.length > 0;
     if (sendBtn) {
@@ -1398,7 +1434,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   sendBtn.addEventListener('click', () => {
-    if (isStreaming) {
+    if (isCurrentSessionStreaming()) {
       stopActiveGeneration();
     } else {
       sendMessage();
@@ -1509,7 +1545,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     const text = promptInput.value.trim();
-    if ((!text && attachedFiles.length === 0) || isStreaming) return;
+    const activeSessionId = getCurrentSessionId();
+    if ((!text && attachedFiles.length === 0) || activeStreams.has(activeSessionId)) return;
 
     if (text === '/clear') {
       promptInput.value = '';
@@ -1547,10 +1584,7 @@ document.addEventListener('DOMContentLoaded', () => {
     renderAttachedChips();
     updateSendBtnState();
 
-    isStreaming = true;
-    activeStreamAbortController = new AbortController();
-    setSendBtnStopMode(true);
-    setRunControlsLocked(true);
+    const streamAbortController = new AbortController();
 
     // Append user message with attached chips
     const displayPrompt = text || (currentAttachments.length ? 'Attached file(s)' : '');
@@ -1558,17 +1592,23 @@ document.addEventListener('DOMContentLoaded', () => {
     const userRowEl = messagesContainer.lastElementChild as HTMLElement | null;
 
     // Create assistant message container
-    const { row, bubble } = createAgentMessageContainer();
+    const selectedModelName = (inputModelTag?.textContent || '').trim();
+    const selectedProviderRaw = (metaProvider?.textContent || '').trim().toLowerCase();
+    const selectedProvider = selectedProviderRaw === 'omega' ? 'om' : selectedProviderRaw;
+    const { row, bubble } = createAgentMessageContainer(selectedModelName || undefined);
     messagesContainer.appendChild(row);
     scrollToBottom();
 
-    const activeSessionId = (topbarSessionTag?.textContent || '').trim();
-    activeStreamDOM = {
+    const streamEntry: ActiveSessionStream = {
       sessionId: activeSessionId,
       userRow: userRowEl,
       agentRow: row,
-      prompt: displayPrompt
+      prompt: displayPrompt,
+      abortController: streamAbortController
     };
+    activeStreams.set(activeSessionId, streamEntry);
+    syncCurrentSessionRunUI();
+    void loadSessions();
 
     // Running badge
     const runningBadge = document.createElement('div');
@@ -1615,13 +1655,15 @@ document.addEventListener('DOMContentLoaded', () => {
         body: JSON.stringify({
           prompt: fullPrompt,
           ...(activeSessionId ? { sessionId: activeSessionId } : {}),
+          ...(selectedProvider ? { provider: selectedProvider } : {}),
+          ...(selectedModelName ? { model: selectedModelName } : {}),
           ...(multimodalAttachments.length > 0 ? { attachments: multimodalAttachments } : {}),
           ...(Number.isFinite(sliderTemp) ? { temperature: sliderTemp } : {}),
           effort: currentEffort,
           worktree: currentWorktree,
           planMode: currentPlanMode
         }),
-        signal: activeStreamAbortController?.signal
+        signal: streamAbortController.signal
       });
 
       if (!response.ok || !response.body) {
@@ -1650,7 +1692,7 @@ document.addEventListener('DOMContentLoaded', () => {
             payload = rawData;
           }
           handleAgentEvent(eventName, payload, bubble, runningBadge, streamState);
-          if (eventName === 'done' && payload?.contextUsage) {
+          if (eventName === 'done' && payload?.contextUsage && getCurrentSessionId() === activeSessionId) {
             setServerContextUsage(payload.contextUsage);
           }
           if (eventName === 'done' && payload?.worktree?.hasChanges) {
@@ -1825,15 +1867,13 @@ document.addEventListener('DOMContentLoaded', () => {
       bubble.appendChild(errBox);
     } finally {
       if (runningBadge && runningBadge.parentNode) runningBadge.remove();
-      activeStreamDOM = null;
-      activeStreamAbortController = null;
-      isStreaming = false;
-      setSendBtnStopMode(false);
-      sendBtn.disabled = false;
-      setRunControlsLocked(false);
-      promptInput.focus();
-      updateSendBtnState();
-      loadStatus();
+      if (activeStreams.get(activeSessionId) === streamEntry) {
+        activeStreams.delete(activeSessionId);
+      }
+      syncCurrentSessionRunUI();
+      if (getCurrentSessionId() === activeSessionId) {
+        promptInput.focus();
+      }
       loadSessions();
     }
   }

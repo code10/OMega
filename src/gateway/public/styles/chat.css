@@ -196,6 +196,20 @@
   border: 1px solid rgba(229, 169, 60, 0.4);
 }
 
+.session-running-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 1px 4px;
+  border-radius: var(--radius-xs);
+  background: rgba(52, 211, 153, 0.16);
+  color: #34d399;
+  border: 1px solid rgba(52, 211, 153, 0.4);
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
 .session-date {
   font-size: 0.68rem;
   color: var(--text-muted);
@@ -655,10 +669,9 @@ body.light-theme .message-row.user-msg .msg-bubble,
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 14px;
-  background: rgba(229, 169, 60, 0.1);
-  border: 1px solid rgba(229, 169, 60, 0.25);
-  border-radius: var(--radius-full);
+  padding: 4px 0;
+  background: transparent;
+  border: none;
   font-size: 0.78rem;
   color: var(--accent-primary);
   margin-bottom: 24px;

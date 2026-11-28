@@ -191,6 +191,9 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
 
       for (const [sid, sAgent] of inMemoryAgents) {
         if (!sid || seenIds.has(sid)) continue;
+        const isEmpty = (sAgent.history?.length || 0) === 0 && (sAgent.answers?.length || 0) === 0;
+        const isRunning = Boolean(sessionManager?.locks?.has(sid));
+        if (isEmpty && sid !== currentSessionId && !isRunning) continue;
         seenIds.add(sid);
         const match = sid.match(/^session_(\d+)$/);
         const num = match ? parseInt(match[1], 10) : Infinity;
@@ -254,6 +257,9 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
         sendJson(res, 200, {
           success: true,
           sessionId: switchedId,
+          provider: switchedAgent.config.provider,
+          model: switchedAgent.config.model,
+          target: switchedAgent._getTarget?.() || 'local',
           session: sessionData,
           contextUsage: typeof switchedAgent.getContextUsage === 'function' ? switchedAgent.getContextUsage() : undefined
         });

@@ -13,7 +13,9 @@ export interface SessionsDeps {
   updateModelUsageBar: () => void;
   setServerContextUsage?: (usage: any) => void;
   clearAttachments: () => void;
-  getActiveStream?: () => { sessionId: string; userRow: HTMLElement | null; agentRow: HTMLElement; prompt: string } | null;
+  getActiveStream?: (sessionId?: string) => { sessionId: string; userRow: HTMLElement | null; agentRow: HTMLElement; prompt: string } | null;
+  isSessionRunning?: (sessionId: string) => boolean;
+  onSessionChanged?: (sessionId: string, preset?: { provider?: string; model?: string; target?: string; contextUsage?: any }) => void;
 }
 
 export function initSessions(deps: SessionsDeps) {
@@ -30,7 +32,9 @@ export function initSessions(deps: SessionsDeps) {
     updateModelUsageBar,
     setServerContextUsage,
     clearAttachments,
-    getActiveStream
+    getActiveStream,
+    isSessionRunning,
+    onSessionChanged
   } = deps;
 
   async function loadSessions() {
@@ -68,8 +72,9 @@ export function initSessions(deps: SessionsDeps) {
 
     for (const s of filtered) {
       const isCurrent = s.sessionId === activeId;
+      const isRunning = Boolean(isSessionRunning?.(s.sessionId));
       const item = document.createElement('div');
-      item.className = `session-item ${isCurrent ? 'active' : ''}`;
+      item.className = `session-item ${isCurrent ? 'active' : ''}${isRunning ? ' running' : ''}`;
       item.dataset.sessionId = s.sessionId;
 
       const title = s.title || s.sessionId;
@@ -79,6 +84,7 @@ export function initSessions(deps: SessionsDeps) {
         <div class="session-item-left">
           <div class="session-title-row">
             <span class="session-name">${escapeHtml(title)}</span>
+            ${isRunning ? '<span class="session-running-pill">RUNNING</span>' : ''}
             ${isCurrent ? '<span class="session-active-pill">ACTIVE</span>' : ''}
           </div>
           <span class="session-date">${escapeHtml(dateStr || (s.isNew ? 'Fresh turn' : s.sessionId))}</span>
@@ -99,8 +105,15 @@ export function initSessions(deps: SessionsDeps) {
       });
       if (res.ok) {
         const data = await res.json();
-        if (topbarSessionTag) topbarSessionTag.textContent = data.session?.title || sessionId;
+        const resolvedId = data.session?.sessionId || sessionId;
+        if (topbarSessionTag) topbarSessionTag.textContent = data.session?.title || resolvedId;
         renderLoadedSession(data.session);
+        onSessionChanged?.(resolvedId, {
+          provider: data.provider || data.session?.provider,
+          model: data.model || data.session?.model,
+          target: data.target || data.session?.target,
+          contextUsage: data.contextUsage
+        });
         if (data.contextUsage !== undefined) {
           setServerContextUsage?.(data.contextUsage);
         }
@@ -112,10 +125,10 @@ export function initSessions(deps: SessionsDeps) {
   }
 
   function reattachActiveStreamIfMatching(session: any) {
-    const active = getActiveStream?.();
-    if (!active) return;
     const loadedId = String(session?.sessionId || topbarSessionTag?.textContent || '').trim();
-    if (!loadedId || active.sessionId !== loadedId) return;
+    if (!loadedId) return;
+    const active = getActiveStream?.(loadedId);
+    if (!active || active.sessionId !== loadedId) return;
 
     const welcome = messagesContainer.querySelector('.welcome-card');
     if (welcome) welcome.remove();
@@ -269,6 +282,7 @@ export function initSessions(deps: SessionsDeps) {
         </div>
       `;
       clearAttachments();
+      onSessionChanged?.(currentId);
       await loadSessions();
       syncContextUsage(data.contextUsage ?? null);
     } catch (_) {
@@ -286,13 +300,15 @@ export function initSessions(deps: SessionsDeps) {
     try {
       const res = await fetch('/api/reset', { method: 'POST' });
       const data = await res.json();
-      if (topbarSessionTag) topbarSessionTag.textContent = data.sessionId || 'session_1';
+      const newId = data.sessionId || 'session_1';
+      if (topbarSessionTag) topbarSessionTag.textContent = newId;
       messagesContainer.innerHTML = `
         <div class="welcome-card">
           <h2>New Session</h2>
           <p>Context reset.</p>
         </div>
       `;
+      onSessionChanged?.(newId);
       await loadSessions();
       syncContextUsage(data.contextUsage ?? null);
     } catch (_) { }
@@ -333,6 +349,7 @@ export function initSessions(deps: SessionsDeps) {
               </div>
             </div>
           `;
+          onSessionChanged?.(data.sessionId || 'session_1');
           await loadSessions();
           syncContextUsage(data.contextUsage ?? null);
         } else {

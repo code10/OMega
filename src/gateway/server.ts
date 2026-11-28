@@ -245,22 +245,23 @@ export async function startGateway(options: Record<string, any> = {}) {
 
     // 1. GET /api/status
     if (pathname === '/api/status' && req.method === 'GET') {
-      const skills = reqAgent.skills.list();
+      const activeAgent = reqSessionManager.getAgent();
+      const skills = activeAgent.skills.list();
       const status = {
         name: 'OMega',
-        version: reqAgent.config.version || '1.0.0',
-        provider: reqAgent.config.provider,
-        model: reqAgent.config.model,
-        target: reqAgent._getTarget(),
+        version: activeAgent.config.version || '1.0.0',
+        provider: activeAgent.config.provider,
+        model: activeAgent.config.model,
+        target: activeAgent._getTarget(),
         skillsCount: skills.length,
-        sessionId: reqAgent.sessionId,
+        sessionId: activeAgent.sessionId,
         activeSessions: reqSessionManager.sessions.size,
-        memoryDir: reqAgent.config.memoryDir,
-        workspaceDir: reqAgent.config.workspaceDir,
-        vectorStats: reqAgent.memory.getVectorStats(),
-        routingStats: reqAgent.router?.getStats(),
-        usageStats: reqAgent.usageStats,
-        contextUsage: typeof reqAgent.getContextUsage === 'function' ? reqAgent.getContextUsage() : undefined,
+        memoryDir: activeAgent.config.memoryDir,
+        workspaceDir: activeAgent.config.workspaceDir,
+        vectorStats: activeAgent.memory.getVectorStats(),
+        routingStats: activeAgent.router?.getStats(),
+        usageStats: activeAgent.usageStats,
+        contextUsage: typeof activeAgent.getContextUsage === 'function' ? activeAgent.getContextUsage() : undefined,
         authMode: authConfig.mode || 'local',
         user: authUser,
         timestamp: new Date().toISOString()
@@ -329,7 +330,7 @@ export async function startGateway(options: Record<string, any> = {}) {
     if (pathname === '/api/chat/stream' && req.method === 'POST') {
       const data: Record<string, any> | null = await readJsonBody(req, res);
       if (!data) return;
-      const { prompt, attachments, responseFormat, effort, worktree, temperature } = data;
+      const { prompt, attachments, responseFormat, effort, worktree, temperature, provider: reqProvider, model: reqModel } = data;
       const parsedEffort = effort === 'low' || effort === 'medium' || effort === 'high' ? effort : undefined;
       const parsedTemp = temperature !== undefined ? Number(temperature) : undefined;
       const validTemp = parsedTemp !== undefined && Number.isFinite(parsedTemp) && parsedTemp >= 0 && parsedTemp <= 2 ? parsedTemp : undefined;
@@ -364,6 +365,15 @@ export async function startGateway(options: Record<string, any> = {}) {
       heartbeatTimer.unref?.();
 
       await reqSessionManager.runExclusive(targetSessionId, async (sessionAgent: any) => {
+        if (typeof reqProvider === 'string' && reqProvider.trim()) {
+          const nextProv = reqProvider.trim();
+          const nextMod = typeof reqModel === 'string' && reqModel.trim() ? reqModel.trim() : undefined;
+          if (sessionAgent.config.provider !== nextProv || (nextMod && sessionAgent.config.model !== nextMod)) {
+            sessionAgent.setProvider(nextProv, nextMod);
+          }
+        } else if (typeof reqModel === 'string' && reqModel.trim() && sessionAgent.config.model !== reqModel.trim()) {
+          sessionAgent.setProvider(sessionAgent.config.provider, reqModel.trim());
+        }
         const onStepStart = (d: any) => sendEvent('step_start', d);
         const onThought = (d: any) => sendEvent('thought', d);
         const onToken = (d: any) => sendEvent('token', d);
@@ -450,7 +460,7 @@ export async function startGateway(options: Record<string, any> = {}) {
     if (pathname === '/api/chat' && req.method === 'POST') {
       const data: Record<string, any> | null = await readJsonBody(req, res);
       if (!data) return;
-      const { prompt, attachments, responseFormat, effort, worktree, temperature } = data;
+      const { prompt, attachments, responseFormat, effort, worktree, temperature, provider: reqProvider, model: reqModel } = data;
       const parsedEffort = effort === 'low' || effort === 'medium' || effort === 'high' ? effort : undefined;
       const parsedTemp = temperature !== undefined ? Number(temperature) : undefined;
       const validTemp = parsedTemp !== undefined && Number.isFinite(parsedTemp) && parsedTemp >= 0 && parsedTemp <= 2 ? parsedTemp : undefined;
@@ -465,6 +475,15 @@ export async function startGateway(options: Record<string, any> = {}) {
         let chatFinished = false;
         const chatAbort = new AbortController();
         const result = await reqSessionManager.runExclusive(targetSessionId, (sessionAgent: any) => {
+          if (typeof reqProvider === 'string' && reqProvider.trim()) {
+            const nextProv = reqProvider.trim();
+            const nextMod = typeof reqModel === 'string' && reqModel.trim() ? reqModel.trim() : undefined;
+            if (sessionAgent.config.provider !== nextProv || (nextMod && sessionAgent.config.model !== nextMod)) {
+              sessionAgent.setProvider(nextProv, nextMod);
+            }
+          } else if (typeof reqModel === 'string' && reqModel.trim() && sessionAgent.config.model !== reqModel.trim()) {
+            sessionAgent.setProvider(sessionAgent.config.provider, reqModel.trim());
+          }
           req.on('close', () => {
             if (!chatFinished) {
               chatAbort.abort(new Error('Client disconnected'));
