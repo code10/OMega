@@ -61,23 +61,23 @@ node bin/om.js service install               # Install 24/7 native OS service (s
 
 ## Use with Hugging Face
 
-Run any compatible Hugging Face model directly in OMega — locally with zero ports (`.safetensors` / `.onnx`) or routed through the **Hugging Face Inference Router**:
+Run any compatible Hugging Face model directly in OMega locally (`.safetensors` / `.onnx`) or routed through the **Hugging Face Inference Router**:
 
 ```bash
 # Auto-pull (or reuse an existing local copy) and chat locally
-npx omega-harness run hf:google/gemma-3-4b-it
+npx omega-harness run hf:google/gemma-4-26B-A4B-it
 
 # Launch the OMega Web UI Gateway pre-loaded with the model
-npx omega-harness run hf:google/gemma-3-4b-it --ui
+npx omega-harness run hf:google/gemma-4-31B-it --ui
 
 # Single-shot task execution
-npx omega-harness run hf:google/gemma-3-4b-it "Summarize this repository"
+npx omega-harness run hf:google/gemma-4-26B-A4B-it "Summarize this repository"
 
 # Route via Hugging Face Inference Router (cloud, requires HF_TOKEN)
-HF_TOKEN=hf_... npx omega-harness run hf:google/gemma-3-4b-it --cloud
+HF_TOKEN=hf_... npx omega-harness run hf:google/gemma-4-31B-it --cloud
 
 # Pre-download a model into ~/.cache/omega/models without launching
-npx omega-harness pull hf:google/gemma-3-4b-it
+npx omega-harness pull hf:google/gemma-4-26B-A4B-it
 ```
 
 For gated models (such as Gemma or Llama), accept the model license on Hugging Face and set `HF_TOKEN=hf_...` in your environment or `.env` (OMega also reads `~/.cache/huggingface/token` automatically).
