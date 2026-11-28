@@ -9,6 +9,14 @@ export { createProvider, ModelRouter } from './providers/index.js';
 export { BaseProvider } from './providers/base.js';
 export { startGateway } from './gateway/server.js';
 export { ModelService } from './modelService.js';
+export {
+  parseHuggingFaceModelRef,
+  pullHuggingFaceModel,
+  findExistingLocalHfModel,
+  getHuggingFaceToken,
+  getOmegaHfModelsRoot
+} from './huggingface.js';
+export type { HuggingFaceModelRef, HuggingFacePullProgress, HuggingFacePullResult } from './huggingface.js';
 export { runInitCommand } from './cli/init.js';
 export { WorkspaceSnapshotManager } from './snapshot.js';
 export { SessionReplay, ReplayProvider } from './replay.js';

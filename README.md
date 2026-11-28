@@ -16,6 +16,7 @@
 ## Table of Contents
 
 - [Quick Start](#quick-start)
+- [Use with Hugging Face](#use-with-hugging-face)
 - [Core Capabilities](#core-capabilities)
 - [Configuration](#configuration)
   - [Smart Routing, Hedging & RPM Spillover](#smart-routing-hedging--rpm-spillover)
@@ -58,6 +59,31 @@ node bin/om.js service install               # Install 24/7 native OS service (s
 
 ---
 
+## Use with Hugging Face
+
+Run any compatible Hugging Face model directly in OMega — locally with zero ports (`.safetensors` / `.onnx`) or routed through the **Hugging Face Inference Router**:
+
+```bash
+# Auto-pull (or reuse an existing local copy) and chat locally
+npx omega-harness run hf:google/gemma-3-4b-it
+
+# Launch the OMega Web UI Gateway pre-loaded with the model
+npx omega-harness run hf:google/gemma-3-4b-it --ui
+
+# Single-shot task execution
+npx omega-harness run hf:google/gemma-3-4b-it "Summarize this repository"
+
+# Route via Hugging Face Inference Router (cloud, requires HF_TOKEN)
+HF_TOKEN=hf_... npx omega-harness run hf:google/gemma-3-4b-it --cloud
+
+# Pre-download a model into ~/.cache/omega/models without launching
+npx omega-harness pull hf:google/gemma-3-4b-it
+```
+
+For gated models (such as Gemma or Llama), accept the model license on Hugging Face and set `HF_TOKEN=hf_...` in your environment or `.env` (OMega also reads `~/.cache/huggingface/token` automatically).
+
+---
+
 ## Core Capabilities
 
 - **Multi-Model Routing, Hedging & Local System 1**: `ModelRouter` (`src/providers/router.ts`) provides EWMA TTFT/latency-aware routing (`priority` / `latency` / `round_robin`), proactive `rpmGuard` concurrency & 60s RPM spillover, opt-in cloud speculative hedging, `adaptiveEffort` for fast TTFT, half-open circuit breakers with exponential backoff, RFC 9110 / `x-ratelimit-reset-*` header parsing, hardened SSE streams (`AbortSignal` + idle-timeout reader cancellation + Gateway `TCP_NODELAY` & keep-alive heartbeats), and automatic failover across Gemini, OpenAI, Anthropic, DeepSeek, Kimi, Qwen, GLM, LM Studio, vLLM, and `om`. `OMSystemOne` (`src/systemOne.ts`) provides hardware-adaptive complexity routing, risk gating, tool shortlisting, and self-heal triage.
@@ -78,10 +104,11 @@ node bin/om.js service install               # Install 24/7 native OS service (s
 Copy `.env.example` to `.env` to configure provider keys or local endpoints:
 
 ```ini
-# auto | gemini | openai | anthropic | deepseek | kimi | qwen | glm | lmstudio | vllm | om
+# auto | local | huggingface | gemini | openai | anthropic | deepseek | kimi | qwen | glm | lmstudio | vllm | om
 OM_PROVIDER=auto
 # OM_MODEL=gemini-3.8-flash
 
+HF_TOKEN=...
 GEMINI_API_KEY=...
 OPENAI_API_KEY=...
 ANTHROPIC_API_KEY=...

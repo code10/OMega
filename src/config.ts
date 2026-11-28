@@ -66,7 +66,8 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
     omega: 'om',
     moonshot: 'kimi',
     dashscope: 'qwen',
-    zhipu: 'glm'
+    zhipu: 'glm',
+    hf: 'huggingface'
   };
   if (providerAliases[provider]) {
     provider = providerAliases[provider];
@@ -88,6 +89,8 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
       provider = 'qwen';
     } else if (process.env.GLM_API_KEY || process.env.ZHIPU_API_KEY) {
       provider = 'glm';
+    } else if (process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || process.env.HUGGINGFACEHUB_API_TOKEN) {
+      provider = 'huggingface';
     } else {
       provider = 'om';
     }
@@ -101,6 +104,7 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
     kimi: fileConfig.providers?.kimi?.model || 'kimi-k2-0711-preview',
     qwen: fileConfig.providers?.qwen?.model || 'qwen-plus',
     glm: fileConfig.providers?.glm?.model || 'glm-4.5-flash',
+    huggingface: fileConfig.providers?.huggingface?.model || 'google/gemma-3-4b-it',
     local: fileConfig.providers?.local?.model || 'auto',
     vllm: process.env.VLLM_MODEL || fileConfig.providers?.vllm?.model || 'default',
     lmstudio: process.env.LMSTUDIO_MODEL || fileConfig.providers?.lmstudio?.model || 'local-model',

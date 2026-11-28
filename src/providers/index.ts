@@ -38,6 +38,14 @@ const GLM_SPEC: OpenAICompatSpec = {
   baseUrlEnvs: ['GLM_BASE_URL', 'ZHIPU_BASE_URL']
 };
 
+const HUGGINGFACE_SPEC: OpenAICompatSpec = {
+  canonical: 'huggingface',
+  defaultModel: 'google/gemma-3-4b-it',
+  defaultBaseUrl: 'https://router.huggingface.co/v1',
+  apiKeyEnvs: ['HF_TOKEN', 'HUGGINGFACE_API_KEY', 'HUGGINGFACEHUB_API_TOKEN'],
+  baseUrlEnvs: ['HF_BASE_URL', 'HUGGINGFACE_BASE_URL']
+};
+
 const OPENAI_COMPAT_PROVIDERS: Record<string, OpenAICompatSpec> = {
   deepseek: {
     canonical: 'deepseek',
@@ -52,6 +60,8 @@ const OPENAI_COMPAT_PROVIDERS: Record<string, OpenAICompatSpec> = {
   dashscope: QWEN_SPEC,
   glm: GLM_SPEC,
   zhipu: GLM_SPEC,
+  huggingface: HUGGINGFACE_SPEC,
+  hf: HUGGINGFACE_SPEC,
   lmstudio: {
     canonical: 'lmstudio',
     defaultModel: 'local-model',

@@ -36,7 +36,7 @@ export interface ModelCatalogEntry {
 }
 
 const COMPAT_SPECS: Record<
-  'deepseek' | 'kimi' | 'qwen' | 'glm',
+  'deepseek' | 'kimi' | 'qwen' | 'glm' | 'huggingface',
   {
     baseUrl: string;
     apiKeyEnvs: string[];
@@ -83,6 +83,17 @@ const COMPAT_SPECS: Record<
       { id: 'glm-4.5-flash', displayName: 'GLM-4.5 Flash (Free)', description: 'Free high-speed GLM-4.5 model by Zhipu AI' },
       { id: 'glm-4.5-air', displayName: 'GLM-4.5 Air', description: 'Balanced GLM-4.5 model by Zhipu AI' },
       { id: 'glm-4.5', displayName: 'GLM-4.5', description: 'Flagship GLM-4.5 model by Zhipu AI' }
+    ]
+  },
+  huggingface: {
+    baseUrl: 'https://router.huggingface.co/v1',
+    apiKeyEnvs: ['HF_TOKEN', 'HUGGINGFACE_API_KEY', 'HUGGINGFACEHUB_API_TOKEN'],
+    baseUrlEnvs: ['HF_BASE_URL', 'HUGGINGFACE_BASE_URL'],
+    fallback: [
+      { id: 'google/gemma-3-4b-it', displayName: 'Gemma 3 4B IT (HF Router)', description: 'Google Gemma 3 4B instruction-tuned via Hugging Face Inference Router' },
+      { id: 'Qwen/Qwen2.5-72B-Instruct', displayName: 'Qwen 2.5 72B Instruct (HF Router)', description: 'Qwen 2.5 72B via Hugging Face Inference Router' },
+      { id: 'meta-llama/Llama-3.3-70B-Instruct', displayName: 'Llama 3.3 70B Instruct (HF Router)', description: 'Meta Llama 3.3 70B via Hugging Face Inference Router' },
+      { id: 'deepseek-ai/DeepSeek-R1', displayName: 'DeepSeek R1 (HF Router)', description: 'DeepSeek R1 reasoning model via Hugging Face Inference Router' }
     ]
   }
 };
@@ -402,6 +413,7 @@ function getDefaultLocalModelScanRoots(): string[] {
     path.join(home, 'Desktop'),
     path.join(home, 'models'),
     path.join(home, 'Documents', 'models'),
+    path.join(home, '.cache', 'omega', 'models'),
     path.join(home, '.lmstudio', 'models'),
     path.join(home, '.cache', 'lm-studio', 'models'),
     path.join(process.cwd(), 'models')
@@ -1012,7 +1024,7 @@ export function listHardwareMatchedLocalModels(
 }
 
 export async function listCompatCloudModels(
-  provider: 'deepseek' | 'kimi' | 'qwen' | 'glm',
+  provider: 'deepseek' | 'kimi' | 'qwen' | 'glm' | 'huggingface',
   options: Record<string, any> = {}
 ): Promise<ModelCatalogEntry[]> {
   const config = options.config || loadConfig();

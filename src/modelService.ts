@@ -179,6 +179,10 @@ export class ModelService {
       case 'zhipu':
         return ModelService.listCompatCloudModels('glm', { ...options, config });
 
+      case 'huggingface':
+      case 'hf':
+        return ModelService.listCompatCloudModels('huggingface', { ...options, config });
+
       case 'lmstudio':
         return ModelService.listLMStudioModels({
           baseUrl: options.baseUrl || config.providers?.lmstudio?.baseUrl || process.env.LMSTUDIO_BASE_URL || 'http://127.0.0.1:1234/v1'
@@ -327,7 +331,7 @@ export class ModelService {
               ];
             }
           })(),
-          ...(['deepseek', 'kimi', 'qwen', 'glm'] as const).map((prov) =>
+          ...(['deepseek', 'kimi', 'qwen', 'glm', 'huggingface'] as const).map((prov) =>
             ModelService.listCompatCloudModels(prov, { config, onlyGenerative: true }).catch(() => [] as ModelCatalogEntry[])
           )
         );
@@ -372,7 +376,7 @@ export class ModelService {
     return fetchPromise;
   }
 
-  static async listCompatCloudModels(provider: 'deepseek' | 'kimi' | 'qwen' | 'glm', options: Record<string, any> = {}) {
+  static async listCompatCloudModels(provider: 'deepseek' | 'kimi' | 'qwen' | 'glm' | 'huggingface', options: Record<string, any> = {}) {
     return listCompatCloudCatalog(provider, options);
   }
 }

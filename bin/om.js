@@ -3,6 +3,11 @@ import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
 import { OMAgent } from '../dist/agent.js';
 import { ModelService } from '../dist/modelService.js';
+import {
+  parseHuggingFaceModelRef,
+  pullHuggingFaceModel,
+  getHuggingFaceToken
+} from '../dist/huggingface.js';
 import { startGateway } from '../dist/gateway/server.js';
 import { runInitCommand } from '../dist/cli/init.js';
 import { SessionReplay } from '../dist/replay.js';
@@ -197,6 +202,110 @@ async function main() {
     return;
   }
 
+  // Subcommand: pull (omega pull hf:<org>/<model>)
+  if (args[0] === 'pull') {
+    const modelArg = args[1];
+    if (!modelArg || modelArg.startsWith('-')) {
+      console.error(`${C.red}Usage: omega pull hf:<org>/<model> [--force]${C.reset}`);
+      process.exit(1);
+    }
+    const force = args.includes('--force') || args.includes('-f');
+    const ref = parseHuggingFaceModelRef(modelArg, { allowBareRepoId: true });
+    if (!ref) {
+      console.error(`${C.red}Invalid Hugging Face model '${modelArg}'. Expected: hf:<org>/<model> (e.g. hf:google/gemma-3-4b-it)${C.reset}`);
+      process.exit(1);
+    }
+    console.log(`${C.skyBlue}> Pulling ${C.bold}${ref.repoId}${C.reset}${C.skyBlue} from Hugging Face Hub...${C.reset}`);
+    try {
+      const pulled = await pullHuggingFaceModel(modelArg, {
+        force,
+        onProgress: (p) => {
+          const pct = p.totalBytes > 0 ? Math.min(100, Math.round((p.bytesDownloaded / p.totalBytes) * 100)) : 100;
+          const status = p.skipped ? 'cached' : `${pct}%`;
+          if (output.isTTY) {
+            output.write(`\r  [${p.index}/${p.totalFiles}] ${p.file} (${status})   `);
+            if (p.skipped || (p.totalBytes > 0 && p.bytesDownloaded >= p.totalBytes)) output.write('\n');
+          }
+        }
+      });
+      if (pulled.reusedExisting) {
+        console.log(`${C.green}✓ Already installed locally:${C.reset} ${pulled.id} (${C.dim}${pulled.dir}${C.reset})`);
+      } else {
+        console.log(`${C.green}✓ Ready:${C.reset} ${pulled.id} (${pulled.downloadedFiles.length} downloaded, ${pulled.skippedFiles.length} cached) -> ${C.dim}${pulled.dir}${C.reset}`);
+      }
+    } catch (err) {
+      console.error(`${C.red}x Pull failed:${C.reset} ${err.message}`);
+      process.exit(1);
+    }
+    return;
+  }
+
+  // Subcommand: run (omega run hf:<org>/<model> [--cloud|--router|--local] [--ui|--gateway] [prompt])
+  let launchGatewayAfterRun = false;
+  const runOverrides = {};
+  if (args[0] === 'run') {
+    args.shift();
+    const modelArg = args.shift();
+    if (!modelArg || modelArg.startsWith('-')) {
+      console.error(`${C.red}Usage: omega run hf:<org>/<model> [--cloud | --local] [--ui] [prompt]${C.reset}`);
+      process.exit(1);
+    }
+    const useCloudRouter = args.includes('--cloud') || args.includes('--router');
+    const forcePull = args.includes('--force') || args.includes('-f');
+    launchGatewayAfterRun = args.includes('--ui') || args.includes('--web') || args.includes('--gateway');
+    for (const flag of ['--cloud', '--router', '--local', '--ui', '--web', '--gateway', '--force', '-f']) {
+      let idx;
+      while ((idx = args.indexOf(flag)) !== -1) args.splice(idx, 1);
+    }
+
+    const hfRef = parseHuggingFaceModelRef(modelArg, { allowBareRepoId: true });
+    if (hfRef) {
+      if (useCloudRouter) {
+        if (!getHuggingFaceToken()) {
+          console.error(`${C.red}x HF_TOKEN is required for Hugging Face Inference Router (--cloud).${C.reset}`);
+          console.error(`${C.dim}  Set HF_TOKEN=hf_... in your environment or .env, or omit --cloud to run locally.${C.reset}`);
+          process.exit(1);
+        }
+        runOverrides.provider = 'huggingface';
+        runOverrides.model = hfRef.repoId;
+        console.log(`${C.skyBlue}> Routing ${C.bold}${hfRef.repoId}${C.reset}${C.skyBlue} via Hugging Face Inference Router${C.reset}`);
+      } else {
+        console.log(`${C.skyBlue}> Resolving ${C.bold}${hfRef.repoId}${C.reset}${C.skyBlue} for local zero-port execution...${C.reset}`);
+        try {
+          const pulled = await pullHuggingFaceModel(modelArg, {
+            force: forcePull,
+            onProgress: (p) => {
+              const pct = p.totalBytes > 0 ? Math.min(100, Math.round((p.bytesDownloaded / p.totalBytes) * 100)) : 100;
+              const status = p.skipped ? 'cached' : `${pct}%`;
+              if (output.isTTY) {
+                output.write(`\r  [${p.index}/${p.totalFiles}] ${p.file} (${status})   `);
+                if (p.skipped || (p.totalBytes > 0 && p.bytesDownloaded >= p.totalBytes)) output.write('\n');
+              }
+            }
+          });
+          if (pulled.reusedExisting) {
+            console.log(`${C.green}✓ Using local model:${C.reset} ${pulled.id} (${C.dim}${pulled.dir}${C.reset})`);
+          } else {
+            console.log(`${C.green}✓ Pulled local model:${C.reset} ${pulled.id} -> ${C.dim}${pulled.dir}${C.reset}`);
+          }
+          runOverrides.provider = 'local';
+          runOverrides.model = pulled.id;
+        } catch (err) {
+          console.error(`${C.red}x Failed to pull '${hfRef.repoId}':${C.reset} ${err.message}`);
+          process.exit(1);
+        }
+      }
+    } else {
+      runOverrides.provider = useCloudRouter ? 'huggingface' : 'local';
+      runOverrides.model = modelArg;
+    }
+
+    if (launchGatewayAfterRun) {
+      await startGateway(runOverrides);
+      return;
+    }
+  }
+
   // Subcommand: gateway
   if (args[0] === 'gateway' || args.includes('--gateway')) {
     await startGateway();
@@ -216,19 +325,23 @@ async function main() {
     console.log(`
 OMEGA (omega-harness) — Local-First Agent Harness CLI
 Usage:
-  npx omega-harness init [dir] Scaffold a new OMega project, template skills, and secure .env
-  om                           Start interactive agent REPL
-  om "<instruction>"           Run single task and exit
-  om models [provider]         List available models (e.g. local, all, gemini, gpt)
-  om gateway                   Start OM Web UI Gateway dashboard
-  om service <action>          Manage 24/7 native OS service (install|uninstall|status)
-  om --help                    Show this help
+  npx omega-harness init [dir]          Scaffold a new OMega project, template skills, and secure .env
+  omega run hf:<org>/<model>            Auto-pull & run a Hugging Face model locally (zero-port)
+  omega run hf:<org>/<model> --cloud    Run via Hugging Face Inference Router (requires HF_TOKEN)
+  omega run hf:<org>/<model> --ui       Pull/select model and launch OMega Web UI Gateway
+  omega pull hf:<org>/<model>           Download a Hugging Face model into OMega's local cache
+  om                                    Start interactive agent REPL
+  om "<instruction>"                    Run single task and exit
+  om models [provider]                  List available models (e.g. local, huggingface, all, gemini)
+  om gateway                            Start OM Web UI Gateway dashboard
+  om service <action>                   Manage 24/7 native OS service (install|uninstall|status)
+  om --help                             Show this help
 `);
     return;
   }
 
   // Parse inline flags (e.g. --provider openai)
-  const overrides = {};
+  const overrides = { ...runOverrides };
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--provider' && args[i + 1]) {
       overrides.provider = args[i + 1];

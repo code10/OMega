@@ -7,6 +7,7 @@
   "types": "dist/index.d.ts",
   "bin": {
     "OMega": "bin/om.js",
+    "omega": "bin/om.js",
     "om": "bin/om.js"
   },
   "files": [
