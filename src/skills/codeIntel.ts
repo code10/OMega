@@ -754,7 +754,8 @@ export const codeIntelSkills = [
       const res = await backend.spawn(tscExe, args, {
         cwd: workspaceDir,
         env: process.env,
-        timeoutMs: 60000
+        timeoutMs: 60000,
+        sandbox: { mode: 'off' }
       });
 
       const combined = `${res.stdout || ''}\n${res.stderr || ''}`.trim();

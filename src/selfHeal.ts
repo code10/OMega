@@ -84,7 +84,11 @@ export class OMSelfHealer {
    * Parse an Error or stack trace string and resolve workspace offending files.
    */
   static parseStackTrace(errorOrStack: Error | string, workspaceDir = process.cwd()): ParsedStackTrace {
-    const resolvedWs = path.resolve(workspaceDir || process.cwd());
+    const safeReal = (p: string) => {
+      const abs = path.resolve(p);
+      try { return fs.realpathSync(abs); } catch { return abs; }
+    };
+    const resolvedWs = safeReal(workspaceDir || process.cwd());
     const message = errorOrStack instanceof Error
       ? errorOrStack.message
       : String(errorOrStack || 'Unknown error').split(/\r?\n/)[0];
@@ -119,7 +123,7 @@ export class OMSelfHealer {
         }
       }
 
-      const filePath = path.resolve(rawLoc);
+      const filePath = safeReal(rawLoc);
       let sourcePath = filePath;
       const relFromWs = path.relative(resolvedWs, filePath);
       const inWorkspace = !relFromWs.startsWith('..') && !path.isAbsolute(relFromWs);

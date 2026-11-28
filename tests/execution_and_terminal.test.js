@@ -6,7 +6,7 @@ import path from 'node:path';
 import { OMAgent, DockerExecutionBackend, SSHExecutionBackend, createExecutionBackend, OMGitManager } from '../dist/index.js';
 
 test('Unified ExecutionBackend seam routes filesystem and process skills through custom backend', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omega-exec-seam-'));
+  const tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'omega-exec-seam-')));
   const memFiles = new Map();
   const recordedOps = [];
 

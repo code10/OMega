@@ -59,8 +59,11 @@ export async function handleGitRoutes(ctx: GitRouteContext): Promise<boolean> {
     }
     try {
       const wsDir = agent.config.workspaceDir || process.cwd();
+      const realWsDir = (() => {
+        try { return fs.realpathSync(wsDir); } catch { return path.resolve(wsDir); }
+      })();
       const safeAbs = resolveSafePath(rawFile, wsDir, { config: agent.config });
-      const rel = path.relative(path.resolve(wsDir), safeAbs).replace(/\\/g, '/');
+      const rel = path.relative(realWsDir, safeAbs).replace(/\\/g, '/');
       try {
         git._exec(['checkout', '--', rel]);
       } catch {

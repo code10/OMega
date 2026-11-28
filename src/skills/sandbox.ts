@@ -296,6 +296,12 @@ export function buildSandboxedCommand(
       '--die-with-parent',
       '--new-session'
     ];
+    if (backend === 'bwrap' && path.isAbsolute(executable)) {
+      const exeDir = path.dirname(executable);
+      if (exeDir && !['/usr/bin', '/bin', '/usr/local/bin'].includes(exeDir)) {
+        bwrapArgs.push('--ro-bind-try', exeDir, exeDir);
+      }
+    }
     if (!allowNetwork) {
       bwrapArgs.push('--unshare-net');
     }
