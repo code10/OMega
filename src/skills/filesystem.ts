@@ -68,7 +68,8 @@ export function assertWritablePath(resolvedTarget: string, context: SkillContext
     return;
   }
 
-  const baseName = path.basename(resolvedTarget).toLowerCase();
+  const normalizedTarget = resolveRealOrAbs(resolvedTarget);
+  const baseName = path.basename(normalizedTarget).toLowerCase();
   if (baseName === '.env' || baseName.startsWith('.env.')) {
     throw new Error(`Security violation: '${baseName}' is write-protected against self-modification.`);
   }
@@ -76,17 +77,17 @@ export function assertWritablePath(resolvedTarget: string, context: SkillContext
   const projectRoot = resolveRealOrAbs(context?.config?.rootDir || context?.config?.workspaceDir || process.cwd());
   const protectedFiles = ['om.config.json', 'package.json', 'package-lock.json']
     .map((f) => path.join(projectRoot, f));
-  if (protectedFiles.some((pf) => pf.toLowerCase() === resolvedTarget.toLowerCase())) {
+  if (protectedFiles.some((pf) => pf.toLowerCase() === normalizedTarget.toLowerCase())) {
     throw new Error(`Security violation: '${baseName}' is write-protected against self-modification.`);
   }
 
   const protectedDirs = ['src', '.git'].map((d) => path.join(projectRoot, d));
-  if (protectedDirs.some((pd) => isWithinRoot(resolvedTarget, pd))) {
-    throw new Error(`Security violation: Writing inside '${path.relative(projectRoot, resolvedTarget)}' is blocked to prevent self-modification.`);
+  if (protectedDirs.some((pd) => isWithinRoot(normalizedTarget, pd))) {
+    throw new Error(`Security violation: Writing inside '${path.relative(projectRoot, normalizedTarget)}' is blocked to prevent self-modification.`);
   }
 
   const skillsDir = resolveRealOrAbs(context?.config?.skillsDir || path.join(projectRoot, 'skills'));
-  if (isWithinRoot(resolvedTarget, skillsDir) && isExecutableSkillFilename(baseName)) {
+  if (isWithinRoot(normalizedTarget, skillsDir) && isExecutableSkillFilename(baseName)) {
     throw new Error(`Security violation: Writing executable skill '${baseName}' inside skillsDir is blocked to prevent self-modification.`);
   }
 }

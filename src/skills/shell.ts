@@ -338,7 +338,8 @@ export const shellSkills = [
       }
 
       const sandboxMode = security.sandbox?.mode;
-      if (security.sandbox?.strict || (sandboxMode && sandboxMode !== 'off')) {
+      const isLocalBackend = backend.name === 'local';
+      if (isLocalBackend && (security.sandbox?.strict || (sandboxMode && sandboxMode !== 'off'))) {
         const shellFlag = os.platform() === 'win32' ? '-Command' : '-c';
         try {
           const res = await backend.spawn(shell, [shellFlag, commandText], {

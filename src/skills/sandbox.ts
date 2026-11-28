@@ -39,6 +39,16 @@ function defaultBinaryProbe(bin: string): boolean {
     if (bin === 'wsl-bwrap') {
       execFileSync('wsl.exe', ['--exec', 'which', 'bwrap'], { stdio: 'ignore', timeout: 2000 });
       ok = true;
+    } else if (bin === 'bwrap' && process.platform === 'linux') {
+      execFileSync('bwrap', [
+        '--ro-bind', '/usr', '/usr',
+        '--ro-bind-try', '/bin', '/bin',
+        '--ro-bind-try', '/lib', '/lib',
+        '--ro-bind-try', '/lib64', '/lib64',
+        '--unshare-pid',
+        '--', '/bin/true'
+      ], { stdio: 'ignore', timeout: 2000 });
+      ok = true;
     } else if (path.isAbsolute(bin)) {
       ok = fs.existsSync(bin);
     } else {
@@ -54,6 +64,11 @@ function defaultBinaryProbe(bin: string): boolean {
 }
 
 export function toWslPath(winPath: string): string {
+  const direct = String(winPath || '').replace(/\\/g, '/');
+  const directMatch = direct.match(/^([A-Za-z]):\/(.*)$/);
+  if (directMatch) {
+    return `/mnt/${directMatch[1].toLowerCase()}/${directMatch[2]}`;
+  }
   const normalized = path.resolve(winPath).replace(/\\/g, '/');
   const match = normalized.match(/^([A-Za-z]):\/(.*)$/);
   if (!match) return normalized;
@@ -270,6 +285,7 @@ export function buildSandboxedCommand(
       '--ro-bind-try', '/lib', '/lib',
       '--ro-bind-try', '/lib64', '/lib64',
       '--ro-bind-try', '/etc', '/etc',
+      '--ro-bind-try', '/opt', '/opt',
       '--dev', '/dev',
       '--proc', '/proc',
       '--tmpfs', '/tmp',
@@ -383,14 +399,19 @@ export function buildSandboxedCommand(
   }
 
   if (backend === 'sandbox-exec') {
-    const escapedDir = workingDir.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const realWorkingDir = (() => {
+      try { return fs.realpathSync(workingDir); } catch { return workingDir; }
+    })();
+    const escapeSb = (p: string) => p.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const escapedDir = escapeSb(workingDir);
+    const escapedRealDir = escapeSb(realWorkingDir);
     const profileLines = [
       '(version 1)',
       '(deny default)',
       '(allow process-exec process-fork)',
       '(allow sysctl-read)',
-      '(allow file-read* (subpath "/System") (subpath "/usr") (subpath "/bin") (subpath "/Library") (subpath "/private/var") (subpath "/dev"))',
-      `(allow file-read* file-write* (subpath "${escapedDir}") (subpath "/tmp") (subpath "/private/tmp"))`,
+      '(allow file-read*)',
+      `(allow file-write* (subpath "${escapedDir}") (subpath "${escapedRealDir}") (subpath "/tmp") (subpath "/private/tmp") (subpath "/dev"))`,
       allowNetwork ? '(allow network*)' : '(deny network-outbound)'
     ];
     const profilePath = path.join(os.tmpdir(), `om-sandbox-${process.pid}-${Date.now()}.sb`);

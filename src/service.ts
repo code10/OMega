@@ -115,8 +115,13 @@ export function getServiceSpec(options: ServiceOptions = {}): ServiceSpec {
   const mode = options.mode === 'daemon' ? 'daemon' : 'gateway';
   const nodePath = options.nodePath || process.execPath;
   const cliPath = options.cliPath || path.resolve(process.cwd(), 'bin', 'om.js');
-  const workspaceDir = path.resolve(options.workspaceDir || process.cwd());
-  const memoryDir = path.resolve(options.memoryDir || path.join(workspaceDir, 'memory'));
+  const isWinAbs = (p: string) => /^[A-Za-z]:[\\/]/.test(p);
+  const workspaceDir = options.workspaceDir && isWinAbs(options.workspaceDir)
+    ? options.workspaceDir
+    : path.resolve(options.workspaceDir || process.cwd());
+  const memoryDir = options.memoryDir && isWinAbs(options.memoryDir)
+    ? options.memoryDir
+    : path.resolve(options.memoryDir || path.join(workspaceDir, 'memory'));
   const homeDir = options.homeDir || os.homedir();
 
   if (platform === 'darwin') {
