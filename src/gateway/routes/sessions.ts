@@ -10,6 +10,7 @@ export interface SessionRouteContext {
   pathname: string;
   agent: any;
   agentManager?: any;
+  sessionManager?: any;
 }
 
 function enrichPersistentSession(sessionData: any, sessionId: string, agentManager?: any): any {
@@ -49,7 +50,7 @@ function enrichPersistentSession(sessionData: any, sessionId: string, agentManag
 }
 
 export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boolean> {
-  const { req, res, pathname, agent, agentManager } = ctx;
+  const { req, res, pathname, agent, agentManager, sessionManager } = ctx;
 
   // POST /api/sessions/:id/fork
   const forkMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/);
@@ -146,6 +147,15 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
 
   // POST /api/reset
   if (pathname === '/api/reset' && req.method === 'POST') {
+    if (sessionManager?.createNewSession) {
+      const { sessionId: newId, agent: newAgent } = sessionManager.createNewSession();
+      sendJson(res, 200, {
+        success: true,
+        sessionId: newId,
+        contextUsage: typeof newAgent.getContextUsage === 'function' ? newAgent.getContextUsage() : undefined
+      });
+      return true;
+    }
     agent.reset();
     sendJson(res, 200, {
       success: true,
@@ -157,10 +167,11 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
 
   // POST /api/clear or POST /api/sessions/clear
   if ((pathname === '/api/clear' || pathname === '/api/sessions/clear') && req.method === 'POST') {
-    const cleared = agent.clearCurrentSession();
+    const activeAgent = sessionManager?.getAgent ? sessionManager.getAgent() : agent;
+    const cleared = activeAgent.clearCurrentSession();
     sendJson(res, 200, {
       ...cleared,
-      contextUsage: typeof agent.getContextUsage === 'function' ? agent.getContextUsage() : undefined
+      contextUsage: typeof activeAgent.getContextUsage === 'function' ? activeAgent.getContextUsage() : undefined
     });
     return true;
   }
@@ -170,27 +181,36 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
     try {
       /** @type {Array<Record<string, any>>} */
       const sessions = agent.memory.listSessions();
-      const hasCurrent = sessions.some((s: any) => s.sessionId === agent.sessionId);
-      if (!hasCurrent && agent.sessionId) {
-        const match = agent.sessionId.match(/^session_(\d+)$/);
+      const currentSessionId = sessionManager?.activeSessionId || agent.sessionId;
+      const seenIds = new Set(sessions.map((s: any) => s.sessionId));
+
+      // Include all in-memory / running sessions from SessionManager so new or active sessions never disappear
+      const inMemoryAgents: Array<[string, any]> = sessionManager?.sessions
+        ? Array.from(sessionManager.sessions.entries())
+        : (agent.sessionId ? [[agent.sessionId, agent]] : []);
+
+      for (const [sid, sAgent] of inMemoryAgents) {
+        if (!sid || seenIds.has(sid)) continue;
+        seenIds.add(sid);
+        const match = sid.match(/^session_(\d+)$/);
         const num = match ? parseInt(match[1], 10) : Infinity;
         sessions.push({
-          file: `${agent.sessionId}.json`,
-          sessionId: agent.sessionId,
+          file: `${sid}.json`,
+          sessionId: sid,
           sessionNumber: num,
           timestamp: new Date().toISOString(),
-          provider: agent.config.provider,
-          model: agent.config.model,
-          target: agent._getTarget(),
-          historyLength: agent.history?.length || 0,
-          answersCount: agent.answers?.length || 0,
-          firstTask: agent.history?.[0]?.content || '(New conversation)',
-          latestAnswer: agent.answers?.slice(-1)[0]?.answer || '',
-          isCurrent: true,
-          isNew: (agent.history?.length || 0) === 0
+          provider: sAgent.config.provider,
+          model: sAgent.config.model,
+          target: sAgent._getTarget?.() || 'local',
+          historyLength: sAgent.history?.length || 0,
+          answersCount: sAgent.answers?.length || 0,
+          firstTask: sAgent.history?.[0]?.content || '(New conversation)',
+          latestAnswer: sAgent.answers?.slice(-1)[0]?.answer || '',
+          isCurrent: sid === currentSessionId,
+          isNew: (sAgent.history?.length || 0) === 0
         });
-        sessions.sort((a: any, b: any) => a.sessionNumber - b.sessionNumber);
       }
+      sessions.sort((a: any, b: any) => a.sessionNumber - b.sessionNumber);
       if (agentManager) {
         const sessionNameMap = new Map<string, string>();
         if (agentManager.persistentAgents) {
@@ -211,7 +231,7 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
           }
         }
       }
-      sendJson(res, 200, { success: true, currentSessionId: agent.sessionId, sessions });
+      sendJson(res, 200, { success: true, currentSessionId, sessions });
     } catch (err: any) {
       sendJson(res, 500, { success: false, error: err.message });
     }
@@ -228,6 +248,17 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
       return true;
     }
     try {
+      if (sessionManager?.switchToSession) {
+        const { sessionId: switchedId, agent: switchedAgent, sessionData: rawData } = sessionManager.switchToSession(sessionId);
+        const sessionData = enrichPersistentSession(rawData, switchedId, agentManager);
+        sendJson(res, 200, {
+          success: true,
+          sessionId: switchedId,
+          session: sessionData,
+          contextUsage: typeof switchedAgent.getContextUsage === 'function' ? switchedAgent.getContextUsage() : undefined
+        });
+        return true;
+      }
       const sessionData = enrichPersistentSession(agent.resumeSession(sessionId), sessionId, agentManager);
       sendJson(res, 200, {
         success: true,
@@ -244,7 +275,9 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
   // POST /api/sessions/reset-counter or /api/sessions/clear-all
   if ((pathname === '/api/sessions/reset-counter' || pathname === '/api/sessions/clear-all') && req.method === 'POST') {
     try {
-      const resetRes = agent.resetSessionCounter();
+      const resetRes = sessionManager?.resetAllSessions
+        ? sessionManager.resetAllSessions()
+        : agent.resetSessionCounter();
       sendJson(res, 200, {
         ...resetRes,
         contextUsage: typeof agent.getContextUsage === 'function' ? agent.getContextUsage() : undefined

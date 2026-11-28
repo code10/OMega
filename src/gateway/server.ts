@@ -329,8 +329,10 @@ export async function startGateway(options: Record<string, any> = {}) {
     if (pathname === '/api/chat/stream' && req.method === 'POST') {
       const data: Record<string, any> | null = await readJsonBody(req, res);
       if (!data) return;
-      const { prompt, attachments, responseFormat, effort, worktree } = data;
+      const { prompt, attachments, responseFormat, effort, worktree, temperature } = data;
       const parsedEffort = effort === 'low' || effort === 'medium' || effort === 'high' ? effort : undefined;
+      const parsedTemp = temperature !== undefined ? Number(temperature) : undefined;
+      const validTemp = parsedTemp !== undefined && Number.isFinite(parsedTemp) && parsedTemp >= 0 && parsedTemp <= 2 ? parsedTemp : undefined;
       const useWorktree = worktree === true;
       const targetSessionId = data.sessionId || req.headers['x-session-id'];
       if (!prompt) {
@@ -405,6 +407,7 @@ export async function startGateway(options: Record<string, any> = {}) {
             attachments,
             responseFormat,
             ...(parsedEffort ? { effort: parsedEffort } : {}),
+            ...(validTemp !== undefined ? { temperature: validTemp } : {}),
             ...(useWorktree ? { worktree: true } : {}),
             ...(data.planMode === true ? { planMode: true } : {}),
             signal: streamAbort.signal,
@@ -447,8 +450,10 @@ export async function startGateway(options: Record<string, any> = {}) {
     if (pathname === '/api/chat' && req.method === 'POST') {
       const data: Record<string, any> | null = await readJsonBody(req, res);
       if (!data) return;
-      const { prompt, attachments, responseFormat, effort, worktree } = data;
+      const { prompt, attachments, responseFormat, effort, worktree, temperature } = data;
       const parsedEffort = effort === 'low' || effort === 'medium' || effort === 'high' ? effort : undefined;
+      const parsedTemp = temperature !== undefined ? Number(temperature) : undefined;
+      const validTemp = parsedTemp !== undefined && Number.isFinite(parsedTemp) && parsedTemp >= 0 && parsedTemp <= 2 ? parsedTemp : undefined;
       const useWorktree = worktree === true;
       const targetSessionId = data.sessionId || req.headers['x-session-id'];
       if (!prompt) {
@@ -470,6 +475,7 @@ export async function startGateway(options: Record<string, any> = {}) {
             attachments,
             responseFormat,
             ...(parsedEffort ? { effort: parsedEffort } : {}),
+            ...(validTemp !== undefined ? { temperature: validTemp } : {}),
             ...(useWorktree ? { worktree: true } : {}),
             ...(data.planMode === true ? { planMode: true } : {}),
             signal: chatAbort.signal
@@ -517,7 +523,7 @@ export async function startGateway(options: Record<string, any> = {}) {
     }
 
     // 6e-6g & 7 & 7b: Session, Replay, Compare, Reset, Clear routes
-    if (await handleSessionRoutes({ req, res, pathname, agent: reqAgent, agentManager: reqAgentManager })) return;
+    if (await handleSessionRoutes({ req, res, pathname, agent: reqAgent, agentManager: reqAgentManager, sessionManager: reqSessionManager })) return;
 
     // 6h. Workspace Snapshots & Rollback (/api/snapshots)
     if (pathname === '/api/snapshots' && req.method === 'GET') {

@@ -13,6 +13,7 @@ export interface SessionsDeps {
   updateModelUsageBar: () => void;
   setServerContextUsage?: (usage: any) => void;
   clearAttachments: () => void;
+  getActiveStream?: () => { sessionId: string; userRow: HTMLElement | null; agentRow: HTMLElement; prompt: string } | null;
 }
 
 export function initSessions(deps: SessionsDeps) {
@@ -28,7 +29,8 @@ export function initSessions(deps: SessionsDeps) {
     scrollToBottom,
     updateModelUsageBar,
     setServerContextUsage,
-    clearAttachments
+    clearAttachments,
+    getActiveStream
   } = deps;
 
   async function loadSessions() {
@@ -109,6 +111,30 @@ export function initSessions(deps: SessionsDeps) {
     }
   }
 
+  function reattachActiveStreamIfMatching(session: any) {
+    const active = getActiveStream?.();
+    if (!active) return;
+    const loadedId = String(session?.sessionId || topbarSessionTag?.textContent || '').trim();
+    if (!loadedId || active.sessionId !== loadedId) return;
+
+    const welcome = messagesContainer.querySelector('.welcome-card');
+    if (welcome) welcome.remove();
+
+    const hist = Array.isArray(session?.history) ? session.history : [];
+    const lastHistMsg = hist.length > 0 ? hist[hist.length - 1] : null;
+    const alreadyHasPrompt =
+      lastHistMsg?.role === 'user' &&
+      String(lastHistMsg.content || '').trim() === active.prompt.trim();
+
+    if (active.userRow && !alreadyHasPrompt) {
+      messagesContainer.appendChild(active.userRow);
+    }
+    if (active.agentRow) {
+      messagesContainer.appendChild(active.agentRow);
+    }
+    scrollToBottom();
+  }
+
   function renderLoadedSession(session: any) {
     messagesContainer.innerHTML = '';
     if (!session || !session.history || session.history.length === 0) {
@@ -137,6 +163,7 @@ export function initSessions(deps: SessionsDeps) {
         }
         appendCopyAction(bubble, () => session.finalResponse, session.timestamp);
       }
+      reattachActiveStreamIfMatching(session);
       return;
     }
 
@@ -209,6 +236,7 @@ export function initSessions(deps: SessionsDeps) {
         appendCopyAction(bubble, () => msg.content || '', msg.timestamp || session.timestamp);
       }
     }
+    reattachActiveStreamIfMatching(session);
     scrollToBottom();
     updateModelUsageBar();
   }
@@ -297,8 +325,12 @@ export function initSessions(deps: SessionsDeps) {
           if (topbarSessionTag) topbarSessionTag.textContent = data.sessionId || 'session_1';
           messagesContainer.innerHTML = `
             <div class="welcome-card">
-              <h2>New Session</h2>
-              <p>Context reset. All previous sessions cleared.</p>
+              ${OMEGA_WORDMARK_HTML}
+              <p>A local-first framework for building and running AI agents.</p>
+              <div class="welcome-submeta">
+                <span>Zero-friction deployment</span>
+                <span class="welcome-version">v1.0.0</span>
+              </div>
             </div>
           `;
           await loadSessions();

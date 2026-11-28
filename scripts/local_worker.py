@@ -10,6 +10,7 @@ with ZERO HTTP ports and automatic hardware adaptation on any machine:
   - CPU-only PC -> multi-threaded CPU execution
 """
 
+import datetime
 import gc
 import json
 import os
@@ -89,6 +90,7 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
     if STATE["model"] is not None:
         STATE["model"] = None
         STATE["tokenizer"] = None
+        STATE["processor"] = None
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -103,7 +105,7 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
         "trust_remote_code": True,
     }
 
-    device_desc = f"CPU ({hw['cpu_threads']} threads)"
+    device_desc = f"CPU ({hw['cpu_threads']} physical cores)"
     use_mps = False
 
     if hw["cuda"]:
@@ -113,7 +115,6 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
             load_kwargs["device_map"] = "auto"
             device_desc = f"CUDA GPU ({vram_gb} GB VRAM, full precision)"
         else:
-            # Try 4-bit quantization when VRAM is smaller than full weights
             bnb_available = False
             try:
                 import bitsandbytes  # noqa: F401
@@ -140,7 +141,7 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
                 device_desc = f"CUDA GPU + RAM offload ({vram_gb} GB VRAM)"
             else:
                 load_kwargs["dtype"] = torch.float32
-                device_desc = f"CPU ({hw['cpu_threads']} threads; GPU VRAM {vram_gb} GB too small)"
+                device_desc = f"CPU ({hw['cpu_threads']} physical cores; GPU VRAM {vram_gb} GB too small)"
     elif hw["mps"]:
         load_kwargs["dtype"] = torch.float16
         use_mps = True
@@ -152,13 +153,74 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
 
     emit({"id": req_id, "type": "status", "message": f"Loading '{model_id}' on {device_desc}..."})
 
-    tokenizer = AutoTokenizer.from_pretrained(abs_dir, trust_remote_code=True)
-    try:
-        model = AutoModelForCausalLM.from_pretrained(abs_dir, **load_kwargs)
-    except ValueError:
-        from transformers import AutoModelForImageTextToText
+    is_multimodal = os.path.isfile(os.path.join(abs_dir, "processor_config.json"))
+    processor = None
+    tokenizer = None
+    if is_multimodal:
+        try:
+            from transformers import AutoProcessor
 
-        model = AutoModelForImageTextToText.from_pretrained(abs_dir, **load_kwargs)
+            processor = AutoProcessor.from_pretrained(abs_dir, trust_remote_code=True)
+            tokenizer = getattr(processor, "tokenizer", None)
+        except Exception:
+            processor = None
+
+    if tokenizer is None:
+        tokenizer = AutoTokenizer.from_pretrained(abs_dir, trust_remote_code=True)
+
+    if not getattr(tokenizer, "chat_template", None):
+        jinja_path = os.path.join(abs_dir, "chat_template.jinja")
+        if os.path.isfile(jinja_path):
+            try:
+                with open(jinja_path, "r", encoding="utf-8") as jf:
+                    tpl = jf.read()
+                tokenizer.chat_template = tpl
+                if processor is not None and not getattr(processor, "chat_template", None):
+                    processor.chat_template = tpl
+            except OSError:
+                pass
+
+    model_type = ""
+    cfg_path = os.path.join(abs_dir, "config.json")
+    if os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as cf:
+                model_type = str(json.load(cf).get("model_type", "")).lower()
+        except Exception:
+            pass
+
+    gen_defaults: Dict[str, Any] = {}
+    gen_cfg_path = os.path.join(abs_dir, "generation_config.json")
+    if os.path.isfile(gen_cfg_path):
+        try:
+            with open(gen_cfg_path, "r", encoding="utf-8") as gf:
+                gcfg = json.load(gf)
+            for k in ("eos_token_id", "top_k", "top_p", "temperature"):
+                if k in gcfg and gcfg[k] is not None:
+                    gen_defaults[k] = gcfg[k]
+        except Exception:
+            pass
+
+    model = None
+    if is_multimodal:
+        for cls_name in ("AutoModelForMultimodalLM", "AutoModelForImageTextToText"):
+            try:
+                import transformers
+
+                cls = getattr(transformers, cls_name, None)
+                if cls is not None:
+                    model = cls.from_pretrained(abs_dir, **load_kwargs)
+                    break
+            except Exception:
+                model = None
+
+    if model is None:
+        try:
+            model = AutoModelForCausalLM.from_pretrained(abs_dir, **load_kwargs)
+        except ValueError:
+            from transformers import AutoModelForImageTextToText
+
+            model = AutoModelForImageTextToText.from_pretrained(abs_dir, **load_kwargs)
 
     if use_mps:
         model = model.to("mps")
@@ -166,10 +228,13 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
     model.eval()
     STATE["model"] = model
     STATE["tokenizer"] = tokenizer
+    STATE["processor"] = processor
     STATE["model_dir"] = abs_dir
     STATE["model_id"] = model_id
     STATE["device_desc"] = device_desc
     STATE["is_cpu"] = not (hw["cuda"] or hw["mps"])
+    STATE["model_type"] = model_type
+    STATE["gen_defaults"] = gen_defaults
 
 
 def extract_text(content: Any) -> str:
@@ -229,8 +294,16 @@ def normalize_messages(raw_messages: List[Dict[str, Any]], compact_for_cpu: bool
 
     if not turns:
         turns = [{"role": "user", "content": "Hello"}]
+    now_str = datetime.datetime.now().strftime("%A, %B %d, %Y (%m/%d/%Y), %I:%M %p")
+    runtime_prefix = (
+        f"Current local date and time: {now_str}. "
+        "Answer the user's question directly and concisely, then stop. "
+        "Do not invent follow-up User/Model turns."
+    )
     if not sys_msg:
-        sys_msg = {"role": "system", "content": "You are OMega, a concise and helpful local AI assistant."}
+        sys_msg = {"role": "system", "content": f"You are OMega, a helpful local AI assistant. {runtime_prefix}"}
+    else:
+        sys_msg = {"role": "system", "content": f"{runtime_prefix}\n{sys_msg['content']}"}
     max_turns = 6 if compact_for_cpu else 10
     recent = turns[-max_turns:]
     while recent and recent[0]["role"] != "user":
@@ -247,7 +320,8 @@ def handle_chat(req: Dict[str, Any]) -> None:
     req_id = str(req.get("id", ""))
     model_dir = str(req.get("model_dir", ""))
     model_id = str(req.get("model_id", "local"))
-    temperature = float(req.get("temperature") or 0.2)
+    raw_temp = req.get("temperature")
+    temperature = float(raw_temp) if raw_temp is not None else 0.2
     max_tokens = min(int(req.get("max_tokens") or 512), 2048)
     stream = bool(req.get("stream", False))
 
@@ -255,38 +329,97 @@ def handle_chat(req: Dict[str, Any]) -> None:
     compact_for_cpu = bool(STATE.get("is_cpu", False))
     messages = normalize_messages(req.get("messages") or [], compact_for_cpu=compact_for_cpu)
     tokenizer = STATE["tokenizer"]
+    processor = STATE.get("processor")
     model = STATE["model"]
-
-    used_chat_template = False
-    if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
-        used_chat_template = True
-        try:
-            prompt_text = tokenizer.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
-            )
-        except TypeError:
-            prompt_text = tokenizer.apply_chat_template(
-                messages, tokenize=False, add_generation_prompt=True
-            )
-    else:
-        prompt_text = "\n".join(f"{m['role']}: {m['content']}" for m in messages) + "\nassistant:"
-
     target_device = getattr(model, "device", torch.device("cpu"))
-    inputs = tokenizer(
-        prompt_text,
-        return_tensors="pt",
-        add_special_tokens=not used_chat_template,
-    ).to(target_device)
 
-    prompt_tokens = int(inputs.input_ids.shape[-1])
+    inputs = None
+    if processor is not None and hasattr(processor, "apply_chat_template") and getattr(processor, "chat_template", None):
+        try:
+            inputs = processor.apply_chat_template(
+                messages,
+                tokenize=True,
+                return_dict=True,
+                return_tensors="pt",
+                add_generation_prompt=True,
+                enable_thinking=False,
+            ).to(target_device)
+        except TypeError:
+            inputs = processor.apply_chat_template(
+                messages,
+                tokenize=True,
+                return_dict=True,
+                return_tensors="pt",
+                add_generation_prompt=True,
+            ).to(target_device)
+        except Exception:
+            inputs = None
+
+    if inputs is None:
+        used_chat_template = False
+        if hasattr(tokenizer, "apply_chat_template") and getattr(tokenizer, "chat_template", None):
+            used_chat_template = True
+            try:
+                prompt_text = tokenizer.apply_chat_template(
+                    messages, tokenize=False, add_generation_prompt=True, enable_thinking=False
+                )
+            except TypeError:
+                prompt_text = tokenizer.apply_chat_template(
+                    messages, tokenize=False, add_generation_prompt=True
+                )
+        else:
+            prompt_text = "\n".join(f"{m['role']}: {m['content']}" for m in messages) + "\nassistant:"
+
+        inputs = tokenizer(
+            prompt_text,
+            return_tensors="pt",
+            add_special_tokens=not used_chat_template,
+        ).to(target_device)
+
+    prompt_tokens = int(inputs["input_ids"].shape[-1])
+    gen_defaults = STATE.get("gen_defaults") or {}
+    is_gemma4 = STATE.get("model_type") == "gemma4" or "gemma-4" in model_id.lower()
+    do_sample = temperature > 0
+
+    stop_strings = [
+        "\nUser:",
+        "\nuser:",
+        "\nModel:",
+        "\nmodel:",
+        "\nAssistant:",
+        "\nassistant:",
+        "\nHuman:",
+        "\n\nUser:",
+        "<turn|>",
+        "<|turn>",
+    ]
+
     gen_kwargs: Dict[str, Any] = {
         **inputs,
         "max_new_tokens": max_tokens,
-        "do_sample": temperature > 0,
+        "do_sample": do_sample,
         "use_cache": True,
+        "stop_strings": stop_strings,
+        "tokenizer": tokenizer,
     }
-    if temperature > 0:
+    if gen_defaults.get("eos_token_id") is not None:
+        gen_kwargs["eos_token_id"] = gen_defaults["eos_token_id"]
+    if do_sample:
         gen_kwargs["temperature"] = temperature
+        if gen_defaults.get("top_k") is not None:
+            gen_kwargs["top_k"] = int(gen_defaults["top_k"])
+        if gen_defaults.get("top_p") is not None:
+            gen_kwargs["top_p"] = float(gen_defaults["top_p"])
+    if is_gemma4:
+        gen_kwargs["repetition_penalty"] = 1.15
+
+    def _trim_stop_strings(text: str) -> str:
+        out = text
+        for s in stop_strings:
+            idx = out.find(s)
+            if idx != -1:
+                out = out[:idx]
+        return out.strip()
 
     if stream:
         streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
@@ -312,7 +445,7 @@ def handle_chat(req: Dict[str, Any]) -> None:
         if err_holder:
             emit({"id": req_id, "type": "error", "error": err_holder[0]})
             return
-        reply = "".join(chunks).strip()
+        reply = _trim_stop_strings("".join(chunks))
         completion_tokens = max(1, len(reply) // 4)
         emit({
             "id": req_id,
@@ -331,7 +464,7 @@ def handle_chat(req: Dict[str, Any]) -> None:
     with torch.inference_mode():
         output_ids = model.generate(**gen_kwargs)
     generated_ids = output_ids[0][prompt_tokens:]
-    reply = tokenizer.decode(generated_ids, skip_special_tokens=True).strip()
+    reply = _trim_stop_strings(tokenizer.decode(generated_ids, skip_special_tokens=True))
     completion_tokens = int(len(generated_ids))
     emit({
         "id": req_id,

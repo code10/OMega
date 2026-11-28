@@ -171,9 +171,12 @@ export function initModels(deps: ModelsDeps) {
       const isCurrent = m.id.toLowerCase() === currentModel;
       const target = m.target || (isLocalProviderName(m.provider) ? 'local' : 'cloud');
       const provUpper = (m.provider && (m.provider.toLowerCase() === 'gemini' || m.provider.toLowerCase() === 'google')) ? 'GEMINI' : (m.provider === 'mock' || m.provider === 'omega' ? 'OMEGA' : (m.provider || '').toUpperCase());
-      const fitMeta = m.hardwareFit && m.hardwareFit.mode !== 'simulator'
-        ? ` • ${m.hardwareFit.status.toUpperCase()}${m.hardwareFit.estimatedVramGb && m.hardwareFit.mode !== 'cpu' ? ` (~${m.hardwareFit.estimatedVramGb}GB VRAM)` : m.hardwareFit.estimatedRamGb ? ` (~${m.hardwareFit.estimatedRamGb}GB RAM)` : ''}`
+      const fitText = m.hardwareFit && m.hardwareFit.mode !== 'simulator'
+        ? `${m.hardwareFit.status.toUpperCase()}${m.hardwareFit.estimatedVramGb && m.hardwareFit.mode !== 'cpu' ? ` (~${m.hardwareFit.estimatedVramGb}GB VRAM)` : m.hardwareFit.estimatedRamGb ? ` (~${m.hardwareFit.estimatedRamGb}GB RAM)` : ''}`
         : '';
+      const subText = target === 'local'
+        ? (fitText || provUpper)
+        : provUpper;
       const item = document.createElement('div');
       item.className = `dropdown-model-item ${isCurrent ? 'current' : ''}`;
       item.innerHTML = `
@@ -182,7 +185,7 @@ export function initModels(deps: ModelsDeps) {
             <span class="dropdown-item-title">${escapeHtml(m.id)}</span>
             <span class="model-item-target ${target}">${target.toUpperCase()}</span>
           </div>
-          <span class="dropdown-item-sub">${escapeHtml(m.displayName || provUpper)} • ${escapeHtml(provUpper)}${escapeHtml(fitMeta)}</span>
+          <span class="dropdown-item-sub">${escapeHtml(subText)}</span>
         </div>
         ${isCurrent ? '<span class="dropdown-item-pill">ACTIVE</span>' : ''}
       `;

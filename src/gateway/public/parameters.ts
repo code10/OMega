@@ -9,6 +9,8 @@ export interface ParametersPanelElements {
 export function initParametersPanel(elements: ParametersPanelElements) {
   const { systemPromptInput, saveSystemPromptBtn, tempSlider, tempValBadge, onEffortLoaded } = elements;
   let savedSystemPromptValue = '';
+  let userModifiedTemperature = false;
+  let tempSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
   const sandboxModeLabels: Record<string, string> = {
     off: 'Off',
@@ -228,7 +230,7 @@ export function initParametersPanel(elements: ParametersPanelElements) {
         if (saveSystemPromptBtn) {
           saveSystemPromptBtn.style.display = 'none';
         }
-        if (tempSlider && data.temperature !== undefined) {
+        if (tempSlider && data.temperature !== undefined && !userModifiedTemperature) {
           const tempStr = String(data.temperature);
           tempSlider.value = tempStr;
           if (tempValBadge) tempValBadge.textContent = tempStr;
@@ -248,29 +250,36 @@ export function initParametersPanel(elements: ParametersPanelElements) {
   }
 
   if (tempSlider) {
-    tempSlider.addEventListener('input', (e) => {
-      const target = e.target as HTMLInputElement;
-      if (tempValBadge) tempValBadge.textContent = target.value;
-    });
-    tempSlider.addEventListener('change', async (e) => {
-      const target = e.target as HTMLInputElement;
-      const parsed = parseFloat(target.value);
+    const persistTemperature = async (parsed: number) => {
       if (!Number.isFinite(parsed)) return;
       try {
-        const res = await fetch('/api/system-prompt', {
+        await fetch('/api/system-prompt', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ temperature: parsed })
         });
-        if (res.ok) {
-          const data = await res.json();
-          if (data.temperature !== undefined) {
-            const tempStr = String(data.temperature);
-            target.value = tempStr;
-            if (tempValBadge) tempValBadge.textContent = tempStr;
-          }
-        }
       } catch (_) { }
+    };
+
+    tempSlider.addEventListener('input', (e) => {
+      const target = e.target as HTMLInputElement;
+      userModifiedTemperature = true;
+      if (tempValBadge) tempValBadge.textContent = target.value;
+      const parsed = parseFloat(target.value);
+      if (tempSaveTimer) clearTimeout(tempSaveTimer);
+      tempSaveTimer = setTimeout(() => {
+        void persistTemperature(parsed);
+      }, 150);
+    });
+    tempSlider.addEventListener('change', (e) => {
+      const target = e.target as HTMLInputElement;
+      userModifiedTemperature = true;
+      if (tempValBadge) tempValBadge.textContent = target.value;
+      if (tempSaveTimer) {
+        clearTimeout(tempSaveTimer);
+        tempSaveTimer = null;
+      }
+      void persistTemperature(parseFloat(target.value));
     });
   }
 

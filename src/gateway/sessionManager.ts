@@ -6,11 +6,13 @@ import { OMAgent } from '../agent.js';
  */
 export class SessionManager {
   defaultAgent: any;
+  activeSessionId: string;
   sessions: Map<string, any>;
   locks: Map<string, Promise<any>>;
 
   constructor(baseAgent: any) {
     this.defaultAgent = baseAgent;
+    this.activeSessionId = baseAgent?.sessionId || 'session_1';
     this.sessions = new Map();
     this.locks = new Map();
     if (baseAgent?.sessionId) {
@@ -29,11 +31,12 @@ export class SessionManager {
   }
 
   getAgent(sessionId?: string) {
-    if (!sessionId || sessionId === this.defaultAgent.sessionId) {
+    const resolvedId = sessionId || this.activeSessionId || this.defaultAgent.sessionId;
+    if (!resolvedId || resolvedId === this.defaultAgent.sessionId) {
       return this.defaultAgent;
     }
-    if (this.sessions.has(sessionId)) {
-      const existing = this.sessions.get(sessionId);
+    if (this.sessions.has(resolvedId)) {
+      const existing = this.sessions.get(resolvedId);
       this._syncRuntimeConfig(existing);
       return existing;
     }
@@ -49,19 +52,70 @@ export class SessionManager {
       memoryDir: this.defaultAgent.config.memoryDir,
       skillsDir: this.defaultAgent.config.skillsDir,
       workspaceDir: this.defaultAgent.config.workspaceDir,
-      sessionId
+      sessionId: resolvedId
     });
     // Share loaded skills, router (live stats + cooldowns), security config & memory vector store
     isolated.skills = this.defaultAgent.skills;
     isolated.router = this.defaultAgent.router;
     isolated.config.security = this.defaultAgent.config.security;
     try {
-      isolated.resumeSession(sessionId);
+      isolated.resumeSession(resolvedId);
     } catch (_) {
       // Fresh session if not yet on disk
     }
-    this.sessions.set(sessionId, isolated);
+    this.sessions.set(resolvedId, isolated);
     return isolated;
+  }
+
+  createNewSession(): { sessionId: string; agent: any } {
+    let maxNum = 0;
+    const fromDisk = this.defaultAgent.memory?.getNextSessionId?.() || 'session_1';
+    const diskMatch = String(fromDisk).match(/^session_(\d+)$/);
+    if (diskMatch) maxNum = Math.max(maxNum, parseInt(diskMatch[1], 10) - 1);
+    for (const id of this.sessions.keys()) {
+      const m = String(id).match(/^session_(\d+)$/);
+      if (m) maxNum = Math.max(maxNum, parseInt(m[1], 10));
+    }
+    const nextId = `session_${maxNum + 1}`;
+    const newAgent = this.getAgent(nextId);
+    this.activeSessionId = nextId;
+    return { sessionId: nextId, agent: newAgent };
+  }
+
+  switchToSession(sessionId: string): { sessionId: string; agent: any; sessionData: any } {
+    const targetAgent = this.getAgent(sessionId);
+    this.activeSessionId = sessionId;
+    let sessionData: any = null;
+    if (!this.locks.has(sessionId)) {
+      try {
+        sessionData = targetAgent.resumeSession(sessionId);
+      } catch (_) {
+        sessionData = null;
+      }
+    }
+    if (!sessionData) {
+      sessionData = {
+        sessionId: targetAgent.sessionId,
+        provider: targetAgent.config.provider,
+        model: targetAgent.config.model,
+        target: targetAgent._getTarget?.() || 'local',
+        history: Array.isArray(targetAgent.history) ? targetAgent.history : [],
+        answers: Array.isArray(targetAgent.answers) ? targetAgent.answers : [],
+        timestamp: new Date().toISOString()
+      };
+    }
+    return { sessionId: targetAgent.sessionId, agent: targetAgent, sessionData };
+  }
+
+  resetAllSessions() {
+    this.abortSession(undefined, 'All sessions cleared by user');
+    this.sessions.clear();
+    const res = this.defaultAgent.resetSessionCounter();
+    this.activeSessionId = this.defaultAgent.sessionId;
+    if (this.defaultAgent.sessionId) {
+      this.sessions.set(this.defaultAgent.sessionId, this.defaultAgent);
+    }
+    return res;
   }
 
   setProvider(provider: string, model?: string) {
@@ -100,22 +154,22 @@ export class SessionManager {
   }
 
   async runExclusive<T>(sessionId: string | undefined, taskFn: (sessionAgent: any) => Promise<T>): Promise<T> {
-    const key = sessionId || this.defaultAgent.sessionId || 'default';
-    const prev = this.locks.get(key) || Promise.resolve();
+    const resolvedId = sessionId || this.activeSessionId || this.defaultAgent.sessionId || 'default';
+    const prev = this.locks.get(resolvedId) || Promise.resolve();
     let release: (value?: any) => void = () => {};
     const next = new Promise((resolve) => {
       release = resolve;
     });
     const tail = prev.then(() => next);
-    this.locks.set(key, tail);
+    this.locks.set(resolvedId, tail);
 
     await prev;
     try {
-      return await taskFn(this.getAgent(sessionId));
+      return await taskFn(this.getAgent(resolvedId));
     } finally {
       release();
-      if (this.locks.get(key) === tail) {
-        this.locks.delete(key);
+      if (this.locks.get(resolvedId) === tail) {
+        this.locks.delete(resolvedId);
       }
     }
   }

@@ -667,6 +667,13 @@ document.addEventListener('DOMContentLoaded', () => {
     updateModelUsageBar
   });
 
+  let activeStreamDOM: {
+    sessionId: string;
+    userRow: HTMLElement | null;
+    agentRow: HTMLElement;
+    prompt: string;
+  } | null = null;
+
   const {
     loadSessions,
     clearChatPage,
@@ -683,6 +690,7 @@ document.addEventListener('DOMContentLoaded', () => {
     scrollToBottom,
     updateModelUsageBar,
     setServerContextUsage,
+    getActiveStream: () => activeStreamDOM,
     clearAttachments: () => {
       attachedFiles = [];
       renderAttachedChips();
@@ -713,7 +721,31 @@ document.addEventListener('DOMContentLoaded', () => {
       btn.disabled = locked;
     });
 
-    // 2. Temperature, Max Steps, and Machine Permissions sections
+    // 2. Plus menu, Cloud/Local toggle, and Model Selector
+    if (locked) {
+      closePlusMenu();
+      closeModelDropdown();
+    }
+    const modeSwitchEl = chatModeCloudBtn?.parentElement || chatModeLocalBtn?.parentElement || null;
+    if (modeSwitchEl) {
+      modeSwitchEl.classList.toggle('is-locked', locked);
+      modeSwitchEl.setAttribute('aria-disabled', locked ? 'true' : 'false');
+      if (locked) modeSwitchEl.setAttribute('title', lockTitle);
+      else modeSwitchEl.removeAttribute('title');
+    }
+    for (const [btn, defaultTitle] of [
+      [inputPlusBtn, 'Attach files or folders'],
+      [chatModeCloudBtn, 'Switch to Cloud models'],
+      [chatModeLocalBtn, 'Switch to Local models'],
+      [inputModelSelectorBtn, 'Select model']
+    ] as Array<[HTMLButtonElement | null, string]>) {
+      if (!btn) continue;
+      btn.disabled = locked;
+      btn.classList.toggle('is-locked', locked);
+      btn.title = locked ? lockTitle : defaultTitle;
+    }
+
+    // 3. Temperature, Max Steps, and Machine Permissions sections
     for (const sectionId of ['temperatureSection', 'maxStepsSection', 'machinePermissionsSection']) {
       const section = document.getElementById(sectionId);
       if (!section) continue;
@@ -1521,12 +1553,22 @@ document.addEventListener('DOMContentLoaded', () => {
     setRunControlsLocked(true);
 
     // Append user message with attached chips
-    appendUserMessage(text || (currentAttachments.length ? 'Attached file(s)' : ''), currentAttachments);
+    const displayPrompt = text || (currentAttachments.length ? 'Attached file(s)' : '');
+    appendUserMessage(displayPrompt, currentAttachments);
+    const userRowEl = messagesContainer.lastElementChild as HTMLElement | null;
 
     // Create assistant message container
     const { row, bubble } = createAgentMessageContainer();
     messagesContainer.appendChild(row);
     scrollToBottom();
+
+    const activeSessionId = (topbarSessionTag?.textContent || '').trim();
+    activeStreamDOM = {
+      sessionId: activeSessionId,
+      userRow: userRowEl,
+      agentRow: row,
+      prompt: displayPrompt
+    };
 
     // Running badge
     const runningBadge = document.createElement('div');
@@ -1566,12 +1608,15 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     try {
+      const sliderTemp = tempSlider ? parseFloat(tempSlider.value) : NaN;
       const response = await fetch('/api/chat/stream', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           prompt: fullPrompt,
+          ...(activeSessionId ? { sessionId: activeSessionId } : {}),
           ...(multimodalAttachments.length > 0 ? { attachments: multimodalAttachments } : {}),
+          ...(Number.isFinite(sliderTemp) ? { temperature: sliderTemp } : {}),
           effort: currentEffort,
           worktree: currentWorktree,
           planMode: currentPlanMode
@@ -1780,6 +1825,7 @@ document.addEventListener('DOMContentLoaded', () => {
       bubble.appendChild(errBox);
     } finally {
       if (runningBadge && runningBadge.parentNode) runningBadge.remove();
+      activeStreamDOM = null;
       activeStreamAbortController = null;
       isStreaming = false;
       setSendBtnStopMode(false);
