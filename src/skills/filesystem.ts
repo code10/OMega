@@ -555,9 +555,10 @@ export const filesystemSkills = [
           const rgRes = await backend.spawn('rg', rgArgs, {
             cwd: targetDir,
             env: process.env,
-            timeoutMs: 10000
+            timeoutMs: 10000,
+            sandbox: { mode: 'off' }
           });
-          if (!rgRes.errorMessage && (rgRes.exitCode === 0 || rgRes.exitCode === 1)) {
+          if (!rgRes.errorMessage && (rgRes.exitCode === 0 || (rgRes.exitCode === 1 && !(rgRes.stderr || '').trim()))) {
             const rgResults = rgRes.exitCode === 0 ? parseGrepLines(rgRes.stdout || '') : [];
             return {
               success: true,
@@ -577,7 +578,8 @@ export const filesystemSkills = [
           const gitRes = await backend.spawn('git', gitArgs, {
             cwd: targetDir,
             env: process.env,
-            timeoutMs: 10000
+            timeoutMs: 10000,
+            sandbox: { mode: 'off' }
           });
           if (!gitRes.errorMessage && gitRes.exitCode === 0) {
             const gitResults = parseGrepLines(gitRes.stdout || '');
