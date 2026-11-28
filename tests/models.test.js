@@ -87,17 +87,28 @@ test('ModelService and ListModels command verification', async (t) => {
   });
 
   await t.test('ModelService.listAllModels returns categorized cloud and local models', async () => {
-    const allModels = await ModelService.listAllModels();
-    assert.ok(Array.isArray(allModels));
-    assert.ok(allModels.length > 3);
-    assert.ok(allModels.some((m) => m.target === 'local'));
-    assert.ok(allModels.some((m) => m.target === 'cloud'));
+    const tmpLocal = fs.mkdtempSync(path.join(os.tmpdir(), 'omega-all-models-'));
+    try {
+      const stubDir = path.join(tmpLocal, 'Qwen 2.5-3b');
+      fs.mkdirSync(stubDir, { recursive: true });
+      fs.writeFileSync(path.join(stubDir, 'model.safetensors'), 'stub');
+      fs.writeFileSync(path.join(stubDir, 'config.json'), JSON.stringify({ model_type: 'qwen2' }));
 
-    const cloudOnly = await ModelService.listAllModels({ scope: 'cloud' });
-    assert.ok(cloudOnly.every((m) => m.target === 'cloud'));
+      const allModels = await ModelService.listAllModels({ localModelsDir: tmpLocal, refresh: true });
+      assert.ok(Array.isArray(allModels));
+      assert.ok(allModels.length > 3);
+      assert.ok(allModels.some((m) => m.target === 'local'));
+      assert.ok(allModels.some((m) => m.target === 'cloud'));
 
-    const localOnly = await ModelService.listAllModels({ scope: 'local' });
-    assert.ok(localOnly.every((m) => m.target === 'local'));
+      const cloudOnly = await ModelService.listAllModels({ scope: 'cloud', localModelsDir: tmpLocal });
+      assert.ok(cloudOnly.every((m) => m.target === 'cloud'));
+
+      const localOnly = await ModelService.listAllModels({ scope: 'local', localModelsDir: tmpLocal, refresh: true });
+      assert.ok(localOnly.length > 0);
+      assert.ok(localOnly.every((m) => m.target === 'local'));
+    } finally {
+      fs.rmSync(tmpLocal, { recursive: true, force: true });
+    }
   });
 
   await t.test('OMAgent chat command /local and /cloud switch mode directly', async () => {
@@ -336,16 +347,23 @@ test('ModelService and ListModels command verification', async (t) => {
       router.providerMetrics.set('om/om-reasoning', { ewmaLatencyMs: 1, ewmaTtftMs: 1 });
       assert.equal(router._selectBalancedTarget(localProv, 'local', 'gemma-3-4b'), null);
 
-      // Live host detection & list_models skill integration
+      // Live host detection & list_models skill integration (isolated to tmpRoot so CI runners without pre-installed models pass deterministically)
       const liveHw = await detectSystemHardware();
       assert.ok(liveHw.tier);
       assert.ok(liveHw.totalRamGb > 0);
-      const registry = new SkillRegistry();
-      const skillRes = await registry.execute('list_models', { provider: 'local' });
-      assert.equal(skillRes.success, true);
-      assert.ok(skillRes.hardware && skillRes.hardware.tier);
-      assert.ok(skillRes.count > 0);
-      assert.ok(skillRes.models.every((m) => m.hardwareFit && m.installed === true));
+      const prevLocalDir = process.env.LOCAL_MODELS_DIR;
+      process.env.LOCAL_MODELS_DIR = tmpRoot;
+      try {
+        const registry = new SkillRegistry();
+        const skillRes = await registry.execute('list_models', { provider: 'local' });
+        assert.equal(skillRes.success, true);
+        assert.ok(skillRes.hardware && skillRes.hardware.tier);
+        assert.ok(skillRes.count > 0);
+        assert.ok(skillRes.models.every((m) => m.hardwareFit && m.installed === true));
+      } finally {
+        if (prevLocalDir === undefined) delete process.env.LOCAL_MODELS_DIR;
+        else process.env.LOCAL_MODELS_DIR = prevLocalDir;
+      }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
