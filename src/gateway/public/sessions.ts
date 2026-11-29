@@ -345,7 +345,7 @@ export function initSessions(deps: SessionsDeps) {
               <p>A local-first framework for building and running AI agents.</p>
               <div class="welcome-submeta">
                 <span>Zero-friction deployment</span>
-                <span class="welcome-version">v1.0.0</span>
+                <span class="welcome-version">v1.1.0</span>
               </div>
             </div>
           `;

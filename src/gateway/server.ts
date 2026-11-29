@@ -158,7 +158,7 @@ export async function startGateway(options: Record<string, any> = {}) {
   agent.on('config_updated', (data) => {
     const payloadObj = {
       name: 'OMega',
-      version: agent.config.version || '1.0.0',
+      version: agent.config.version || '1.1.0',
       provider: data.provider,
       model: data.model,
       target: agent._getTarget(data.provider),
@@ -249,7 +249,7 @@ export async function startGateway(options: Record<string, any> = {}) {
       const skills = activeAgent.skills.list();
       const status = {
         name: 'OMega',
-        version: activeAgent.config.version || '1.0.0',
+        version: activeAgent.config.version || '1.1.0',
         provider: activeAgent.config.provider,
         model: activeAgent.config.model,
         target: activeAgent._getTarget(),
