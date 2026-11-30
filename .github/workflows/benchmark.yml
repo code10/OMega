@@ -1,9 +1,6 @@
 name: SWE Coding Benchmark
 
 on:
-  schedule:
-    # Weekly Monday 06:00 UTC
-    - cron: '0 6 * * 1'
   workflow_dispatch:
     inputs:
       mode:
@@ -34,9 +31,9 @@ jobs:
   swe-benchmark:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v6
         with:
           node-version: '22'
           cache: 'npm'
@@ -46,11 +43,14 @@ jobs:
 
       - name: Run SWE-style real-repo coding benchmark
         env:
+          OM_PROVIDER: auto
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           ARGS="--markdown=benchmark-summary.md --report=benchmark-report.json"
-          if [ "${{ inputs.mode }}" = "live" ] || { [ "${{ github.event_name }}" = "schedule" ] && [ -n "$GEMINI_API_KEY$OPENAI_API_KEY$ANTHROPIC_API_KEY$DEEPSEEK_API_KEY" ]; }; then
+          IS_LIVE="false"
+          if [ "${{ inputs.mode }}" = "live" ]; then
             ARGS="$ARGS --live"
+            IS_LIVE="true"
           fi
           if [ -n "${{ inputs.provider }}" ]; then
             ARGS="$ARGS --provider=${{ inputs.provider }}"
@@ -61,7 +61,7 @@ jobs:
           if [ -n "${{ inputs.task }}" ]; then
             ARGS="$ARGS --task=${{ inputs.task }}"
           fi
-          if [ -f "benchmarks/baseline.json" ] && [ "${{ inputs.mode }}" != "live" ]; then
+          if [ -f "benchmarks/baseline.json" ] && [ "$IS_LIVE" != "true" ]; then
             ARGS="$ARGS --baseline=benchmarks/baseline.json"
           fi
           node scripts/run-benchmark.js $ARGS
@@ -72,7 +72,7 @@ jobs:
 
       - name: Upload Benchmark Report Artifact
         if: always() && hashFiles('benchmark-report.json') != ''
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: swe-benchmark-report
           path: |

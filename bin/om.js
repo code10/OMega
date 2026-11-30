@@ -750,7 +750,7 @@ Usage:
   // Interactive REPL Mode
   agent.startWatching();
   printBanner(agent.config, agent.skills.list(), true, agent.sessionId);
-  console.log(`${C.white}Welcome to OMega Agent!${C.reset} ${C.dim}Type your task below, or ${C.reset}${C.skyBlue}/help${C.reset}${C.dim} for commands. Press Ctrl+C to exit.${C.reset}\n`);
+  console.log(`${C.white}Welcome to OMega!${C.reset} ${C.dim}Type your task below, or ${C.reset}${C.skyBlue}/help${C.reset}${C.dim} for commands. Press Ctrl+C to exit.${C.reset}\n`);
 
   agent.on('config_updated', ({ provider, model }) => {
     updateBannerInPlace({ provider, model }, agent.skills.list(), agent.sessionId);

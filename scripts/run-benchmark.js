@@ -241,6 +241,8 @@ async function main() {
           : {})
       });
       await agent.init();
+      activeProvider = activeProvider || agent.config?.provider;
+      activeModel = activeModel || agent.config?.model;
 
       let res = null;
       let runError = null;
