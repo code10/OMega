@@ -18,7 +18,18 @@ import { OMSelfImprover } from '../dist/selfImprove.js';
 import { OMTrainingPipeline } from '../dist/training.js';
 import { installService, uninstallService, getServiceStatus } from '../dist/service.js';
 import { fileURLToPath } from 'node:url';
+import fs from 'node:fs';
 import path from 'node:path';
+
+const __cliFilename = fileURLToPath(import.meta.url);
+const __cliDirname = path.dirname(__cliFilename);
+let PKG_VERSION = '1.1.0';
+try {
+  const pkgRaw = fs.readFileSync(path.resolve(__cliDirname, '..', 'package.json'), 'utf8');
+  PKG_VERSION = JSON.parse(pkgRaw).version || PKG_VERSION;
+} catch {
+  // Fallback to default version
+}
 
 // ANSI terminal colors
 const C = {
@@ -27,6 +38,12 @@ const C = {
   dim: '\x1b[2m',
   skyBlue: '\x1b[38;2;238;179;70m',
   cyan: '\x1b[38;2;222;148;34m',
+  goldLight: '\x1b[38;2;245;181;71m',
+  goldMid: '\x1b[38;2;222;148;34m',
+  goldDark: '\x1b[38;2;181;110;12m',
+  border: '\x1b[38;2;150;112;56m',
+  muted: '\x1b[38;2;145;135;120m',
+  white: '\x1b[38;2;230;226;218m',
   magenta: '\x1b[35m',
   green: '\x1b[32m',
   yellow: '\x1b[33m',
@@ -68,41 +85,294 @@ console.error = (...args) => {
 
 // Track whether the banner is pinned at the top of the current screen
 let bannerAtTop = false;
+let lastBannerState = null;
 
-function printBanner(config, skillsCount, clearFirst = false) {
+function stripAnsi(str) {
+  return String(str).replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '');
+}
+
+function truncatePlain(str, maxLen) {
+  const s = String(str || '');
+  if (maxLen <= 0) return '';
+  if (s.length <= maxLen) return s;
+  if (maxLen <= 3) return s.slice(0, maxLen);
+  return s.slice(0, maxLen - 3) + '...';
+}
+
+function truncatePathLeft(str, maxLen) {
+  const s = String(str || '');
+  if (maxLen <= 0) return '';
+  if (s.length <= maxLen) return s;
+  if (maxLen <= 3) return s.slice(-maxLen);
+  return '...' + s.slice(-(maxLen - 3));
+}
+
+function padVisible(str, width, align = 'left') {
+  const visLen = stripAnsi(str).length;
+  if (visLen >= width) return str;
+  const diff = width - visLen;
+  if (align === 'center') {
+    const left = Math.floor(diff / 2);
+    const right = diff - left;
+    return ' '.repeat(left) + str + ' '.repeat(right);
+  }
+  if (align === 'right') {
+    return ' '.repeat(diff) + str;
+  }
+  return str + ' '.repeat(diff);
+}
+
+/**
+ * Render OMega's om.svg (16x16 viewBox) as a 20x10 binary ("0" and "1") graphic
+ * with the exact #f5b547 -> #de9422 -> #b56e0c vertical gradient.
+ */
+function buildSvgLogoLines() {
+  const mask = [
+    ' ################## ',
+    '####################',
+    '#####          #####',
+    '####################',
+    '####################',
+    '               #####',
+    '####################',
+    '               #####',
+    '####################',
+    ' ################## '
+  ];
+  // Deterministic binary stream for crisp, organic 0/1 texture
+  const bits = [
+    ' 011010011010110101 ',
+    '10110100110100101101',
+    '01011          10110',
+    '11001011010110010110',
+    '01101100101101001101',
+    '               01101',
+    '10011010110010110010',
+    '               10011',
+    '01100101101011010110',
+    ' 101011001101001010 '
+  ];
+  const gradient = [
+    '\x1b[38;2;245;181;71m', // #f5b547 (0%)
+    '\x1b[38;2;240;173;62m',
+    '\x1b[38;2;235;165;53m',
+    '\x1b[38;2;230;157;44m',
+    '\x1b[38;2;222;148;34m', // #de9422 (50%)
+    '\x1b[38;2;214;140;29m',
+    '\x1b[38;2;206;133;25m',
+    '\x1b[38;2;198;125;21m',
+    '\x1b[38;2;190;118;16m',
+    '\x1b[38;2;181;110;12m'  // #b56e0c (100%)
+  ];
+  return mask.map((row, r) => {
+    let out = '';
+    for (let c = 0; c < row.length; c++) {
+      out += row[c] === '#' ? bits[r][c] : ' ';
+    }
+    return `${C.bold}${gradient[r]}${out}${C.reset}`;
+  });
+}
+
+function categorizeToolName(name) {
+  if (/^(read|write|patch|list|search|move|delete)_file$|^list_dir$|^search_files$/.test(name)) return 'file';
+  if (/^(exec_command|terminal_)/.test(name)) return 'shell';
+  if (/^(file_outline|go_to_definition|find_references|get_diagnostics|get_workspace_diagnostics|repo_map)$/.test(name)) return 'code';
+  if (/^git_/.test(name)) return 'git';
+  if (/^(search_web|fetch_page|http_request)$/.test(name)) return 'web';
+  if (/^browser_/.test(name)) return 'browser';
+  if (/^(screen_capture|list_windows|desktop_|clipboard_)/.test(name)) return 'desktop';
+  if (/^(save|read|search|distill)_memory$|^index_knowledge$/.test(name)) return 'memory';
+  if (/^(pdf_|markdown_to_pdf)/.test(name)) return 'docs';
+  return 'agent';
+}
+
+function buildBannerLines(config, skillsInput, sessionId = null) {
+  const termCols = output.columns || 100;
+  const titleText = ` v${PKG_VERSION} `;
+  let boxWidth = Math.min(Math.max(termCols - 2, 72), 104);
+  // Match boxWidth parity to titleText length so leftDashes === rightDashes (perfectly centered)
+  if ((boxWidth - 2 - titleText.length) % 2 !== 0) {
+    boxWidth -= 1;
+  }
+  const innerWidth = boxWidth - 2; // inside │ ... │
+
+  const skillsArr = Array.isArray(skillsInput) ? skillsInput : [];
+  const totalCount = Array.isArray(skillsInput) ? skillsInput.length : Number(skillsInput || 0);
+  const builtinTools = skillsArr.filter((s) => s.source === 'builtin');
+  const customSkills = skillsArr.filter((s) => s.source !== 'builtin');
+
+  const toolCount = builtinTools.length || totalCount;
+  const skillCount = customSkills.length;
+
+  // Group built-in tools by category
+  const toolGroups = new Map();
+  for (const t of builtinTools) {
+    const cat = categorizeToolName(t.name);
+    if (!toolGroups.has(cat)) toolGroups.set(cat, []);
+    toolGroups.get(cat).push(t.name);
+  }
+
+  // Group custom skills by source
+  const skillGroups = new Map();
+  for (const s of customSkills) {
+    const grp = s.source === 'directory' ? 'workspace' : (s.source || 'custom');
+    if (!skillGroups.has(grp)) skillGroups.set(grp, []);
+    skillGroups.get(grp).push(s.name);
+  }
+
+  // Wordmark with warm gold-to-amber vertical gradient (stripped of leading margin for exact centering)
+  const wordmarkRaw = [
+    ' ██████╗ ███╗   ███╗███████╗ ██████╗  █████╗ ',
+    '██╔═══██╗████╗ ████║██╔════╝██╔════╝ ██╔══██╗',
+    '██║   ██║██╔████╔██║█████╗  ██║  ███╗███████║',
+    '██║   ██║██║╚██╔╝██║██╔══╝  ██║   ██║██╔══██║',
+    '╚██████╔╝██║ ╚═╝ ██║███████╗╚██████╔╝██║  ██║',
+    ' ╚═════╝ ╚═╝     ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝'
+  ];
+  const wordmarkGrad = [
+    '\x1b[38;2;247;202;98m',
+    '\x1b[38;2;245;181;71m',
+    '\x1b[38;2;235;159;48m',
+    '\x1b[38;2;222;148;34m',
+    '\x1b[38;2;201;127;21m',
+    '\x1b[38;2;181;110;12m'
+  ];
+  const wordmarkWidth = wordmarkRaw[1].length;
+  const wordmarkPad = ' '.repeat(Math.max(0, Math.round((boxWidth - wordmarkWidth) / 2)));
+  const wordmarkLines = wordmarkRaw.map((l, i) => `${wordmarkPad}${C.bold}${wordmarkGrad[i]}${l}${C.reset}`);
+
+  // Column widths inside the box: 1 pad left + leftCol + 2 gap + rightCol + 1 pad right
+  const leftColWidth = Math.min(28, Math.max(20, Math.floor(innerWidth * 0.30)));
+  const rightColWidth = Math.max(24, innerWidth - leftColWidth - 4);
+
+  // Build left column: om.svg logo + provider/model + cwd + session
+  const logoLines = buildSvgLogoLines();
+  const modelText = truncatePlain(config.model || 'default', Math.max(8, leftColWidth - (config.provider ? config.provider.length + 3 : 0)));
+  const modelProviderLine = config.provider
+    ? `${C.bold}${C.goldLight}${modelText}${C.reset}${C.muted} · ${config.provider}${C.reset}`
+    : `${C.bold}${C.goldLight}${truncatePlain(config.model || 'default', leftColWidth)}${C.reset}`;
+  const workDirDisplay = truncatePathLeft(
+    path.resolve(config.workspaceDir || process.cwd()),
+    leftColWidth
+  );
+  const sessionDisplay = sessionId ? truncatePlain(`Session: ${sessionId}`, leftColWidth) : '';
+
+  const leftRows = [
+    '',
+    ...logoLines,
+    '',
+    modelProviderLine,
+    `${C.muted}${workDirDisplay}${C.reset}`,
+    ...(sessionDisplay ? [`${C.gray}${sessionDisplay}${C.reset}`] : [])
+  ];
+  const modelRowIdx = 1 + logoLines.length + 1;
+
+  // Build right column: Available Tools + Available Skills + summary footer
+  const rightRows = [];
+  rightRows.push(`${C.bold}${C.goldLight}Available Tools${C.reset}`);
+
+  const toolGroupEntries = Array.from(toolGroups.entries());
+  const maxToolGroupsShown = 8;
+  for (const [cat, names] of toolGroupEntries.slice(0, maxToolGroupsShown)) {
+    const prefix = `${cat}: `;
+    const listStr = truncatePlain(names.join(', '), Math.max(8, rightColWidth - prefix.length));
+    rightRows.push(`${C.muted}${prefix}${C.reset}${C.white}${listStr}${C.reset}`);
+  }
+  if (toolGroupEntries.length > maxToolGroupsShown) {
+    const remaining = toolGroupEntries.length - maxToolGroupsShown;
+    rightRows.push(`${C.gray}(and ${remaining} more toolset${remaining === 1 ? '' : 's'}...)${C.reset}`);
+  } else if (toolGroupEntries.length === 0) {
+    rightRows.push(`${C.gray}${toolCount} tools loaded${C.reset}`);
+  }
+
+  rightRows.push('');
+  rightRows.push(`${C.bold}${C.goldLight}Available Skills${C.reset}`);
+  const skillGroupEntries = Array.from(skillGroups.entries());
+  if (skillGroupEntries.length > 0) {
+    for (const [grp, names] of skillGroupEntries.slice(0, 4)) {
+      const prefix = `${grp}: `;
+      const listStr = truncatePlain(names.join(', '), Math.max(8, rightColWidth - prefix.length));
+      rightRows.push(`${C.muted}${prefix}${C.reset}${C.white}${listStr}${C.reset}`);
+    }
+  } else {
+    rightRows.push(`${C.gray}(none loaded)${C.reset}`);
+  }
+
+  rightRows.push('');
+  const footerSummary = `${toolCount} tools · ${skillCount} skills`;
+  const footerRowIdx = rightRows.length;
+  rightRows.push(`${C.muted}${truncatePlain(footerSummary, rightColWidth)}${C.reset}`);
+
+  // Combine left and right columns inside the rounded box
+  const totalBodyRows = Math.max(leftRows.length, rightRows.length);
+  const dashCount = Math.max(2, innerWidth - titleText.length);
+  const leftDashes = Math.floor(dashCount / 2);
+  const rightDashes = dashCount - leftDashes;
+
+  const topBorder = `${C.border}╭${'─'.repeat(leftDashes)}${C.reset}${C.bold}${C.goldLight}${titleText}${C.reset}${C.border}${'─'.repeat(rightDashes)}╮${C.reset}`;
+  const bottomBorder = `${C.border}╰${'─'.repeat(innerWidth)}╯${C.reset}`;
+
+  const bodyLines = [];
+  for (let i = 0; i < totalBodyRows; i++) {
+    const leftCell = padVisible(leftRows[i] || '', leftColWidth, 'center');
+    const rightCell = padVisible(rightRows[i] || '', rightColWidth, 'left');
+    bodyLines.push(`${C.border}│${C.reset} ${leftCell}  ${rightCell} ${C.border}│${C.reset}`);
+  }
+
+  return {
+    allLines: ['', ...wordmarkLines, topBorder, ...bodyLines, bottomBorder, ''],
+    bodyLines,
+    // 1-based terminal row numbers when printed at top of screen:
+    // Row 1: blank, Rows 2..7: wordmark (6), Row 8: topBorder, Row 9+: bodyLines[0..]
+    modelScreenRow: 9 + modelRowIdx,
+    footerScreenRow: 9 + footerRowIdx,
+    modelRowIdx,
+    footerRowIdx,
+    totalHeight: 1 + wordmarkLines.length + 1 + bodyLines.length + 1 + 1
+  };
+}
+
+function printBanner(config, skillsInput, clearFirst = false, sessionId = null) {
   if (clearFirst && output.isTTY) {
     output.write('\x1b[2J\x1b[H');
     bannerAtTop = true;
     linesSinceBanner = 0;
   }
-  origConsoleLog(`
-${C.bold}${C.cyan}  ██████╗ ███╗   ███╗███████╗ ██████╗  █████╗ ${C.reset}   ${C.bold}${C.skyBlue}OMEGA — Agent Harness${C.reset}
-${C.bold}${C.cyan} ██╔═══██╗████╗ ████║██╔════╝██╔════╝ ██╔══██╗${C.reset}   ${C.gray}Local-first operator runtime${C.reset}
-${C.bold}${C.cyan} ██║   ██║██╔████╔██║█████╗  ██║  ███╗███████║${C.reset}
-${C.bold}${C.cyan} ██║   ██║██║╚██╔╝██║██╔══╝  ██║   ██║██╔══██║${C.reset}   ${C.gray}Provider:${C.reset}  ${C.skyBlue}${config.provider}${C.reset} [${config.model}]
-${C.bold}${C.cyan} ╚██████╔╝██║ ╚═╝ ██║███████╗╚██████╔╝██║  ██║${C.reset}   ${C.gray}Skills:${C.reset}    ${C.skyBlue}${skillsCount} loaded${C.reset}
-${C.bold}${C.cyan}  ╚═════╝ ╚═╝     ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝${C.reset}   ${C.gray}Memory:${C.reset}    ${C.dim}${config.memoryDir}${C.reset}
-`);
+  const built = buildBannerLines(config, skillsInput, sessionId);
+  lastBannerState = {
+    config: { ...config },
+    skillsInput,
+    sessionId,
+    ...built
+  };
+  origConsoleLog(built.allLines.join('\n'));
 }
 
 /**
- * Update the Provider and Skills lines directly in the top banner in-place without corrupting layout
+ * Update the Provider/Model and Footer lines directly in the top banner in-place without corrupting layout
  */
-function updateBannerInPlace(config, skillsCount) {
-  if (!output.isTTY || !bannerAtTop) return;
+function updateBannerInPlace(config, skillsInput, sessionId = null) {
+  if (!output.isTTY || !bannerAtTop || !lastBannerState) return;
   const rows = output.rows || 30;
   // Only update in place if the terminal hasn't scrolled the top banner off-screen
-  if ((linesSinceBanner || 0) + 10 >= rows) return;
+  if ((linesSinceBanner || 0) + lastBannerState.totalHeight >= rows) return;
 
-  const providerLine = `${C.bold}${C.cyan} ██║   ██║██║╚██╔╝██║██╔══╝  ██║   ██║██╔══██║${C.reset}   ${C.gray}Provider:${C.reset}  ${C.skyBlue}${config.provider}${C.reset} [${config.model}]`;
-  const skillsLine = `${C.bold}${C.cyan} ╚██████╔╝██║ ╚═╝ ██║███████╗╚██████╔╝██║  ██║${C.reset}   ${C.gray}Skills:${C.reset}    ${C.skyBlue}${skillsCount} loaded${C.reset}`;
-  // Row 5 is Provider, Row 6 is Skills when banner is at the top of the screen
-  output.write(
-    `\x1b[s` +
-    `\x1b[5;1H\x1b[2K${providerLine}` +
-    `\x1b[6;1H\x1b[2K${skillsLine}` +
-    `\x1b[u`
-  );
+  const mergedConfig = { ...lastBannerState.config, ...config };
+  const resolvedSkills = Array.isArray(skillsInput) ? skillsInput : lastBannerState.skillsInput;
+  const resolvedSession = sessionId || lastBannerState.sessionId;
+  const built = buildBannerLines(mergedConfig, resolvedSkills, resolvedSession);
+
+  const modelLine = built.bodyLines[built.modelRowIdx];
+  const footerLine = built.bodyLines[built.footerRowIdx];
+  if (!modelLine) return;
+
+  let seq = `\x1b[s\x1b[${built.modelScreenRow};1H\x1b[2K${modelLine}`;
+  if (footerLine && built.footerScreenRow === lastBannerState.footerScreenRow) {
+    seq += `\x1b[${built.footerScreenRow};1H\x1b[2K${footerLine}`;
+  }
+  seq += `\x1b[u`;
+  output.write(seq);
+  lastBannerState = { config: mergedConfig, skillsInput: resolvedSkills, sessionId: resolvedSession, ...built };
 }
 
 function printHelp() {
@@ -479,11 +749,11 @@ Usage:
 
   // Interactive REPL Mode
   agent.startWatching();
-  printBanner(agent.config, agent.skills.list().length, true);
-  console.log(`${C.dim}Type your task below, or ${C.reset}${C.skyBlue}/help${C.reset}${C.dim} for commands. Press Ctrl+C to exit.${C.reset}\n`);
+  printBanner(agent.config, agent.skills.list(), true, agent.sessionId);
+  console.log(`${C.white}Welcome to OMega Agent!${C.reset} ${C.dim}Type your task below, or ${C.reset}${C.skyBlue}/help${C.reset}${C.dim} for commands. Press Ctrl+C to exit.${C.reset}\n`);
 
-  agent.on('config_updated', ({ provider, model, skillsCount: newSkillsCount }) => {
-    updateBannerInPlace({ provider, model }, newSkillsCount);
+  agent.on('config_updated', ({ provider, model }) => {
+    updateBannerInPlace({ provider, model }, agent.skills.list(), agent.sessionId);
   });
 
   const rl = readline.createInterface({ input, output });
@@ -611,14 +881,14 @@ Usage:
 
       if (trimmed === '/clear') {
         agent.clearCurrentSession();
-        printBanner(agent.config, agent.skills.list().length, true);
+        printBanner(agent.config, agent.skills.list(), true, agent.sessionId);
         console.log(`${C.green}Page cleared.${C.reset}\n`);
         continue;
       }
 
       if (trimmed === '/new') {
         agent.reset();
-        printBanner(agent.config, agent.skills.list().length, true);
+        printBanner(agent.config, agent.skills.list(), true, agent.sessionId);
         console.log(`${C.green}Started new session (${agent.sessionId}).${C.reset}\n`);
         continue;
       }
