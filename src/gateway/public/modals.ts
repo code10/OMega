@@ -481,3 +481,112 @@ export function initRoutingModal() {
   void refreshRouting();
   return { refreshRouting, openRoutingModal: openModal, closeRoutingModal: closeModal };
 }
+
+export function initBugReportModal() {
+  const openBtn = byId<HTMLButtonElement>('openBugReportBtn');
+  const modal = byId('bugReportModal');
+  const closeBtn = byId<HTMLButtonElement>('closeBugReportModalBtn');
+  const form = byId<HTMLFormElement>('bugReportForm');
+  const categorySelect = byId<HTMLSelectElement>('bugReportCategory');
+  const descInput = byId<HTMLTextAreaElement>('bugReportDescription');
+  const charCount = byId('bugReportCharCount');
+  const statusMsg = byId('bugReportStatusMsg');
+  const submitBtn = byId<HTMLButtonElement>('submitBugReportBtn');
+
+  function updateFormState() {
+    const len = descInput ? descInput.value.length : 0;
+    if (charCount) charCount.textContent = `${len.toLocaleString()} / 2,000`;
+    const valid = Boolean(categorySelect?.value && descInput?.value.trim().length);
+    if (submitBtn) submitBtn.disabled = !valid;
+  }
+
+  function openBugReportModal() {
+    if (!modal) return;
+    if (form) form.reset();
+    if (statusMsg) {
+      statusMsg.textContent = '';
+      statusMsg.className = 'modal-footer-msg';
+    }
+    if (submitBtn) submitBtn.textContent = 'Send report';
+    updateFormState();
+    modal.style.display = 'flex';
+    categorySelect?.focus();
+  }
+
+  function closeBugReportModal() {
+    if (modal) modal.style.display = 'none';
+  }
+
+  if (openBtn) openBtn.addEventListener('click', openBugReportModal);
+  if (closeBtn) closeBtn.addEventListener('click', closeBugReportModal);
+  if (modal) {
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeBugReportModal();
+    });
+  }
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && modal && modal.style.display === 'flex') {
+      closeBugReportModal();
+    }
+  });
+
+  if (categorySelect) categorySelect.addEventListener('change', updateFormState);
+  if (descInput) descInput.addEventListener('input', updateFormState);
+
+  if (form) {
+    form.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const category = categorySelect?.value || '';
+      const description = descInput?.value.trim() || '';
+      if (!category || !description) return;
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Sending...';
+      }
+      if (statusMsg) {
+        statusMsg.textContent = 'Saving bug report...';
+        statusMsg.className = 'modal-footer-msg';
+      }
+
+      try {
+        const res = await fetch('/api/bug-reports', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ category, description })
+        });
+        const data = await res.json();
+        if (res.ok && data.success) {
+          if (statusMsg) {
+            const ghLink = data.githubIssueUrl
+              ? ` <a href="${escapeHtml(data.githubIssueUrl)}" target="_blank" rel="noopener noreferrer">Open on GitHub</a>`
+              : '';
+            statusMsg.innerHTML = `Report saved (${escapeHtml(data.id || 'ok')}).${ghLink}`;
+            statusMsg.className = 'modal-footer-msg success';
+          }
+          if (submitBtn) submitBtn.textContent = 'Sent';
+        } else {
+          if (statusMsg) {
+            statusMsg.textContent = data.error || 'Failed to submit bug report';
+            statusMsg.className = 'modal-footer-msg error';
+          }
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = 'Send report';
+          }
+        }
+      } catch (err: any) {
+        if (statusMsg) {
+          statusMsg.textContent = err?.message || 'Network error while submitting report';
+          statusMsg.className = 'modal-footer-msg error';
+        }
+        if (submitBtn) {
+          submitBtn.disabled = false;
+          submitBtn.textContent = 'Send report';
+        }
+      }
+    });
+  }
+
+  return { openBugReportModal, closeBugReportModal };
+}

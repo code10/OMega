@@ -766,6 +766,46 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
       return;
     }
 
+    if (pathname === '/api/bug-reports' && req.method === 'POST') {
+      try {
+        const body = await readJsonBody(req, res);
+        if (!body) return;
+        const category = String(body.category || '').trim().slice(0, 64);
+        const description = String(body.description || '').trim().slice(0, 2000);
+        if (!category || !description) {
+          res.writeHead(400, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ success: false, error: 'Category and description are required.' }));
+          return;
+        }
+        const id = `bug_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        const entry = {
+          id,
+          timestamp: new Date().toISOString(),
+          category,
+          description,
+          provider: reqAgent.config.provider,
+          model: reqAgent.config.model,
+          ownerId: authUser?.id || 'local'
+        };
+        const memDir = reqAgent.config.memoryDir || path.join(process.cwd(), 'memory');
+        fs.mkdirSync(memDir, { recursive: true });
+        fs.appendFileSync(path.join(memDir, 'bug-reports.jsonl'), JSON.stringify(entry) + '\n', 'utf8');
+
+        const title = encodeURIComponent(`[Bug] ${category}: ${description.slice(0, 60)}`);
+        const issueBody = encodeURIComponent(
+          `**Category:** ${category}\n**Provider / Model:** ${reqAgent.config.provider} / ${reqAgent.config.model}\n\n**What happened:**\n${description}\n`
+        );
+        const githubIssueUrl = `https://github.com/code10/OMega/issues/new?title=${title}&body=${issueBody}`;
+
+        res.writeHead(201, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: true, id, githubIssueUrl }));
+      } catch (err: any) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err?.message || 'Failed to save bug report' }));
+      }
+      return;
+    }
+
     // --- Static Web Dashboard Files ---
     if (!isMultiUser && (pathname === '/' || pathname === '/index.html') && isEphemeralToken && isLocalHostBind && !reqOrigin) {
       for (const dir of PUBLIC_DIRS) {

@@ -451,6 +451,14 @@ export interface OMAgentOptions extends Partial<Omit<OMConfig, 'selfHeal'>> {
   embeddingService?: any;
   /** Optional shared RunEventBus override. */
   eventBus?: any;
+  /** Optional deterministic FastPathRouter configuration. */
+  fastPath?: {
+    enabled?: boolean;
+    maxPromptLength?: number;
+    defaultThreshold?: number;
+    defaultMargin?: number;
+    includeBuiltins?: boolean;
+  };
   providerInstance?: ProviderLike;
   executionBackend?: ExecutionBackend;
   asyncEmbedder?: (text: string) => Promise<number[]>;
@@ -523,6 +531,7 @@ export interface AgentRunOptions {
   parentSessionId?: string | null;
   logFile?: string | null;
   stream?: boolean;
+  disableFastPath?: boolean;
   responseFormat?: Record<string, unknown>;
   budgets?: Record<string, unknown>;
   confirmCommand?: ConfirmCommandHandler | null;
@@ -543,6 +552,10 @@ export interface AgentRunResult {
   sessionId?: string;
   runId?: string;
   aborted?: boolean;
+  fastPathUsed?: boolean;
+  fastPathRouteId?: string;
+  fastPathConfidence?: number;
+  zeroToken?: boolean;
   fallbackUsed?: boolean;
   fallbackEvents?: Array<Record<string, unknown>>;
   answers?: unknown[];

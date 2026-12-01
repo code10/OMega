@@ -5,7 +5,7 @@ import {
   formatBytes,
   isLocalProviderName
 } from './utils.js';
-import { initModals, initRoutingModal } from './modals.js';
+import { initBugReportModal, initModals, initRoutingModal } from './modals.js';
 import { initTelemetry } from './telemetry.js';
 import { initParametersPanel } from './parameters.js';
 import { initModels } from './models.js';
@@ -68,6 +68,7 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 document.addEventListener('DOMContentLoaded', () => {
   const { appendActivityLogEntry, loadActivityHistory, loadAuditLedger, loadMemory } = initTelemetry();
   const { openRefViewer, closeRefViewer, closeSkillCreator } = initModals({ loadSkills: () => loadSkills() });
+  initBugReportModal();
   const { refreshRouting } = initRoutingModal();
   const { loadAgents, handleAgentUpdate } = initAgents();
   const { loadAutomations, handleDaemonUpdate } = initAutomations();
@@ -93,7 +94,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   // Navigation elements
-  const railItems = document.querySelectorAll<HTMLElement>('.rail-item');
+  const railItems = document.querySelectorAll<HTMLElement>('.rail-item[data-tab]');
   const tabPanes = document.querySelectorAll<HTMLElement>('.tab-pane');
   const viewTitle = byId('viewTitle');
   const topbarSessionTag = byId('topbarSessionTag');

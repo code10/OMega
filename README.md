@@ -8,7 +8,7 @@
 [![Downloads](https://img.shields.io/npm/dt/omega-harness.svg?label=downloads&color=brightgreen)](https://www.npmjs.com/package/omega-harness)
 [![Dependencies](https://img.shields.io/badge/dependencies-1-blue.svg)](package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-207%20passed-success.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-212%20passed-success.svg)](tests/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](README.md)
 
 **OMega** is a lightweight, local-first agent harness you fully control | Runs offline on your hardware or routed across cloud models, with human-in-the-loop approvals, isolated git worktrees, rollback snapshots, and Git-inspectable memory built in.
@@ -93,7 +93,7 @@ For gated models (such as Gemma or Llama), accept the model license on Hugging F
 
 ## Core Capabilities
 
-- **Shared `HarnessRuntime` & Unified `EmbeddingService`**: `HarnessRuntime` (`src/runtime.ts`) shares heavy services (`OMMemory`, `ModelRouter`, `OMSystemOne`, `SkillRegistry`, `MCPManager`, `OMAuditLedger`, `WorktreePool`, `TriggerScheduler`, and `RunEventBus`) across lightweight `OMAgent` sessions and workers with zero cold-start duplication. `EmbeddingService` (`src/embeddingService.ts`) provides a shared LRU cache, in-flight deduplication, and batched `embedMany()` consumed by both vector search and System 1.
+- **Shared `HarnessRuntime`, `EmbeddingService` & `FastPathRouter`**: `HarnessRuntime` (`src/runtime.ts`) shares heavy services (`OMMemory`, `ModelRouter`, `OMSystemOne`, `SkillRegistry`, `MCPManager`, `OMAuditLedger`, `WorktreePool`, `TriggerScheduler`, `FastPathRouter`, and `RunEventBus`) across lightweight `OMAgent` sessions and workers with zero cold-start duplication. `EmbeddingService` (`src/embeddingService.ts`) provides a shared LRU cache, in-flight deduplication, and batched `embedMany()` consumed by vector search, System 1, and opt-in zero-token deterministic `FastPathRouter` routes (`src/agent/fastPath.ts`).
 - **Multi-Model Routing, Hedging & Local System 1**: `ModelRouter` (`src/providers/router.ts`) provides EWMA TTFT/latency-aware routing (`priority` / `latency` / `round_robin`), proactive `rpmGuard` concurrency & 60s RPM spillover, opt-in cloud speculative hedging, `adaptiveEffort` for fast TTFT, half-open circuit breakers with exponential backoff, RFC 9110 / `x-ratelimit-reset-*` header parsing, hardened SSE streams (`AbortSignal` + idle-timeout reader cancellation + Gateway `TCP_NODELAY` & keep-alive heartbeats), and automatic failover across Gemini, OpenAI, Anthropic, DeepSeek, Kimi, Qwen, GLM, Hugging Face, local, LM Studio, vLLM, and `om`. `OMSystemOne` (`src/systemOne.ts`) provides hardware-adaptive complexity routing, risk gating, tool shortlisting, and self-heal triage.
 - **Unified `ToolExecutionPipeline` & Pluggable Approvals**: `ToolExecutionPipeline` (`src/agent/toolPipeline.ts`) centralizes pre-LLM tool shortlisting, System 1 risk gating, pluggable `ApprovalChannel` confirmation (SSE for Web, TTY for CLI, `PolicyApprovalChannel` for headless daemons), pre-mutation rollback snapshots, and System 1 failure triage (retrying transient network blips cheaply before escalating to `OMSelfHealer`).
 - **Autonomous Daemons, `TriggerScheduler` & `WorktreePool`**: `OMDaemon` and `AgentManager` share a unified `TriggerScheduler` & concurrency-bounded `RunQueue` (`src/scheduler.ts`) for cron, interval, file-watch, and webhook triggers with deterministic-first checks (0 LLM tokens when passing), centralized `WorktreePool` (`src/worktreePool.ts`) leasing with optional warm worktree recycling, step/token guardrails, persistent run logs, Quick Templates, and 1-click diff/merge/discard in the Gateway UI. Install as a native 24/7 OS service via `om service install`.
@@ -246,7 +246,7 @@ npm run benchmark:eval       # Coding-task scorecard runner (--live for real API
 node scripts/security-audit.js  # Dependency, secret & eval() audit
 ```
 
-All 207 unit & integration tests pass using Node's built-in `node:test` runner across Linux, macOS, and Windows CI (`.github/workflows/ci.yml`), covering core agent loops, routing resilience & hedging, security hardening, Windows/OS sandboxing, audit chain integrity, deterministic replay evals, and monorepo/LLM-failover battle tests (Playwright is used for `test:e2e`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the reproducible SWE-style coding benchmark scorecard (**100% pass rate, 6/6 tasks, 862ms avg latency**).
+All 212 unit & integration tests pass using Node's built-in `node:test` runner across Linux, macOS, and Windows CI (`.github/workflows/ci.yml`), covering core agent loops, routing resilience & hedging, security hardening, Windows/OS sandboxing, audit chain integrity, deterministic replay evals, and monorepo/LLM-failover battle tests (Playwright is used for `test:e2e`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the reproducible SWE-style coding benchmark scorecard (**100% pass rate, 6/6 tasks, 862ms avg latency**).
 
 ---
 

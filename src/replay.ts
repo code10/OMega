@@ -233,6 +233,7 @@ export class SessionReplay {
         results.push(
           await agent.run(prompt, {
             disableFailover: options.disableFailover ?? !useRouter,
+            disableFastPath: true,
             stream: false
           })
         );

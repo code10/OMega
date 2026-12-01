@@ -13,6 +13,7 @@ import { EmbeddingService } from './embeddingService.js';
 import { RunEventBus } from './eventBus.js';
 import { TriggerScheduler } from './scheduler.js';
 import { WorktreePool } from './worktreePool.js';
+import { FastPathRouter } from './agent/fastPath.js';
 import { defaultTerminalManager } from './skills/terminal.js';
 import { disposeAllLspClients } from './skills/codeIntel.js';
 import type { ExecutionBackend, OMAgentOptions, OMConfig } from './types.js';
@@ -40,6 +41,7 @@ export class HarnessRuntime {
   eventBus: RunEventBus;
   scheduler: TriggerScheduler;
   worktreePool: WorktreePool;
+  fastPath: FastPathRouter;
   initialized: boolean;
   private _initPromise: Promise<void> | null;
   private _closed: boolean;
@@ -91,6 +93,10 @@ export class HarnessRuntime {
     this.worktreePool = new WorktreePool(this.git, {
       maxWarm: Number((this.config as Record<string, any>).worktreePoolSize ?? 0)
     });
+    this.fastPath = new FastPathRouter(
+      options.fastPath || (this.config as Record<string, any>).fastPath || {},
+      { embeddingService: this.embeddingService }
+    );
     this.audit = new OMAuditLedger(this.config.memoryDir, {
       ownerId: typeof (options as Record<string, unknown>).ownerId === 'string'
         ? String((options as Record<string, unknown>).ownerId)

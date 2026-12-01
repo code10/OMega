@@ -20,6 +20,7 @@ import { OMAuditLedger } from './audit.js';
 import { HarnessRuntime } from './runtime.js';
 import { EmbeddingService } from './embeddingService.js';
 import { RunEventBus } from './eventBus.js';
+import { FastPathRouter, type FastPathRoute } from './agent/fastPath.js';
 import { countTokens, estimateMessagesTokens, getModelContextLimit } from './tokenizer.js';
 import type {
   AgentActivityEntry,
@@ -62,6 +63,7 @@ export class OMAgent extends EventEmitter {
   runtime: HarnessRuntime;
   embeddingService: EmbeddingService;
   eventBus: RunEventBus;
+  fastPath: FastPathRouter;
   private _ownsRuntime: boolean;
   private _routerEventUnsub: (() => void) | null;
   memory: OMMemory;
@@ -129,6 +131,7 @@ export class OMAgent extends EventEmitter {
 
     this.embeddingService = this.runtime.embeddingService;
     this.eventBus = this.runtime.eventBus;
+    this.fastPath = this.runtime.fastPath;
     this.memory = this.runtime.memory;
     const sameWorkspace = this.runtime.isSameWorkspace(this.config.workspaceDir);
     this.execution = options.executionBackend
@@ -399,6 +402,14 @@ export class OMAgent extends EventEmitter {
   registerSkill(skill: SkillDefinition) {
     this.skills.register(skill, 'custom');
     this._emitConfigUpdate();
+    return this;
+  }
+
+  /**
+   * Register a deterministic zero-token FastPath route evaluated before the LLM loop.
+   */
+  registerFastPath(route: FastPathRoute) {
+    this.fastPath.register(route);
     return this;
   }
 

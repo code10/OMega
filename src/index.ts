@@ -21,6 +21,16 @@ export type {
   ToolPipelineExecuteParams,
   ToolPipelineResult
 } from './agent/toolPipeline.js';
+export { FastPathRouter } from './agent/fastPath.js';
+export type {
+  FastPathRoute,
+  FastPathConfig,
+  FastPathExecuteContext,
+  FastPathExecuteResult,
+  FastPathMatchResult,
+  FastPathRejectionReason,
+  FastPathRunOutcome
+} from './agent/fastPath.js';
 export { SkillRegistry } from './skills/index.js';
 export { OMMemory } from './memory.js';
 export { distillMemory, readDistillState } from './memory/distiller.js';

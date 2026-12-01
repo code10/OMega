@@ -32,6 +32,71 @@ export async function executeAgentRun(
   const controlResponse = agent._handleSlashControl(trimmedPrompt);
   if (controlResponse) return controlResponse;
 
+  // Deterministic FastPathRouter (0 LLM tokens for unambiguous high-confidence routes)
+  const allowFastPath = !options.disableFastPath
+    && !resumeCp
+    && !(Array.isArray(agent.hooks) && agent.hooks.length > 0)
+    && !(Array.isArray(options.attachments) && options.attachments.length > 0)
+    && Boolean(agent.fastPath?.isEnabled?.());
+  if (allowFastPath) {
+    const fastRunId = `fp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
+    const fpOutcome = await agent.fastPath.tryHandle(agent, trimmedPrompt, {
+      runId: fastRunId,
+      confirmCommand: options.confirmCommand,
+      approvalChannel: (options as Record<string, any>).approvalChannel as ApprovalChannel | undefined
+    });
+    if (fpOutcome.handled) {
+      const answerText = fpOutcome.content || '';
+      const nowIso = new Date().toISOString();
+      agent.history.push({ role: 'user', content: trimmedPrompt });
+      agent.history.push({
+        role: 'assistant',
+        content: answerText,
+        provider: 'fast-path',
+        model: fpOutcome.routeId || 'deterministic',
+        target: 'local',
+        timestamp: nowIso
+      });
+      agent.answers.push({
+        prompt: trimmedPrompt,
+        answer: answerText,
+        provider: 'fast-path',
+        model: fpOutcome.routeId || 'deterministic',
+        timestamp: nowIso
+      });
+      const fpCompletion: AgentRunResult = {
+        content: answerText,
+        answer: answerText,
+        provider: 'fast-path',
+        model: fpOutcome.routeId || 'deterministic',
+        target: 'local',
+        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
+        steps: [],
+        totalSteps: 0,
+        sessionId: agent.sessionId,
+        runId: fastRunId,
+        fastPathUsed: true,
+        fastPathRouteId: fpOutcome.routeId,
+        fastPathConfidence: fpOutcome.confidence,
+        zeroToken: true,
+        answers: agent.answers,
+        success: fpOutcome.success !== false
+      };
+      agent.emit('done', fpCompletion);
+      agent._recordActivity('fast_path_hit', {
+        sessionId: agent.sessionId,
+        runId: fastRunId,
+        routeId: fpOutcome.routeId,
+        strategy: fpOutcome.strategy,
+        confidence: fpOutcome.confidence,
+        durationMs: fpOutcome.durationMs,
+        zeroToken: true
+      });
+      await agent.eventBus?.flush?.();
+      return fpCompletion;
+    }
+  }
+
   // Resolve workflow slash directives (e.g. /state, /no-overthinking, /deepapi)
   let effectivePrompt = prompt || resumeCp?.prompt || '';
   const slashMatch = trimmedPrompt.match(/^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/);
