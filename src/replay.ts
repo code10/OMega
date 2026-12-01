@@ -185,18 +185,31 @@ export class SessionReplay {
       providerInstance?: any;
       liveTools?: boolean;
       disableFailover?: boolean;
+      /** Route offline replay calls through ModelRouter (default: true) so routing, telemetry, and complexity logic are exercised offline. */
+      routeThroughRouter?: boolean;
     } = {}
   ): Promise<ReplayDiffResult> {
     const providerInstance =
       options.providerInstance ||
       new ReplayProvider(tape.turns, { name: 'replay', model: tape.model || 'replay-deterministic' });
 
+    const useRouter = options.routeThroughRouter !== false && options.disableFailover !== true;
     const agent = new OMAgent({
       ...options.agentOptions,
       provider: providerInstance.name || 'om',
       model: providerInstance.model || tape.model || 'om-turbo',
-      providerInstance
+      providerInstance,
+      routing: useRouter
+        ? {
+            enabled: true,
+            fallbackChain: [],
+            ...options.agentOptions?.routing
+          }
+        : options.agentOptions?.routing
     });
+    if (useRouter) {
+      agent.router.providerFactory = () => providerInstance;
+    }
     await agent.init();
 
     const originalExecute = agent.skills.execute.bind(agent.skills);
@@ -219,7 +232,7 @@ export class SessionReplay {
       for (const prompt of tape.prompts) {
         results.push(
           await agent.run(prompt, {
-            disableFailover: options.disableFailover ?? true,
+            disableFailover: options.disableFailover ?? !useRouter,
             stream: false
           })
         );

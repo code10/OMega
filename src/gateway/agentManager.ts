@@ -443,6 +443,7 @@ export class AgentManager {
 
     const cfg: Record<string, any> = {
       ...baseCfg,
+      runtime: this.parentAgent?.runtime,
       provider: effectiveProvider,
       model: effectiveModel,
       maxSteps: overrides.maxSteps || baseCfg.maxSteps || 15,

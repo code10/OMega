@@ -9,42 +9,13 @@ import { OMSelfImprover } from './selfImprove.js';
 import { createLogger } from './utils/logger.js';
 import { buildSafeChildEnv } from './utils/redact.js';
 import { validateShellCommandPolicy } from './skills/shell.js';
+import { matchesCron } from './scheduler.js';
 import type { TokenUsage } from './types.js';
+
+export { matchesCron };
 
 const execAsync = promisify(exec);
 const log = createLogger('OMDaemon');
-
-/**
- * Match a simple 5-field cron expression (minute hour day-of-month month day-of-week) against a Date.
- */
-export function matchesCron(expr: string, date = new Date()) {
-  const parts = String(expr || '').trim().split(/\s+/);
-  if (parts.length !== 5) return false;
-  const values = [
-    date.getMinutes(),
-    date.getHours(),
-    date.getDate(),
-    date.getMonth() + 1,
-    date.getDay()
-  ];
-
-  return parts.every((field, idx) => {
-    if (field === '*') return true;
-    const val = values[idx];
-    for (const seg of field.split(',')) {
-      if (seg.startsWith('*/')) {
-        const step = Number(seg.slice(2));
-        if (step > 0 && val % step === 0) return true;
-      } else if (seg.includes('-')) {
-        const [a, b] = seg.split('-').map(Number);
-        if (val >= a && val <= b) return true;
-      } else if (Number(seg) === val) {
-        return true;
-      }
-    }
-    return false;
-  });
-}
 
 export type DaemonTriggerType = 'cron' | 'interval' | 'watch' | 'webhook';
 

@@ -1,4 +1,26 @@
 export { OMAgent, OMAgent as OM } from './agent.js';
+export { HarnessRuntime } from './runtime.js';
+export type { HarnessRuntimeOptions } from './runtime.js';
+export { EmbeddingService } from './embeddingService.js';
+export type { EmbeddingServiceOptions, EmbeddingServiceStats, AsyncTextEmbedder } from './embeddingService.js';
+export { RunEventBus } from './eventBus.js';
+export type { RunEvent, RunEventType, RunEventSubscriber, RunEventBusStats } from './eventBus.js';
+export { TriggerScheduler, RunQueue, matchesCron } from './scheduler.js';
+export type { ScheduledTriggerKind, ScheduledTriggerSpec } from './scheduler.js';
+export { WorktreePool } from './worktreePool.js';
+export type { WorktreeLease, WorktreePoolOptions, WorktreePoolStats } from './worktreePool.js';
+export {
+  ToolExecutionPipeline,
+  CallbackApprovalChannel,
+  PolicyApprovalChannel
+} from './agent/toolPipeline.js';
+export type {
+  ApprovalChannel,
+  ApprovalRequest,
+  PolicyApprovalOptions,
+  ToolPipelineExecuteParams,
+  ToolPipelineResult
+} from './agent/toolPipeline.js';
 export { SkillRegistry } from './skills/index.js';
 export { OMMemory } from './memory.js';
 export { distillMemory, readDistillState } from './memory/distiller.js';

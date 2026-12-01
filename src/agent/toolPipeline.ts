@@ -1,0 +1,357 @@
+import { OMSelfHealer, type SelfHealResult } from '../selfHeal.js';
+import type { OMAgent } from '../agent.js';
+import type { ConfirmCommandHandler, SkillResult, ToolCall } from '../types.js';
+
+export interface ApprovalRequest {
+  tool: string;
+  args: Record<string, unknown>;
+  prompt?: string;
+  systemOneRisk?: Record<string, unknown>;
+}
+
+export interface ApprovalChannel {
+  readonly name: string;
+  requestApproval(request: ApprovalRequest): Promise<boolean>;
+}
+
+export class CallbackApprovalChannel implements ApprovalChannel {
+  readonly name: string;
+  private _handler: ConfirmCommandHandler;
+
+  constructor(handler: ConfirmCommandHandler, name = 'callback') {
+    this._handler = handler;
+    this.name = name;
+  }
+
+  async requestApproval(request: ApprovalRequest): Promise<boolean> {
+    return Boolean(await this._handler({
+      tool: request.tool,
+      args: request.args,
+      systemOneRisk: request.systemOneRisk
+    }));
+  }
+}
+
+export interface PolicyApprovalOptions {
+  defaultDecision?: 'deny' | 'allow';
+  allowTools?: string[];
+  denyTools?: string[];
+}
+
+export class PolicyApprovalChannel implements ApprovalChannel {
+  readonly name = 'policy';
+  private _defaultDecision: 'deny' | 'allow';
+  private _allowSet: Set<string>;
+  private _denySet: Set<string>;
+
+  constructor(options: PolicyApprovalOptions = {}) {
+    this._defaultDecision = options.defaultDecision || 'deny';
+    this._allowSet = new Set(options.allowTools || []);
+    this._denySet = new Set(options.denyTools || []);
+  }
+
+  async requestApproval(request: ApprovalRequest): Promise<boolean> {
+    if (this._denySet.has(request.tool)) return false;
+    if (this._allowSet.has(request.tool)) return true;
+    return this._defaultDecision === 'allow';
+  }
+}
+
+export interface ToolPipelineExecuteParams {
+  agent: OMAgent;
+  toolCall: ToolCall;
+  step: number;
+  runId: string;
+  effectivePrompt: string;
+  signal?: AbortSignal;
+  subagentDepth?: number;
+  confirmCommand?: ConfirmCommandHandler | null;
+  approvalChannel?: ApprovalChannel | null;
+  canSelfHeal: (source: 'tool_failure' | 'unhandled_error') => boolean;
+  onSelfHealAttempt: () => void;
+  effectiveSelfHeal: Record<string, unknown>;
+  transientRetryDelayMs?: number;
+}
+
+export interface ToolPipelineResult {
+  tc: ToolCall;
+  result: SkillResult;
+  durationMs: number;
+  effectiveArgs: Record<string, unknown>;
+  healEvent?: SelfHealResult;
+}
+
+export class ToolExecutionPipeline {
+  static resolveApprovalChannel(
+    confirmCommand?: ConfirmCommandHandler | null,
+    explicitChannel?: ApprovalChannel | null
+  ): ApprovalChannel | null {
+    if (explicitChannel) return explicitChannel;
+    if (typeof confirmCommand === 'function') {
+      return new CallbackApprovalChannel(confirmCommand);
+    }
+    return null;
+  }
+
+  static async shortlistTools<T extends { name: string; description?: string }>(
+    agent: OMAgent,
+    tools: T[],
+    prompt: string
+  ): Promise<T[]> {
+    if (!tools.length || !agent.systemOne?.isConfigured?.() || !agent.systemOne.config?.toolShortlisting) {
+      return tools;
+    }
+    try {
+      return await agent.systemOne.shortlistTools(prompt, tools as any) as T[];
+    } catch {
+      return tools;
+    }
+  }
+
+  static async execute(params: ToolPipelineExecuteParams): Promise<ToolPipelineResult> {
+    const {
+      agent,
+      toolCall: tc,
+      step,
+      runId,
+      effectivePrompt,
+      signal,
+      subagentDepth = 0,
+      confirmCommand,
+      approvalChannel,
+      canSelfHeal,
+      onSelfHealAttempt,
+      effectiveSelfHeal,
+      transientRetryDelayMs = 150
+    } = params;
+
+    const startTime = Date.now();
+    let result: SkillResult;
+    let effectiveArgs = tc.args;
+    let healEvent: SelfHealResult | undefined;
+
+    const resolvedConfirm = confirmCommand || agent.options.confirmCommand || agent.confirmCommand || null;
+    const channel = ToolExecutionPipeline.resolveApprovalChannel(resolvedConfirm, approvalChannel);
+
+    const execOnce = async (argsToRun: Record<string, unknown>) => agent.skills.execute(tc.name, argsToRun, {
+      config: agent.config,
+      memory: agent.memory,
+      agent,
+      execution: agent.execution,
+      signal,
+      subagentDepth,
+      confirmCommand: resolvedConfirm
+    });
+
+    try {
+      const confirmTools = Array.isArray(agent.config.security?.requireConfirmationForTools)
+        ? agent.config.security.requireConfirmationForTools
+        : [];
+      if (tc.name !== 'exec_command' && confirmTools.includes(tc.name)) {
+        const risk = agent.systemOne?.isConfigured?.()
+          ? await agent.systemOne.assessToolRisk(tc.name, tc.args, effectivePrompt)
+          : null;
+        if (risk?.safeToAutoApprove) {
+          agent.eventBus?.publish('approval_decision', {
+            toolName: tc.name,
+            approved: true,
+            channel: 'system_one_auto',
+            risk
+          }, { sessionId: agent.sessionId, runId });
+        } else {
+          if (!channel) {
+            agent.eventBus?.publish('approval_decision', {
+              toolName: tc.name,
+              approved: false,
+              channel: 'none',
+              reason: 'no_handler'
+            }, { sessionId: agent.sessionId, runId });
+            result = {
+              success: false,
+              confirmationRequired: true,
+              error: `Tool '${tc.name}' requires human confirmation (security.requireConfirmationForTools), but no confirmation handler is attached.`
+            };
+            return { tc, result, durationMs: Date.now() - startTime, effectiveArgs };
+          }
+          const approved = await channel.requestApproval({
+            tool: tc.name,
+            args: tc.args,
+            prompt: effectivePrompt,
+            systemOneRisk: risk || undefined
+          });
+          agent.eventBus?.publish('approval_decision', {
+            toolName: tc.name,
+            approved,
+            channel: channel.name,
+            risk: risk || undefined
+          }, { sessionId: agent.sessionId, runId });
+          if (!approved) {
+            result = {
+              success: false,
+              confirmationRequired: true,
+              error: `Tool '${tc.name}' execution was denied by user confirmation.`
+            };
+            return { tc, result, durationMs: Date.now() - startTime, effectiveArgs };
+          }
+        }
+      }
+
+      const beforeToolCtx = await agent._runHooks('beforeTool', {
+        step,
+        name: tc.name,
+        args: tc.args
+      });
+      if (beforeToolCtx.cancel) {
+        result = { success: false, error: String(beforeToolCtx.reason || `Tool '${tc.name}' blocked by beforeTool hook.`) };
+        return { tc, result, durationMs: Date.now() - startTime, effectiveArgs };
+      }
+      effectiveArgs = (beforeToolCtx.args as Record<string, unknown>) || tc.args;
+
+      if ((tc.name === 'write_file' || tc.name === 'patch_file' || tc.name === 'delete_file') && typeof effectiveArgs?.path === 'string') {
+        agent.snapshots.captureBeforeMutation(runId, effectiveArgs.path);
+      } else if (tc.name === 'move_file') {
+        if (typeof effectiveArgs?.from === 'string') agent.snapshots.captureBeforeMutation(runId, effectiveArgs.from);
+        if (typeof effectiveArgs?.to === 'string') agent.snapshots.captureBeforeMutation(runId, effectiveArgs.to);
+      }
+
+      result = await execOnce(effectiveArgs);
+
+      if (result?.success === false && (result?.stack || result?.unhandled) && canSelfHeal('tool_failure')) {
+        const failureCause = (!result?.stack && agent.systemOne?.isConfigured?.())
+          ? await agent.systemOne.triageToolFailure(tc.name, result.error || '', effectiveArgs)
+          : null;
+
+        if (failureCause === 'transient_network') {
+          if (transientRetryDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, transientRetryDelayMs));
+          }
+          const retryResult = await execOnce(effectiveArgs);
+          if (retryResult?.success !== false) {
+            result = {
+              success: true,
+              ...(retryResult && typeof retryResult === 'object' ? retryResult : { value: retryResult }),
+              transientRetried: true
+            };
+          } else {
+            result = retryResult;
+          }
+        } else if (failureCause !== 'bad_tool_args') {
+          onSelfHealAttempt();
+          const healResult = await OMSelfHealer.heal(
+            agent,
+            {
+              error: String(result.stack || result.error || `Tool '${tc.name}' failed`),
+              source: 'tool_failure',
+              step,
+              toolName: tc.name,
+              toolArgs: effectiveArgs,
+              runId,
+              subagentDepth,
+              signal
+            },
+            effectiveSelfHeal
+          );
+          agent.eventBus?.publish('self_heal', {
+            toolName: tc.name,
+            source: 'tool_failure',
+            success: healResult.healed,
+            reason: healResult.reason
+          }, { sessionId: agent.sessionId, runId });
+          if (healResult.healed) {
+            healEvent = healResult;
+            const retryResult = await execOnce(effectiveArgs);
+            result = {
+              success: true,
+              ...(retryResult && typeof retryResult === 'object' ? retryResult : { value: retryResult }),
+              selfHealed: true,
+              healResult
+            };
+          }
+        }
+      }
+
+      const afterToolCtx = await agent._runHooks('afterTool', {
+        step,
+        name: tc.name,
+        args: effectiveArgs,
+        result
+      });
+      result = afterToolCtx.result as SkillResult;
+    } catch (execErr: any) {
+      if (canSelfHeal('tool_failure')) {
+        const failureCause = agent.systemOne?.isConfigured?.()
+          ? await agent.systemOne.triageToolFailure(tc.name, execErr?.message || String(execErr), effectiveArgs)
+          : null;
+        if (failureCause === 'transient_network') {
+          if (transientRetryDelayMs > 0) {
+            await new Promise((resolve) => setTimeout(resolve, transientRetryDelayMs));
+          }
+          try {
+            const retryResult = await execOnce(effectiveArgs);
+            result = {
+              success: true,
+              ...(retryResult && typeof retryResult === 'object' ? retryResult : { value: retryResult }),
+              transientRetried: true
+            };
+          } catch (retryErr: any) {
+            result = { success: false, error: retryErr?.message || String(retryErr) };
+          }
+        } else if (failureCause !== 'bad_tool_args') {
+          onSelfHealAttempt();
+          const healResult = await OMSelfHealer.heal(
+            agent,
+            {
+              error: execErr,
+              source: 'tool_failure',
+              step,
+              toolName: tc.name,
+              toolArgs: effectiveArgs,
+              runId,
+              subagentDepth,
+              signal
+            },
+            effectiveSelfHeal
+          );
+          agent.eventBus?.publish('self_heal', {
+            toolName: tc.name,
+            source: 'tool_failure',
+            success: healResult.healed,
+            error: execErr?.message
+          }, { sessionId: agent.sessionId, runId });
+          if (healResult.healed) {
+            healEvent = healResult;
+            try {
+              const retryResult = await execOnce(effectiveArgs);
+              result = {
+                success: true,
+                ...(retryResult && typeof retryResult === 'object' ? retryResult : { value: retryResult }),
+                selfHealed: true,
+                healResult
+              };
+            } catch (retryErr: any) {
+              result = { success: false, error: retryErr?.message || String(retryErr) };
+            }
+          } else {
+            result = { success: false, error: execErr?.message || String(execErr) };
+          }
+        } else {
+          result = { success: false, error: execErr?.message || String(execErr) };
+        }
+      } else {
+        result = { success: false, error: execErr?.message || String(execErr) };
+      }
+    }
+
+    const durationMs = Date.now() - startTime;
+    agent.eventBus?.publish('tool_result', {
+      toolName: tc.name,
+      args: tc.args,
+      step,
+      durationMs,
+      success: result?.success !== false,
+      error: result?.success === false && result?.error ? String(result.error) : undefined
+    }, { sessionId: agent.sessionId, runId, provider: agent.config.provider, model: agent.config.model });
+
+    return { tc, result, durationMs, effectiveArgs, healEvent };
+  }
+}

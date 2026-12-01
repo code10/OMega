@@ -50,6 +50,7 @@ export class SessionManager {
 
     const isolated = new OMAgent({
       ...this.defaultAgent.options,
+      runtime: this.defaultAgent.runtime,
       provider: this.preferredProvider || this.defaultAgent.config.provider,
       model: this.preferredModel || this.defaultAgent.config.model,
       maxSteps: this.defaultAgent.config.maxSteps,
@@ -61,7 +62,7 @@ export class SessionManager {
       workspaceDir: this.defaultAgent.config.workspaceDir,
       sessionId: resolvedId
     });
-    // Share loaded skills, router (live stats + cooldowns), security config & memory vector store
+    // Share live security config across sessions (skills, router, memory, systemOne, mcp, audit are shared via HarnessRuntime)
     isolated.skills = this.defaultAgent.skills;
     isolated.router = this.defaultAgent.router;
     isolated.config.security = this.defaultAgent.config.security;

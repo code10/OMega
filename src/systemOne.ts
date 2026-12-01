@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { cosineSimilarity } from './vectorStore.js';
 import { createLogger } from './utils/logger.js';
+import type { EmbeddingService } from './embeddingService.js';
 
 const execFileAsync = promisify(execFile);
 const log = createLogger('SystemOne');
@@ -110,6 +111,7 @@ const TRIAGE_PROTOTYPES: Record<'transient_network' | 'bad_tool_args' | 'code_bu
 export class OMSystemOne {
   config: Required<SystemOneConfig>;
   private _embedder: TextEmbedder | null;
+  private _embeddingService: EmbeddingService | null;
   private _initPromise: Promise<TextEmbedder | null> | null;
   private _initFailed: boolean;
   private _hardwareDetector: () => Promise<HardwareProfile>;
@@ -118,7 +120,7 @@ export class OMSystemOne {
 
   constructor(
     config: SystemOneConfig = {},
-    options: { embedder?: TextEmbedder; hardwareDetector?: () => Promise<HardwareProfile> } = {}
+    options: { embedder?: TextEmbedder; embeddingService?: EmbeddingService; hardwareDetector?: () => Promise<HardwareProfile> } = {}
   ) {
     this.config = {
       enabled: config.enabled ?? false,
@@ -133,7 +135,8 @@ export class OMSystemOne {
       pinnedTools: Array.isArray(config.pinnedTools) ? config.pinnedTools : [...CORE_CODING_TOOLS],
       selfHealTriage: config.selfHealTriage ?? true,
     };
-    this._embedder = options.embedder || null;
+    this._embeddingService = options.embeddingService || null;
+    this._embedder = options.embedder || (this._embeddingService ? (text: string) => this._embeddingService!.embed(text) : null);
     this._initPromise = null;
     this._initFailed = false;
     this._hardwareDetector = options.hardwareDetector || detectHardwareProfile;
@@ -219,6 +222,14 @@ export class OMSystemOne {
   }
 
   private async _embedCached(text: string): Promise<number[] | null> {
+    if (this._embeddingService) {
+      try {
+        return await this._embeddingService.embed(text);
+      } catch (err: any) {
+        log.debug(`OMSystemOne embeddingService call failed: ${err?.message || err}`);
+        return null;
+      }
+    }
     const cached = this._vectorCache.get(text);
     if (cached) return cached;
     const embed = await this.getEmbedder();

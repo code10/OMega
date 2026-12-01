@@ -2,6 +2,7 @@ import os from 'node:os';
 import { createProvider } from '../providers/index.js';
 import { compactHistory } from './compaction.js';
 import { OMSelfHealer, type SelfHealResult } from '../selfHeal.js';
+import { ToolExecutionPipeline, type ApprovalChannel } from './toolPipeline.js';
 import {
   captureWorkspaceState,
   detectWorkspaceDrift,
@@ -12,7 +13,7 @@ import {
 } from './checkpoint.js';
 import { buildSafeChildEnv, redactSecrets } from '../utils/redact.js';
 import type { OMAgent } from '../agent.js';
-import type { AgentRunOptions, AgentRunResult, ChatMessage, SkillResult, ToolCall } from '../types.js';
+import type { AgentRunOptions, AgentRunResult, ChatMessage, ToolCall } from '../types.js';
 
 /**
  * Execute a single user prompt through the autonomous ReAct loop.
@@ -87,14 +88,12 @@ export async function executeAgentRun(
   };
   const runId = resumeCp?.runId || `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
   const originalWorkspaceDir = agent.config.workspaceDir;
-  let activeWorktree: { worktreePath: string; branch: string; baseBranch: string } | null = null;
+  let activeWorktree: { leaseId: string; worktreePath: string; branch: string; baseBranch: string; reused: boolean } | null = null;
   const useWorktree = options.worktree === true || (agent.config.worktreeIsolation === true && options.worktree !== false);
-  if (useWorktree && agent.git?.isGitRepo?.()) {
+  if (useWorktree && agent.runtime?.worktreePool?.isAvailable?.()) {
     try {
-      const baseBranch = agent.git.getCurrentBranch();
-      const wt = agent.git.createWorktree(`.om-worktrees/${runId}`, `om-wt-${runId}`);
-      activeWorktree = { ...wt, baseBranch };
-      agent.config.workspaceDir = wt.worktreePath;
+      activeWorktree = agent.runtime.worktreePool.acquire(runId);
+      agent.config.workspaceDir = activeWorktree.worktreePath;
       agent._recordActivity('worktree_created', { sessionId: agent.sessionId, runId, ...activeWorktree });
     } catch (wtErr: any) {
       agent._recordActivity('worktree_error', { sessionId: agent.sessionId, runId, error: wtErr.message });
@@ -390,20 +389,14 @@ export async function executeAgentRun(
           runUsage.promptTokens += stepUsage.promptTokens;
           runUsage.completionTokens += stepUsage.completionTokens;
           runUsage.totalTokens += stepUsage.totalTokens;
-          try {
-            agent.audit?.recordLlmUsage({
-              provider: activeTurnProvider,
-              model: activeTurnModel,
-              promptTokens: stepUsage.promptTokens,
-              completionTokens: stepUsage.completionTokens,
-              totalTokens: stepUsage.totalTokens,
-              step: currentStep,
-              sessionId: agent.sessionId,
-              runId
-            });
-          } catch (_) {
-            // Never fail a run due to audit I/O
-          }
+          agent.eventBus?.publish('llm_call', {
+            provider: activeTurnProvider,
+            model: activeTurnModel,
+            promptTokens: stepUsage.promptTokens,
+            completionTokens: stepUsage.completionTokens,
+            totalTokens: stepUsage.totalTokens,
+            step: currentStep
+          }, { sessionId: agent.sessionId, runId, provider: activeTurnProvider, model: activeTurnModel });
         }
 
         if (response.fallbackUsed && response.fallbackInfo) {
@@ -595,147 +588,29 @@ export async function executeAgentRun(
         const prevCount = seenToolSignatures.get(sig) || 0;
         seenToolSignatures.set(sig, prevCount + 1);
 
-        const startTime = Date.now();
-        let result: SkillResult;
-        let effectiveArgs = tc.args;
-        try {
-          const confirmTools = Array.isArray(agent.config.security?.requireConfirmationForTools)
-            ? agent.config.security.requireConfirmationForTools
-            : [];
-          if (tc.name !== 'exec_command' && confirmTools.includes(tc.name)) {
-            const risk = agent.systemOne?.isConfigured()
-              ? await agent.systemOne.assessToolRisk(tc.name, tc.args, effectivePrompt)
-              : null;
-            if (!risk?.safeToAutoApprove) {
-              const confirmFn = options.confirmCommand || agent.options.confirmCommand || agent.confirmCommand;
-              if (typeof confirmFn !== 'function') {
-                result = {
-                  success: false,
-                  confirmationRequired: true,
-                  error: `Tool '${tc.name}' requires human confirmation (security.requireConfirmationForTools), but no confirmation handler is attached.`
-                };
-                return { tc, result, durationMs: Date.now() - startTime, repeated: prevCount >= 1 };
-              }
-              const approved = await confirmFn({ tool: tc.name, args: tc.args, systemOneRisk: risk || undefined });
-              if (!approved) {
-                result = {
-                  success: false,
-                  confirmationRequired: true,
-                  error: `Tool '${tc.name}' execution was denied by user confirmation.`
-                };
-                return { tc, result, durationMs: Date.now() - startTime, repeated: prevCount >= 1 };
-              }
-            }
-          }
-
-          const beforeToolCtx = await agent._runHooks('beforeTool', {
-            step: currentStep,
-            name: tc.name,
-            args: tc.args
-          });
-          if (beforeToolCtx.cancel) {
-            result = { success: false, error: String(beforeToolCtx.reason || `Tool '${tc.name}' blocked by beforeTool hook.`) };
-            return { tc, result, durationMs: Date.now() - startTime, repeated: prevCount >= 1 };
-          }
-          effectiveArgs = (beforeToolCtx.args as Record<string, unknown>) || tc.args;
-
-          if ((tc.name === 'write_file' || tc.name === 'patch_file' || tc.name === 'delete_file') && typeof effectiveArgs?.path === 'string') {
-            agent.snapshots.captureBeforeMutation(runId, effectiveArgs.path);
-          } else if (tc.name === 'move_file') {
-            if (typeof effectiveArgs?.from === 'string') agent.snapshots.captureBeforeMutation(runId, effectiveArgs.from);
-            if (typeof effectiveArgs?.to === 'string') agent.snapshots.captureBeforeMutation(runId, effectiveArgs.to);
-          }
-
-          result = await agent.skills.execute(tc.name, effectiveArgs, {
-            config: agent.config,
-            memory: agent.memory,
-            agent,
-            execution: agent.execution,
-            signal: combinedSignal,
-            subagentDepth: options.subagentDepth || 0,
-            confirmCommand: options.confirmCommand || agent.options.confirmCommand || agent.confirmCommand
-          });
-          if (result?.success === false && (result?.stack || result?.unhandled) && canSelfHeal('tool_failure')) {
-            const failureCause = (!result?.stack && agent.systemOne?.isConfigured())
-              ? await agent.systemOne.triageToolFailure(tc.name, result.error || '', effectiveArgs)
-              : null;
-            if (failureCause !== 'bad_tool_args') {
-              healAttempts++;
-            const healResult = await OMSelfHealer.heal(
-              agent,
-              {
-                error: String(result.stack || result.error || `Tool '${tc.name}' failed`),
-                source: 'tool_failure',
-                step: currentStep,
-                toolName: tc.name,
-                toolArgs: effectiveArgs,
-                runId,
-                subagentDepth: options.subagentDepth || 0,
-                signal: combinedSignal
-              },
-              effectiveSelfHeal
-            );
-            if (healResult.healed) {
-              healEvents.push(healResult);
-              result = await agent.skills.execute(tc.name, effectiveArgs, {
-                config: agent.config,
-                memory: agent.memory,
-                agent,
-                execution: agent.execution,
-                signal: combinedSignal,
-                subagentDepth: options.subagentDepth || 0,
-                confirmCommand: options.confirmCommand || agent.options.confirmCommand || agent.confirmCommand
-              });
-              result = { success: true, ...(result && typeof result === 'object' ? result : { value: result }), selfHealed: true, healResult };
-              }
-            }
-          }
-          const afterToolCtx = await agent._runHooks('afterTool', {
-            step: currentStep,
-            name: tc.name,
-            args: effectiveArgs,
-            result
-          });
-          result = afterToolCtx.result as SkillResult;
-        } catch (execErr: any) {
-          if (canSelfHeal('tool_failure')) {
-            healAttempts++;
-            const healResult = await OMSelfHealer.heal(
-              agent,
-              {
-                error: execErr,
-                source: 'tool_failure',
-                step: currentStep,
-                toolName: tc.name,
-                toolArgs: effectiveArgs,
-                runId,
-                subagentDepth: options.subagentDepth || 0,
-                signal: combinedSignal
-              },
-              effectiveSelfHeal
-            );
-            if (healResult.healed) {
-              healEvents.push(healResult);
-              try {
-                const retryResult = await agent.skills.execute(tc.name, effectiveArgs, {
-                  config: agent.config,
-                  memory: agent.memory,
-                  agent,
-                  execution: agent.execution,
-                  signal: combinedSignal,
-                  subagentDepth: options.subagentDepth || 0,
-                  confirmCommand: options.confirmCommand || agent.options.confirmCommand || agent.confirmCommand
-                });
-                result = { success: true, ...(retryResult && typeof retryResult === 'object' ? retryResult : { value: retryResult }), selfHealed: true, healResult };
-              } catch (retryErr: any) {
-                result = { success: false, error: retryErr.message, selfHealed: true, healResult };
-              }
-              return { tc, result, durationMs: Date.now() - startTime, repeated: prevCount >= 1 };
-            }
-          }
-          result = { success: false, error: execErr.message };
+        const pipelineRes = await ToolExecutionPipeline.execute({
+          agent,
+          toolCall: tc,
+          step: currentStep,
+          runId,
+          effectivePrompt,
+          signal: combinedSignal,
+          subagentDepth: options.subagentDepth || 0,
+          confirmCommand: options.confirmCommand,
+          approvalChannel: (options as Record<string, any>).approvalChannel as ApprovalChannel | undefined,
+          canSelfHeal,
+          onSelfHealAttempt: () => { healAttempts++; },
+          effectiveSelfHeal
+        });
+        if (pipelineRes.healEvent) {
+          healEvents.push(pipelineRes.healEvent);
         }
-        return { tc, result, durationMs: Date.now() - startTime, repeated: prevCount >= 1 };
+        return {
+          tc: pipelineRes.tc,
+          result: pipelineRes.result,
+          durationMs: pipelineRes.durationMs,
+          repeated: prevCount >= 1
+        };
       };
 
       if (options.checkpoint !== false && agent.config?.memoryDir) {
@@ -791,20 +666,6 @@ export async function executeAgentRun(
         };
         agent.emit('tool_end', toolEndPayload);
         agent._recordActivity('tool_end', toolEndPayload);
-        try {
-          agent.audit?.recordToolCall({
-            toolName: tc.name,
-            args: tc.args,
-            success: result?.success !== false,
-            durationMs,
-            error: result?.success === false && result?.error ? String(result.error) : undefined,
-            step: currentStep,
-            sessionId: agent.sessionId,
-            runId
-          });
-        } catch (_) {
-          // Never fail a run due to audit I/O
-        }
 
         stepRecord.toolCalls.push({
           id: tc.id,
@@ -900,12 +761,13 @@ export async function executeAgentRun(
       try {
         const summary = agent.git.getWorktreeSummary(activeWorktree.worktreePath);
         if (summary.clean) {
-          agent.git.discardWorktree(activeWorktree.worktreePath, activeWorktree.branch);
+          agent.runtime.worktreePool.release(activeWorktree, 'discard');
           worktreeResult = { ...activeWorktree, hasChanges: false, files: [], cleanedUp: true };
         } else if (options.autoMergeWorktree) {
-          agent.git.mergeWorktree(activeWorktree.worktreePath, activeWorktree.branch);
+          agent.runtime.worktreePool.release(activeWorktree, 'merge');
           worktreeResult = { ...activeWorktree, hasChanges: true, files: summary.files, merged: true };
         } else {
+          agent.runtime.worktreePool.release(activeWorktree, 'keep');
           worktreeResult = {
             ...activeWorktree,
             hasChanges: true,
@@ -949,8 +811,10 @@ export async function executeAgentRun(
       totalSteps: currentStep,
       fallbackUsed: fallbackEvents.length > 0
     });
+    await agent.eventBus?.flush?.();
     return completion;
   } finally {
+    await agent.eventBus?.flush?.();
     if (activeWorktree) {
       agent.config.workspaceDir = originalWorkspaceDir;
     }

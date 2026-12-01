@@ -459,9 +459,14 @@ function mapDocumentSymbols(items: any[]): any[] {
   });
 }
 
-function getLinePreview(filePath: string, zeroBasedLine: number): string {
+async function getLinePreview(
+  filePath: string,
+  zeroBasedLine: number,
+  execution: ExecutionBackend = defaultLocalExecutionBackend
+): Promise<string> {
   try {
-    const lines = fs.readFileSync(filePath, 'utf8').split(/\r?\n/);
+    const content = await execution.readFile(filePath, 'utf8');
+    const lines = content.split(/\r?\n/);
     return (lines[zeroBasedLine] || '').trim();
   } catch (_) {
     return '';
@@ -534,11 +539,12 @@ export const codeIntelSkills = [
       } catch (err: any) {
         return { success: false, error: err.message };
       }
-      if (!fs.existsSync(target)) return { success: false, error: `File not found: ${filePath}` };
+      const backend = getExecutionBackend(context);
+      if (!(await backend.exists(target))) return { success: false, error: `File not found: ${filePath}` };
 
       const customServers = (context.config as Record<string, any>)?.lsp?.servers;
       const lang = detectLspLanguage(target, customServers) || 'typescript';
-      const client = getLspClient(workspaceDir, getExecutionBackend(context), lang, customServers?.[lang]);
+      const client = getLspClient(workspaceDir, backend, lang, customServers?.[lang]);
       try {
         await client.ensureStarted();
       } catch (err: any) {
@@ -582,11 +588,12 @@ export const codeIntelSkills = [
       } catch (err: any) {
         return { success: false, error: err.message };
       }
-      if (!fs.existsSync(target)) return { success: false, error: `File not found: ${filePath}` };
+      const backend = getExecutionBackend(context);
+      if (!(await backend.exists(target))) return { success: false, error: `File not found: ${filePath}` };
 
       const customServers = (context.config as Record<string, any>)?.lsp?.servers;
       const lang = detectLspLanguage(target, customServers) || 'typescript';
-      const client = getLspClient(workspaceDir, getExecutionBackend(context), lang, customServers?.[lang]);
+      const client = getLspClient(workspaceDir, backend, lang, customServers?.[lang]);
       try {
         await client.ensureStarted();
       } catch (err: any) {
@@ -604,7 +611,7 @@ export const codeIntelSkills = [
         position: { line: pos.line, character: pos.character }
       });
       const locs = Array.isArray(raw) ? raw : raw ? [raw] : [];
-      const definitions = locs.map((loc: any) => {
+      const definitions = await Promise.all(locs.map(async (loc: any) => {
         const uri = loc.uri || loc.targetUri;
         const range = loc.range || loc.targetSelectionRange || loc.targetRange;
         const defPath = uri ? fileURLToPath(uri) : target;
@@ -613,9 +620,9 @@ export const codeIntelSkills = [
           file: path.relative(client.rootDir, defPath),
           line: zeroLine + 1,
           column: (range?.start?.character ?? 0) + 1,
-          preview: getLinePreview(defPath, zeroLine)
+          preview: await getLinePreview(defPath, zeroLine, backend)
         };
-      });
+      }));
 
       return {
         success: true,
@@ -647,11 +654,12 @@ export const codeIntelSkills = [
       } catch (err: any) {
         return { success: false, error: err.message };
       }
-      if (!fs.existsSync(target)) return { success: false, error: `File not found: ${filePath}` };
+      const backend = getExecutionBackend(context);
+      if (!(await backend.exists(target))) return { success: false, error: `File not found: ${filePath}` };
 
       const customServers = (context.config as Record<string, any>)?.lsp?.servers;
       const lang = detectLspLanguage(target, customServers) || 'typescript';
-      const client = getLspClient(workspaceDir, getExecutionBackend(context), lang, customServers?.[lang]);
+      const client = getLspClient(workspaceDir, backend, lang, customServers?.[lang]);
       try {
         await client.ensureStarted();
       } catch (err: any) {
@@ -670,16 +678,16 @@ export const codeIntelSkills = [
         context: { includeDeclaration: true }
       });
       const locs = Array.isArray(raw) ? raw.slice(0, maxResults) : [];
-      const references = locs.map((loc: any) => {
+      const references = await Promise.all(locs.map(async (loc: any) => {
         const refPath = loc.uri ? fileURLToPath(loc.uri) : target;
         const zeroLine = loc.range?.start?.line ?? 0;
         return {
           file: path.relative(client.rootDir, refPath),
           line: zeroLine + 1,
           column: (loc.range?.start?.character ?? 0) + 1,
-          lineText: getLinePreview(refPath, zeroLine)
+          lineText: await getLinePreview(refPath, zeroLine, backend)
         };
-      });
+      }));
 
       return {
         success: true,
@@ -708,10 +716,11 @@ export const codeIntelSkills = [
       } catch (err: any) {
         return { success: false, error: err.message };
       }
-      if (!fs.existsSync(target)) return { success: false, error: `File not found: ${filePath}` };
+      const backend = getExecutionBackend(context);
+      if (!(await backend.exists(target))) return { success: false, error: `File not found: ${filePath}` };
 
       const customServers = (context.config as Record<string, any>)?.lsp?.servers;
-      const diagnostics = await getFileDiagnostics(target, workspaceDir, maxDiagnostics, getExecutionBackend(context), customServers);
+      const diagnostics = await getFileDiagnostics(target, workspaceDir, maxDiagnostics, backend, customServers);
       return {
         success: true,
         file: path.relative(path.resolve(workspaceDir), target),

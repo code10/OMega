@@ -445,6 +445,12 @@ export interface AgentHook {
 export interface OMAgentOptions extends Partial<Omit<OMConfig, 'selfHeal'>> {
   reloadEnv?: boolean;
   sessionId?: string;
+  /** Optional shared HarnessRuntime container (avoids re-creating memory, router, skills, MCP, SystemOne). */
+  runtime?: any;
+  /** Optional shared EmbeddingService override. */
+  embeddingService?: any;
+  /** Optional shared RunEventBus override. */
+  eventBus?: any;
   providerInstance?: ProviderLike;
   executionBackend?: ExecutionBackend;
   asyncEmbedder?: (text: string) => Promise<number[]>;

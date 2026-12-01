@@ -9,7 +9,6 @@ import { ModelService } from './modelService.js';
 import { MCPManager } from './mcp/client.js';
 import { WorkspaceSnapshotManager } from './snapshot.js';
 import { OMGitManager } from './git.js';
-import { createHttpEmbedder } from './vectorStore.js';
 import { createLogger } from './utils/logger.js';
 import { handleSlashControl } from './agent/slashCommands.js';
 import { compactHistoryIfNeeded } from './agent/compaction.js';
@@ -17,9 +16,10 @@ import { buildPromptParts as buildAgentPromptParts, buildRecallContext, buildSys
 import { executeAgentRun } from './agent/runner.js';
 import { OMSystemOne } from './systemOne.js';
 import { createExecutionBackend } from './execution/remote.js';
-import { defaultTerminalManager } from './skills/terminal.js';
-import { disposeAllLspClients } from './skills/codeIntel.js';
 import { OMAuditLedger } from './audit.js';
+import { HarnessRuntime } from './runtime.js';
+import { EmbeddingService } from './embeddingService.js';
+import { RunEventBus } from './eventBus.js';
 import { countTokens, estimateMessagesTokens, getModelContextLimit } from './tokenizer.js';
 import type {
   AgentActivityEntry,
@@ -59,6 +59,11 @@ export class OMAgent extends EventEmitter {
   static ModelService = ModelService;
   options: OMAgentOptions;
   config: OMConfig;
+  runtime: HarnessRuntime;
+  embeddingService: EmbeddingService;
+  eventBus: RunEventBus;
+  private _ownsRuntime: boolean;
+  private _routerEventUnsub: (() => void) | null;
   memory: OMMemory;
   git: OMGitManager;
   skills: SkillRegistry;
@@ -107,22 +112,37 @@ export class OMAgent extends EventEmitter {
     this.options = options;
     this.config = loadConfig(options);
     this.config.model = OMAgent.normalizeModel(this.config.model);
-    const asyncEmbedder = options.asyncEmbedder
-      || (this.config.embedding?.url ? createHttpEmbedder(this.config.embedding) : undefined);
-    this.memory = new OMMemory(this.config.memoryDir, { asyncEmbedder });
-    this.execution = options.executionBackend || createExecutionBackend(this.config.execution, this.config.workspaceDir);
-    this.git = new OMGitManager(this.config.workspaceDir, this.execution);
-    this.skills = new SkillRegistry();
+
+    const sharedRuntime: HarnessRuntime | null = options.runtime instanceof HarnessRuntime ? options.runtime : null;
+    if (sharedRuntime) {
+      this.runtime = sharedRuntime;
+      this._ownsRuntime = false;
+    } else {
+      this.runtime = new HarnessRuntime({
+        ...options,
+        resolvedConfig: this.config,
+        embeddingService: options.embeddingService,
+        eventBus: options.eventBus
+      });
+      this._ownsRuntime = true;
+    }
+
+    this.embeddingService = this.runtime.embeddingService;
+    this.eventBus = this.runtime.eventBus;
+    this.memory = this.runtime.memory;
+    const sameWorkspace = this.runtime.isSameWorkspace(this.config.workspaceDir);
+    this.execution = options.executionBackend
+      || (sameWorkspace ? this.runtime.execution : createExecutionBackend(this.config.execution, this.config.workspaceDir));
+    this.git = sameWorkspace ? this.runtime.git : new OMGitManager(this.config.workspaceDir, this.execution);
+    this.skills = this.runtime.skills;
     this.provider = options.providerInstance || createProvider(this.config);
-    this.systemOne = new OMSystemOne(this.config.systemOne, { embedder: options.systemOneEmbedder });
-    this.router = new ModelRouter({
-      config: this.config,
-      routing: options.routing || this.config.routing,
-      systemOne: this.systemOne,
-      onEvent: (event: string, payload: any) => {
-        this.emit(event, payload);
-        this._recordActivity(event, payload);
-      }
+    this.systemOne = options.systemOneEmbedder
+      ? new OMSystemOne(this.config.systemOne, { embedder: options.systemOneEmbedder })
+      : this.runtime.systemOne;
+    this.router = this.runtime.router;
+    this._routerEventUnsub = this.runtime.addRouterEventListener((event: string, payload: any) => {
+      this.emit(event, payload);
+      this._recordActivity(event, payload);
     });
     this.history = [];
     this.answers = [];
@@ -132,8 +152,8 @@ export class OMAgent extends EventEmitter {
     this._ignoreWatchUntil = 0;
     this._toolsCache = new Map();
     this.modelService = ModelService;
-    this.mcpManager = new MCPManager();
-    this.snapshots = new WorkspaceSnapshotManager(this.config.workspaceDir, null, this.execution);
+    this.mcpManager = this.runtime.mcpManager;
+    this.snapshots = sameWorkspace ? this.runtime.snapshots : new WorkspaceSnapshotManager(this.config.workspaceDir, null, this.execution);
     this.lastRunId = null;
     this.hooks = [];
     if (Array.isArray(options.hooks)) this.hooks.push(...options.hooks);
@@ -148,11 +168,7 @@ export class OMAgent extends EventEmitter {
       calls: 0
     };
     this.lastContextUsage = null;
-    this.audit = new OMAuditLedger(this.config.memoryDir, {
-      ownerId: typeof (options as Record<string, unknown>).ownerId === 'string'
-        ? String((options as Record<string, unknown>).ownerId)
-        : 'local'
-    });
+    this.audit = this.runtime.audit;
   }
 
   _getTarget(providerName = this.config.provider) {
@@ -179,6 +195,13 @@ export class OMAgent extends EventEmitter {
     this.activityLog.push(entry);
     if (this.activityLog.length > 200) this.activityLog.shift();
     this.emit('activity', entry);
+    this.eventBus?.publish('activity', entry, {
+      id: entry.id,
+      timestamp: entry.timestamp,
+      sessionId: this.sessionId,
+      provider: this.config.provider,
+      model: this.config.model
+    });
     return entry;
   }
 
@@ -356,28 +379,18 @@ export class OMAgent extends EventEmitter {
    * Initialize agent environment, dynamic skill plugins, and configured MCP servers
    */
   async init() {
-    // Warm up SystemOne ONNX pipeline in the background so turn 1 doesn't stall on cold start
-    if (this.systemOne?.isConfigured() && !this.systemOne.isReady()) {
-      this.systemOne.warmup();
-    }
-    if (this.config.skillsDir) {
-      await this.skills.loadFromDirectory(this.config.skillsDir);
-      this._invalidateToolsCache();
-    }
-    if (this.config.mcpServers && Object.keys(this.config.mcpServers).length > 0) {
-      await this.mcpManager.connectAll(this.config.mcpServers, this.skills);
-      this._invalidateToolsCache();
-    }
+    await this.runtime.init();
+    this._invalidateToolsCache();
     return this;
   }
 
   async close() {
     this.stopWatching();
-    defaultTerminalManager.closeAll();
-    disposeAllLspClients();
-    this.mcpManager?.closeAll();
-    await this.memory?.flush?.();
-    this.memory?.close?.();
+    this._routerEventUnsub?.();
+    this._routerEventUnsub = null;
+    if (this._ownsRuntime) {
+      await this.runtime.close();
+    }
   }
 
   /**
