@@ -87,7 +87,7 @@ For gated models (such as Gemma or Llama), accept the model license on Hugging F
 
 ## Architecture
 
-![OMega System Architecture](om.architecture.png)
+![OMega System Architecture](docs/om.architecture.png)
 
 ---
 
