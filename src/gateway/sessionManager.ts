@@ -1,18 +1,30 @@
 import { OMAgent } from '../agent.js';
+import type { ChatMessage } from '../types.js';
+
+export interface SessionSnapshot {
+  sessionId: string;
+  provider: string;
+  model: string;
+  target: string;
+  history: ChatMessage[];
+  answers: Record<string, unknown>[];
+  timestamp: string;
+  [key: string]: unknown;
+}
 
 /**
  * Manages isolated per-session OMAgent instances and serializes concurrent
  * turns within the same session to prevent history corruption.
  */
 export class SessionManager {
-  defaultAgent: any;
+  defaultAgent: OMAgent;
   activeSessionId: string;
-  sessions: Map<string, any>;
-  locks: Map<string, Promise<any>>;
+  sessions: Map<string, OMAgent>;
+  locks: Map<string, Promise<void>>;
   preferredProvider?: string;
   preferredModel?: string;
 
-  constructor(baseAgent: any) {
+  constructor(baseAgent: OMAgent) {
     this.defaultAgent = baseAgent;
     this.activeSessionId = baseAgent?.sessionId || 'session_1';
     this.sessions = new Map();
@@ -24,7 +36,7 @@ export class SessionManager {
     }
   }
 
-  private _syncRuntimeConfig(targetAgent: any) {
+  private _syncRuntimeConfig(targetAgent: OMAgent) {
     if (!targetAgent || targetAgent === this.defaultAgent) return;
     const base = this.defaultAgent.config;
     targetAgent.config.maxSteps = base.maxSteps;
@@ -34,7 +46,7 @@ export class SessionManager {
     targetAgent.config.security = base.security;
   }
 
-  getAgent(sessionId?: string) {
+  getAgent(sessionId?: string): OMAgent {
     const resolvedId = sessionId || this.activeSessionId || this.defaultAgent.sessionId;
     if (!resolvedId || resolvedId === this.defaultAgent.sessionId) {
       if (this.defaultAgent?.sessionId) {
@@ -43,7 +55,7 @@ export class SessionManager {
       return this.defaultAgent;
     }
     if (this.sessions.has(resolvedId)) {
-      const existing = this.sessions.get(resolvedId);
+      const existing = this.sessions.get(resolvedId)!;
       this._syncRuntimeConfig(existing);
       return existing;
     }
@@ -106,7 +118,7 @@ export class SessionManager {
     }
   }
 
-  createNewSession(): { sessionId: string; agent: any } {
+  createNewSession(): { sessionId: string; agent: OMAgent } {
     if (this.activeSessionId && this._isSessionEmptyAndIdle(this.activeSessionId)) {
       return { sessionId: this.activeSessionId, agent: this.getAgent(this.activeSessionId) };
     }
@@ -125,17 +137,17 @@ export class SessionManager {
     return { sessionId: nextId, agent: newAgent };
   }
 
-  switchToSession(sessionId: string): { sessionId: string; agent: any; sessionData: any } {
+  switchToSession(sessionId: string): { sessionId: string; agent: OMAgent; sessionData: SessionSnapshot } {
     const prevSessionId = this.activeSessionId;
     const targetAgent = this.getAgent(sessionId);
     this.activeSessionId = sessionId;
     if (prevSessionId && prevSessionId !== sessionId) {
       this._pruneEmptySession(prevSessionId);
     }
-    let sessionData: any = null;
+    let sessionData: SessionSnapshot | null = null;
     if (!this.locks.has(sessionId)) {
       try {
-        sessionData = targetAgent.resumeSession(sessionId);
+        sessionData = targetAgent.resumeSession(sessionId) as SessionSnapshot | null;
       } catch (_) {
         sessionData = null;
       }
@@ -189,7 +201,7 @@ export class SessionManager {
       }
       return aborted;
     }
-    const seen = new Set<any>();
+    const seen = new Set<OMAgent>();
     for (const [id, agent] of this.sessions.entries()) {
       seen.add(agent);
       if (agent?.abort?.(reason)) aborted.push(id);
@@ -200,11 +212,11 @@ export class SessionManager {
     return aborted;
   }
 
-  async runExclusive<T>(sessionId: string | undefined, taskFn: (sessionAgent: any) => Promise<T>): Promise<T> {
+  async runExclusive<T>(sessionId: string | undefined, taskFn: (sessionAgent: OMAgent) => Promise<T>): Promise<T> {
     const resolvedId = sessionId || this.activeSessionId || this.defaultAgent.sessionId || 'default';
     const prev = this.locks.get(resolvedId) || Promise.resolve();
-    let release: (value?: any) => void = () => {};
-    const next = new Promise((resolve) => {
+    let release: () => void = () => {};
+    const next = new Promise<void>((resolve) => {
       release = resolve;
     });
     const tail = prev.then(() => next);

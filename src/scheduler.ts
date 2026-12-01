@@ -42,7 +42,7 @@ export interface ScheduledTriggerSpec {
   intervalMs?: number | null;
   watchPath?: string | null;
   debounceMs?: number;
-  handler: (context: { triggerId: string; kind: ScheduledTriggerKind; filename?: string }) => Promise<void> | void;
+  handler: (context: { triggerId: string; kind: ScheduledTriggerKind; eventType?: string; filename?: string }) => Promise<void> | void;
 }
 
 interface ActiveTriggerEntry {
@@ -110,7 +110,7 @@ export class TriggerScheduler {
     const entry: ActiveTriggerEntry = { spec };
 
     if (spec.kind === 'interval') {
-      const ms = Math.max(1000, Number(spec.intervalMs || 60_000));
+      const ms = Math.max(50, Number(spec.intervalMs || 60_000));
       entry.timer = setInterval(() => {
         void this._dispatch(entry);
       }, ms);
@@ -120,10 +120,10 @@ export class TriggerScheduler {
       if (fs.existsSync(target)) {
         const debounceMs = Math.max(50, Number(spec.debounceMs ?? 500));
         try {
-          entry.watcher = fs.watch(target, { recursive: true }, (_eventType, filename) => {
+          entry.watcher = fs.watch(target, { recursive: true }, (eventType, filename) => {
             if (entry.debounceTimer) clearTimeout(entry.debounceTimer);
             entry.debounceTimer = setTimeout(() => {
-              void this._dispatch(entry, filename ? String(filename) : undefined);
+              void this._dispatch(entry, filename ? String(filename) : undefined, eventType ? String(eventType) : undefined);
             }, debounceMs);
             entry.debounceTimer.unref?.();
           });
@@ -188,12 +188,13 @@ export class TriggerScheduler {
     return fired;
   }
 
-  private _dispatch(entry: ActiveTriggerEntry, filename?: string): Promise<void> {
+  private _dispatch(entry: ActiveTriggerEntry, filename?: string, eventType?: string): Promise<void> {
     return this.queue.enqueue(async () => {
       try {
         await entry.spec.handler({
           triggerId: entry.spec.id,
           kind: entry.spec.kind,
+          eventType,
           filename
         });
       } catch (err: any) {

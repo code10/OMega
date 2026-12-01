@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { OMAgent } from '../agent.js';
-import { matchesCron } from '../daemon.js';
+import { TriggerScheduler } from '../scheduler.js';
 import { OMGitManager } from '../git.js';
 import { WorkspaceSnapshotManager } from '../snapshot.js';
 import { ModelRouter } from '../providers/router.js';
@@ -106,8 +106,13 @@ function todayUtc(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export interface AgentManagerUpdatePayload {
+  type: string;
+  [key: string]: unknown;
+}
+
 export class AgentManager {
-  parentAgent: any;
+  parentAgent: OMAgent;
   memoryDir: string;
   storagePath: string;
   runsStoragePath: string;
@@ -117,10 +122,10 @@ export class AgentManager {
   watchers: Map<string, fs.FSWatcher>;
   runs: AgentRunRecord[];
   activeControllers: Map<string, AbortController>;
-  onUpdate: (payload: any) => void;
+  onUpdate: (payload: AgentManagerUpdatePayload) => void;
   disposed: boolean;
 
-  constructor(parentAgent: any, options: { onUpdate?: (payload: any) => void } = {}) {
+  constructor(parentAgent: OMAgent, options: { onUpdate?: (payload: AgentManagerUpdatePayload) => void } = {}) {
     this.parentAgent = parentAgent;
     this.memoryDir = parentAgent?.config?.memoryDir || path.join(process.cwd(), 'memory');
     this.storagePath = path.join(this.memoryDir, 'agents.json');
@@ -328,7 +333,19 @@ export class AgentManager {
     }
   }
 
+  private _fallbackScheduler: TriggerScheduler | null = null;
+
+  private _getScheduler(): TriggerScheduler {
+    const runtimeScheduler = this.parentAgent?.runtime?.scheduler;
+    if (runtimeScheduler) return runtimeScheduler;
+    if (!this._fallbackScheduler) {
+      this._fallbackScheduler = new TriggerScheduler({ cronTickMs: 10_000 });
+    }
+    return this._fallbackScheduler;
+  }
+
   _clearSchedule(agentId: string) {
+    this._getScheduler().unregister(`agent:${agentId}`);
     const existing = this.timers.get(agentId);
     if (existing) {
       clearInterval(existing);
@@ -346,28 +363,30 @@ export class AgentManager {
     this._clearSchedule(record.id);
     if (!record.enabled || this.disposed) return;
 
+    const scheduler = this._getScheduler();
+    const schedId = `agent:${record.id}`;
+
     if (record.mode === 'interval') {
       const ms = Math.max(5000, Number(record.intervalMs) || 60000);
-      const timer = setInterval(() => {
-        if (!record.enabled || record.status === 'running' || this.disposed) return;
-        this.runPersistentAgent(record.id).catch(() => {});
-      }, ms);
-      timer.unref?.();
-      this.timers.set(record.id, timer);
-    } else if (record.mode === 'cron' && record.cron) {
-      let lastMinute = -1;
-      const timer = setInterval(() => {
-        if (!record.enabled || record.status === 'running' || this.disposed) return;
-        const now = new Date();
-        const minKey = Math.floor(now.getTime() / 60000);
-        if (minKey === lastMinute) return;
-        lastMinute = minKey;
-        if (matchesCron(record.cron!, now)) {
-          this.runPersistentAgent(record.id).catch(() => {});
+      scheduler.register({
+        id: schedId,
+        kind: 'interval',
+        intervalMs: ms,
+        handler: async () => {
+          if (!record.enabled || record.status === 'running' || this.disposed) return;
+          await this.runPersistentAgent(record.id).catch(() => {});
         }
-      }, 10000);
-      timer.unref?.();
-      this.timers.set(record.id, timer);
+      });
+    } else if (record.mode === 'cron' && record.cron) {
+      scheduler.register({
+        id: schedId,
+        kind: 'cron',
+        cron: record.cron,
+        handler: async () => {
+          if (!record.enabled || record.status === 'running' || this.disposed) return;
+          await this.runPersistentAgent(record.id).catch(() => {});
+        }
+      });
     } else if (record.mode === 'continuous') {
       const cooldown = Math.max(2000, Number(record.intervalMs) || 15000);
       const timer = setTimeout(() => {
@@ -380,22 +399,17 @@ export class AgentManager {
       const baseDir = this.parentAgent?.config?.workspaceDir || process.cwd();
       const targetPath = path.resolve(baseDir, record.watchPath);
       if (fs.existsSync(targetPath)) {
-        let debounce: NodeJS.Timeout | null = null;
-        try {
-          const watcher = fs.watch(targetPath, { recursive: true }, (eventType, filename) => {
-            if (!record.enabled || this.disposed) return;
-            if (debounce) clearTimeout(debounce);
-            debounce = setTimeout(() => {
-              if (!record.enabled || record.status === 'running' || this.disposed) return;
-              const note = filename ? `\n[File Watch Trigger: ${eventType} on ${filename}]` : '';
-              this.runPersistentAgent(record.id, `${record.taskPrompt}${note}`.trim()).catch(() => {});
-            }, 400);
-          });
-          watcher.unref?.();
-          this.watchers.set(record.id, watcher);
-        } catch (_) {
-          // ignore watch error on unsupported paths
-        }
+        scheduler.register({
+          id: schedId,
+          kind: 'watch',
+          watchPath: targetPath,
+          debounceMs: 400,
+          handler: async ({ eventType, filename }) => {
+            if (!record.enabled || record.status === 'running' || this.disposed) return;
+            const note = filename ? `\n[File Watch Trigger: ${eventType || 'change'} on ${filename}]` : '';
+            await this.runPersistentAgent(record.id, `${record.taskPrompt}${note}`.trim()).catch(() => {});
+          }
+        });
       }
     }
   }
@@ -1107,6 +1121,10 @@ export class AgentManager {
 
   dispose() {
     this.disposed = true;
+    for (const id of this.persistentAgents.keys()) {
+      this._getScheduler().unregister(`agent:${id}`);
+    }
+    this._fallbackScheduler?.stopAll();
     for (const timer of this.timers.values()) {
       clearInterval(timer);
       clearTimeout(timer);

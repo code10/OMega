@@ -1,6 +1,8 @@
 import { createProvider } from './index.js';
 import { estimateMessagesTokens, getModelContextLimit } from '../tokenizer.js';
 import { collectDeviceSpecs, type DeviceSpecsSnapshot } from '../deviceSpecs.js';
+import type { OMSystemOne } from '../systemOne.js';
+import type { ProviderLike } from '../types.js';
 
 export interface ProviderHealthMetrics {
   calls: number;
@@ -18,6 +20,74 @@ export interface ProviderHealthMetrics {
   openCount: number;
 }
 
+export interface RouterHedgingConfig {
+  enabled: boolean;
+  delayMs: number;
+}
+
+export interface RouterRpmGuardConfig {
+  enabled: boolean;
+  softRpmPerModel: number;
+  maxInFlightPerModel: number;
+  providerRpmLimits?: Record<string, number>;
+}
+
+export interface RouterProviderLike extends Omit<ProviderLike, 'chat'> {
+  chat(params: Record<string, any>): Promise<Record<string, any>>;
+}
+
+export interface RouterFallbackCandidate {
+  provider: string;
+  model?: string;
+  reason?: string;
+  providerInstance?: RouterProviderLike | null;
+}
+
+export interface RouterResolvedConfig {
+  enabled: boolean;
+  strategy: 'priority' | 'latency' | 'round_robin' | string;
+  balancePrimary: boolean;
+  adaptiveEffort: boolean;
+  maxRetries: number;
+  retryDelayMs: number;
+  rateLimitCooldownMs: number;
+  overloadCooldownMs: number;
+  maxRateLimitWaitMs: number;
+  circuitBreakerThreshold: number;
+  circuitBreakerCooldownMs: number;
+  maxCircuitBreakerCooldownMs: number;
+  ewmaAlpha: number;
+  autoHandoffOnContextLimit: boolean;
+  fallbackChain: Array<string | RouterFallbackCandidate>;
+  hedging: RouterHedgingConfig;
+  rpmGuard: RouterRpmGuardConfig;
+  [key: string]: any;
+}
+
+export interface RouterStats {
+  totalCalls: number;
+  retries: number;
+  fallbacks: number;
+  hedgesWon: number;
+  rpmSpillovers: number;
+  contextHandoffs: number;
+  rateLimitFallbacks: number;
+  complexityRoutes: number;
+  hardwareRoutes: number;
+  totalTokens: number;
+  estimatedCostUsd: number;
+  history: Array<Record<string, unknown>>;
+}
+
+export interface ModelRouterOptions {
+  config?: Record<string, any>;
+  routing?: Record<string, any>;
+  onEvent?: (event: string, payload: Record<string, unknown>) => void;
+  providerFactory?: (cfg: Record<string, any>) => RouterProviderLike;
+  systemOne?: OMSystemOne | null;
+  hardwareSampler?: () => Promise<DeviceSpecsSnapshot>;
+}
+
 /**
  * Multi-Model Router & Automatic Failover Engine for OMega.
  *
@@ -33,22 +103,22 @@ export interface ProviderHealthMetrics {
  */
 export class ModelRouter {
   config: Record<string, any>;
-  routingConfig: Record<string, any>;
-  onEvent: (event: string, payload: any) => void;
-  providerFactory: (cfg: Record<string, any>) => any;
-  systemOne: any;
+  routingConfig: RouterResolvedConfig;
+  onEvent: (event: string, payload: Record<string, unknown>) => void;
+  providerFactory: (cfg: Record<string, any>) => RouterProviderLike;
+  systemOne: OMSystemOne | null;
   hardwareSampler: (() => Promise<DeviceSpecsSnapshot>) | null;
   _cachedHardware: { at: number; specs: DeviceSpecsSnapshot } | null;
-  _providerCache: Map<string, any>;
+  _providerCache: Map<string, RouterProviderLike>;
   cooldowns: Map<string, number>;
   consecutiveFailures: Map<string, number>;
   providerMetrics: Map<string, ProviderHealthMetrics>;
   _inFlight: Map<string, number>;
   _requestTimestamps: Map<string, number[]>;
   _rrCursor: number;
-  stats: Record<string, any>;
+  stats: RouterStats;
 
-  constructor(options: Record<string, any> = {}) {
+  constructor(options: ModelRouterOptions = {}) {
     this.config = options.config || {};
     const defaultHedging = { enabled: false, delayMs: 3500 };
     const defaultRpmGuard = { enabled: false, softRpmPerModel: 25, maxInFlightPerModel: 4 };

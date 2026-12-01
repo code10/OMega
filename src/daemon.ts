@@ -9,7 +9,7 @@ import { OMSelfImprover } from './selfImprove.js';
 import { createLogger } from './utils/logger.js';
 import { buildSafeChildEnv } from './utils/redact.js';
 import { validateShellCommandPolicy } from './skills/shell.js';
-import { matchesCron } from './scheduler.js';
+import { TriggerScheduler, matchesCron } from './scheduler.js';
 import type { TokenUsage } from './types.js';
 
 export { matchesCron };
@@ -523,53 +523,67 @@ export class OMDaemon extends EventEmitter {
     return result;
   }
 
+  private _fallbackScheduler: TriggerScheduler | null = null;
+  private _registeredScheduleIds: Set<string> = new Set();
+
+  private _getScheduler(): TriggerScheduler {
+    const runtimeScheduler = this.agent?.runtime?.scheduler;
+    if (runtimeScheduler) return runtimeScheduler;
+    if (!this._fallbackScheduler) {
+      this._fallbackScheduler = new TriggerScheduler({ cronTickMs: 10_000 });
+    }
+    return this._fallbackScheduler;
+  }
+
   async start() {
     if (this.running) return this;
     await this._ensureAgent();
     this.running = true;
-
-    let lastCronMinute = -1;
-    const hasCron = Array.from(this.triggers.values()).some((t) => t.type === 'cron' && t.cron);
-    if (hasCron) {
-      const cronTimer = setInterval(() => {
-        const now = new Date();
-        const minKey = Math.floor(now.getTime() / 60000);
-        if (minKey === lastCronMinute) return;
-        lastCronMinute = minKey;
-        for (const t of this.triggers.values()) {
-          if (t.enabled && t.type === 'cron' && t.cron && matchesCron(t.cron, now)) {
-            this.fireTrigger(t.id, { scheduledAt: now.toISOString() }).catch((e) => log.warn(e.message));
-          }
-        }
-      }, 10000);
-      cronTimer.unref?.();
-      this.timers.push(cronTimer);
-    }
+    const scheduler = this._getScheduler();
 
     for (const t of this.triggers.values()) {
       if (!t.enabled) continue;
       if (t.runOnStart) {
         this.fireTrigger(t.id, { runOnStart: true }).catch((e) => log.warn(e.message));
       }
-      if (t.type === 'interval' && t.everyMs && t.everyMs > 0) {
+      const schedId = `daemon:${t.id}`;
+      if (t.type === 'cron' && t.cron) {
+        scheduler.register({
+          id: schedId,
+          kind: 'cron',
+          cron: t.cron,
+          handler: async () => {
+            if (!this.running || !t.enabled) return;
+            await this.fireTrigger(t.id, { scheduledAt: new Date().toISOString() }).catch((e) => log.warn(e.message));
+          }
+        });
+        this._registeredScheduleIds.add(schedId);
+      } else if (t.type === 'interval' && t.everyMs && t.everyMs > 0) {
         const everyMs = t.everyMs;
-        const timer = setInterval(() => {
-          this.fireTrigger(t.id, { intervalMs: everyMs }).catch((e) => log.warn(e.message));
-        }, everyMs);
-        timer.unref?.();
-        this.timers.push(timer);
+        scheduler.register({
+          id: schedId,
+          kind: 'interval',
+          intervalMs: everyMs,
+          handler: async () => {
+            if (!this.running || !t.enabled) return;
+            await this.fireTrigger(t.id, { intervalMs: everyMs }).catch((e) => log.warn(e.message));
+          }
+        });
+        this._registeredScheduleIds.add(schedId);
       } else if (t.type === 'watch' && t.watchPath) {
         const resolved = path.resolve(this._resolveWorkspaceDir(), t.watchPath);
         if (fs.existsSync(resolved)) {
-          let debounce: NodeJS.Timeout | null = null;
-          const watcher = fs.watch(resolved, { recursive: true }, (eventType, filename) => {
-            if (debounce) clearTimeout(debounce);
-            debounce = setTimeout(() => {
-              this.fireTrigger(t.id, { eventType, filename }).catch((e) => log.warn(e.message));
-            }, 250);
+          scheduler.register({
+            id: schedId,
+            kind: 'watch',
+            watchPath: resolved,
+            debounceMs: 250,
+            handler: async ({ eventType, filename }) => {
+              if (!this.running || !t.enabled) return;
+              await this.fireTrigger(t.id, { eventType, filename }).catch((e) => log.warn(e.message));
+            }
           });
-          watcher.unref?.();
-          this.watchers.push(watcher);
+          this._registeredScheduleIds.add(schedId);
         }
       }
     }
@@ -580,6 +594,11 @@ export class OMDaemon extends EventEmitter {
 
   stop() {
     this.running = false;
+    const scheduler = this._getScheduler();
+    for (const schedId of this._registeredScheduleIds) {
+      scheduler.unregister(schedId);
+    }
+    this._registeredScheduleIds.clear();
     for (const timer of this.timers) clearInterval(timer);
     this.timers = [];
     for (const w of this.watchers) {
