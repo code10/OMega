@@ -7,7 +7,7 @@
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D20.19.0-brightgreen.svg)](https://nodejs.org/)
 [![Downloads](https://img.shields.io/npm/dt/omega-harness.svg?label=downloads&color=brightgreen)](https://www.npmjs.com/package/omega-harness)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-212%20passed-success.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-219%20passed-success.svg)](tests/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](README.md)
 
 **OMega** is a lightweight, local-first agent harness you fully control | Runs offline on your hardware or routed across cloud models, with human-in-the-loop approvals, isolated git worktrees, rollback snapshots, and Git-inspectable memory built in.
@@ -54,6 +54,7 @@ npm start                                    # Interactive CLI REPL
 node bin/om.js "Summarize system specs"      # One-shot headless run
 npm run gateway                              # Web Dashboard at http://127.0.0.1:3000
 node bin/om.js daemon                        # Background cron/watch/webhook daemon
+node bin/om.js heal "<error>"                # Explicit opt-in self-heal diagnosis & patch
 node bin/om.js service install               # Install 24/7 native OS service (systemd/launchd/schtasks)
 ```
 
@@ -93,8 +94,8 @@ For gated models (such as Gemma or Llama), accept the model license on Hugging F
 ## Core Capabilities
 
 - **Shared `HarnessRuntime`, `EmbeddingService` & `FastPathRouter`**: `HarnessRuntime` (`src/runtime.ts`) shares heavy services (`OMMemory`, `ModelRouter`, `OMSystemOne`, `SkillRegistry`, `MCPManager`, `OMAuditLedger`, `WorktreePool`, `TriggerScheduler`, `FastPathRouter`, and `RunEventBus`) across lightweight `OMAgent` sessions and workers with zero cold-start duplication. `EmbeddingService` (`src/embeddingService.ts`) provides a shared LRU cache, in-flight deduplication, and batched `embedMany()` consumed by vector search, System 1, and opt-in zero-token deterministic `FastPathRouter` routes (`src/agent/fastPath.ts`).
-- **Multi-Model Routing, Hedging & Local System 1**: `ModelRouter` (`src/providers/router.ts`) provides EWMA TTFT/latency-aware routing (`priority` / `latency` / `round_robin`), proactive `rpmGuard` concurrency & 60s RPM spillover, opt-in cloud speculative hedging, `adaptiveEffort` for fast TTFT, half-open circuit breakers with exponential backoff, RFC 9110 / `x-ratelimit-reset-*` header parsing, hardened SSE streams (`AbortSignal` + idle-timeout reader cancellation + Gateway `TCP_NODELAY` & keep-alive heartbeats), and automatic failover across Gemini, OpenAI, Anthropic, DeepSeek, Kimi, Qwen, GLM, Hugging Face, local, LM Studio, and vLLM. `OMSystemOne` (`src/systemOne.ts`) provides hardware-adaptive complexity routing, risk gating, tool shortlisting, and self-heal triage.
-- **Unified `ToolExecutionPipeline` & Pluggable Approvals**: `ToolExecutionPipeline` (`src/agent/toolPipeline.ts`) centralizes pre-LLM tool shortlisting, System 1 risk gating, pluggable `ApprovalChannel` confirmation (SSE for Web, TTY for CLI, `PolicyApprovalChannel` for headless daemons), pre-mutation rollback snapshots, and System 1 failure triage (retrying transient network blips cheaply before escalating to `OMSelfHealer`).
+- **Multi-Model Routing, Hedging & Local System 1**: `ModelRouter` (`src/providers/router.ts`, split into `ProviderHealthTracker`, `CandidateSelector`, and per-session `SessionBudgetLedger`) provides separate time-decayed EWMA TTFT (streaming) vs. total latency (non-streaming) routing (`priority` / `latency` / `round_robin`), proactive `rpmGuard` concurrency & 60s RPM spillover, opt-in cloud speculative hedging, `adaptiveEffort` for fast TTFT, single-probe half-open circuit breakers with exponential backoff, RFC 9110 / `x-ratelimit-reset-*` header parsing, hardened SSE streams (`AbortSignal` + idle-timeout reader cancellation + Gateway `TCP_NODELAY` & keep-alive heartbeats), and automatic failover across Gemini, OpenAI, Anthropic, DeepSeek, Kimi, Qwen, GLM, Hugging Face, local, LM Studio, and vLLM. `OMSystemOne` (`src/systemOne.ts`) provides hardware-adaptive complexity routing, risk gating, tool shortlisting, and self-heal triage.
+- **Unified `ToolExecutionPipeline` & Pluggable Approvals**: `ToolExecutionPipeline` (`src/agent/toolPipeline.ts`) centralizes pre-LLM tool shortlisting, side-effect classification (`read_only` / `write_path` / `side_effecting`, serializing non-read-only calls and retrying only idempotent tools), System 1 risk gating, pluggable `ApprovalChannel` confirmation (SSE for Web, TTY for CLI, `PolicyApprovalChannel` for headless daemons), pre-mutation rollback snapshots, and System 1 failure triage.
 - **Autonomous Daemons, `TriggerScheduler` & `WorktreePool`**: `OMDaemon` and `AgentManager` share a unified `TriggerScheduler` & concurrency-bounded `RunQueue` (`src/scheduler.ts`) for cron, interval, file-watch, and webhook triggers with deterministic-first checks (0 LLM tokens when passing), centralized `WorktreePool` (`src/worktreePool.ts`) leasing with optional warm worktree recycling, step/token guardrails, persistent run logs, Quick Templates, and 1-click diff/merge/discard in the Gateway UI. Install as a native 24/7 OS service via `om service install`.
 - **Unified `ExecutionBackend` Seam**: Swap between `LocalExecutionBackend`, `DockerExecutionBackend`, and `SSHExecutionBackend` (`execution` in `om.config.json`) to route filesystem tools, shell commands, persistent terminals, `OMGitManager`, `WorkspaceSnapshotManager`, and TypeScript LSP/code-intel tools (`src/skills/codeIntel.ts`) uniformly.
 - **Coding-Agent Toolset**: Sandboxed `exec_command`, persistent interactive terminals (`terminal_start`, `terminal_write`, `terminal_read`, `terminal_list`, `terminal_close`), file tools (`read_file`, `write_file`, `patch_file`, `move_file`, `delete_file`, `list_dir`, `search_files`), Git tools, TypeScript AST/LSP tools (`file_outline`, `go_to_definition`, `find_references`, `get_diagnostics`, `get_workspace_diagnostics`), web search/fetch, and Streamable HTTP MCP servers.
@@ -112,7 +113,7 @@ For gated models (such as Gemma or Llama), accept the model license on Hugging F
 Copy `.env.example` to `.env` to configure provider keys or local endpoints:
 
 ```ini
-# auto | local | huggingface | gemini | openai | anthropic | deepseek | kimi | qwen | glm | lmstudio | vllm | om
+# auto | local | huggingface | gemini | openai | anthropic | deepseek | kimi | qwen | glm | lmstudio | vllm | mock
 OM_PROVIDER=auto
 # OM_MODEL=gemini-3.8-flash
 
@@ -242,10 +243,11 @@ npm run lint                                 # Zero-warning oxlint check across 
 npm run test:e2e                             # Playwright UI E2E tests
 npm run benchmark                            # Autonomous evaluation & benchmark suite
 npm run benchmark:eval                       # Coding-task scorecard runner (--live for real APIs)
+npm run benchmark:swebench                   # Live-only SWE-bench Lite runner (outputs predictions.jsonl)
 node scripts/security-audit.js               # Dependency, secret & eval() audit
 ```
 
-All 212 unit & integration tests pass using Node's built-in `node:test` runner across Linux, macOS, and Windows CI (`.github/workflows/ci.yml`), covering core agent loops, routing resilience & hedging, security hardening, Windows/OS sandboxing, audit chain integrity, deterministic replay evals, and monorepo/LLM-failover battle tests (Playwright is used for `test:e2e`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the benchmark scorecard.
+All 219 unit & integration tests pass using Node's built-in `node:test` runner across Linux, macOS, and Windows CI (`.github/workflows/ci.yml`), covering core agent loops, routing resilience & hedging, security hardening, Windows/OS sandboxing, audit chain integrity, deterministic replay evals, and monorepo/LLM-failover battle tests (Playwright is used for `test:e2e`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the benchmark scorecard.
 
 ---
 
