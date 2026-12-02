@@ -49,11 +49,9 @@ const PROVIDER_ALIASES: Record<string, string> = {
   moonshot: 'kimi',
   dashscope: 'qwen',
   zhipu: 'glm',
-  hf: 'huggingface',
-  mock: 'om',
-  omega: 'om'
+  hf: 'huggingface'
 };
-const SUPPORTED_PROVIDERS = new Set(['gemini', 'openai', 'anthropic', 'deepseek', 'kimi', 'qwen', 'glm', 'huggingface', 'local', 'lmstudio', 'vllm', 'om']);
+const SUPPORTED_PROVIDERS = new Set(['gemini', 'openai', 'anthropic', 'deepseek', 'kimi', 'qwen', 'glm', 'huggingface', 'local', 'lmstudio', 'vllm', 'mock']);
 const MAX_TOOL_OUTPUT_CHARS = 48000;
 
 export class OMAgent extends EventEmitter {
@@ -101,11 +99,11 @@ export class OMAgent extends EventEmitter {
 
   static normalizeModel(model: string) {
     if (typeof model !== 'string') return model;
-    return model.startsWith('om-mock-') ? model.replace('om-mock-', 'om-') : model;
+    return model;
   }
 
   static normalizeProvider(name?: string) {
-    const p = (name || 'om').toLowerCase().trim();
+    const p = (name || '').toLowerCase().trim();
     return PROVIDER_ALIASES[p] || p;
   }
 
@@ -255,7 +253,7 @@ export class OMAgent extends EventEmitter {
       local: this.config.providers?.local?.model || 'auto',
       lmstudio: process.env.LMSTUDIO_MODEL || this.config.providers?.lmstudio?.model || 'local-model',
       vllm: process.env.VLLM_MODEL || this.config.providers?.vllm?.model || 'default',
-      om: this.config.providers?.om?.model || this.config.providers?.mock?.model || 'om-turbo'
+      mock: this.config.providers?.mock?.model || 'mock-turbo'
     };
 
     this.config.provider = pName;

@@ -8,7 +8,7 @@ const TEST_DIR = path.resolve('./tests/tmp_agent_test');
 
 test('OMAgent initialization, dynamic skills, and execution loop', async (t) => {
   const agent = new OMAgent({
-    provider: 'om',
+    provider: 'mock',
     memoryDir: path.join(TEST_DIR, 'memory'),
     workspaceDir: TEST_DIR,
     skillsDir: path.resolve('./skills')
@@ -83,7 +83,7 @@ test('OMAgent initialization, dynamic skills, and execution loop', async (t) => 
     const s1Data = JSON.parse(fs.readFileSync(sessionFile1, 'utf8'));
     assert.ok(Array.isArray(s1Data.answers), 'session_1 should contain answers array');
     assert.ok(s1Data.answers.length > 0, 'session_1 should have at least 1 answer');
-    assert.equal(s1Data.answers[0].provider, 'om');
+    assert.equal(s1Data.answers[0].provider, 'mock');
     assert.equal(s1Data.answers[0].model, agent.config.model);
     assert.ok(s1Data.answers[0].answer, 'answer should have content');
     assert.ok(s1Data.answers[0].target, 'answer should indicate target');
@@ -112,7 +112,7 @@ test('OMAgent initialization, dynamic skills, and execution loop', async (t) => 
     let callTurn = 0;
     const parallelProvider = {
       name: 'mock',
-      model: 'om-turbo',
+      model: 'mock-turbo',
       async chat() {
         callTurn++;
         if (callTurn === 1) {
@@ -158,8 +158,8 @@ test('OMAgent initialization, dynamic skills, and execution loop', async (t) => 
     execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir });
 
     const wtAgent = new OMAgent({
-      provider: 'om',
-      model: 'om-turbo',
+      provider: 'mock',
+      model: 'mock-turbo',
       workspaceDir: repoDir,
       memoryDir: path.join(TEST_DIR, 'wt_mem'),
       skillsDir: path.join(TEST_DIR, 'wt_skills')

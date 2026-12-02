@@ -101,14 +101,14 @@ export const subagentSkills: SkillDefinition[] = [
       child.on('tool_end', onToolEnd);
       child.on('error', onError);
 
-      // Copy registered skills, filtering out spawn_subagent at max depth or applying allowlist
-      child.skills.skills.clear();
+      // Give child a per-agent filtered view of the registry without mutating shared runtime.skills
       const allowSet = Array.isArray(allowedTools) && allowedTools.length > 0 ? new Set(allowedTools) : null;
-      for (const skill of parentAgent.skills.list()) {
-        if (skill.name === 'spawn_subagent' && depth >= 2) continue;
-        if (allowSet && !allowSet.has(skill.name)) continue;
-        child.skills.register(skill, skill.source);
-      }
+      child.skills = parentAgent.skills.createFilteredView((skill: any) => {
+        if (skill.name === 'spawn_subagent' && depth >= 2) return false;
+        if (allowSet && !allowSet.has(skill.name)) return false;
+        return true;
+      });
+      child._toolsCache?.clear();
 
       try {
         const res = await child.run(task, { maxSteps: safeSteps, subagentDepth: depth, signal: context.signal });
@@ -223,12 +223,12 @@ export const subagentSkills: SkillDefinition[] = [
           selfHeal: { enabled: false }
         });
 
-        child.skills.skills.clear();
-        for (const skill of parentAgent.skills.list()) {
-          if (skill.name === 'spawn_subagent' || skill.name === 'run_pipeline') continue;
-          if (allowSet && !allowSet.has(skill.name)) continue;
-          child.skills.register(skill, skill.source);
-        }
+        child.skills = parentAgent.skills.createFilteredView((skill: any) => {
+          if (skill.name === 'spawn_subagent' || skill.name === 'run_pipeline') return false;
+          if (allowSet && !allowSet.has(skill.name)) return false;
+          return true;
+        });
+        child._toolsCache?.clear();
 
         parentAgent.emit?.('subagent_activity', { subagentId: `${pipelineId}_${role}`, role, eventType: 'stage_start', model: useModel });
         try {

@@ -338,6 +338,10 @@ export class TerminalSessionManager {
 
 export const defaultTerminalManager = new TerminalSessionManager();
 
+function getTerminalManager(context: SkillContext = {}): TerminalSessionManager {
+  return (context.agent as { runtime?: { terminalManager?: TerminalSessionManager } } | undefined)?.runtime?.terminalManager || defaultTerminalManager;
+}
+
 export const terminalSkills: SkillDefinition<any>[] = [
   {
     name: 'terminal_start',
@@ -352,7 +356,7 @@ export const terminalSkills: SkillDefinition<any>[] = [
       }
     },
     execute: async (args: { command?: string; cwd?: string; label?: string; waitMs?: number }, context: SkillContext = {}) => {
-      return defaultTerminalManager.start(args, context);
+      return getTerminalManager(context).start(args, context);
     }
   },
   {
@@ -370,7 +374,7 @@ export const terminalSkills: SkillDefinition<any>[] = [
       required: ['sessionId']
     },
     execute: async (args: { sessionId: string; input?: string; appendNewline?: boolean; interrupt?: boolean; waitMs?: number }, context: SkillContext = {}) => {
-      return defaultTerminalManager.write(args, context);
+      return getTerminalManager(context).write(args, context);
     }
   },
   {
@@ -386,7 +390,7 @@ export const terminalSkills: SkillDefinition<any>[] = [
       required: ['sessionId']
     },
     execute: async (args: { sessionId: string; tailLines?: number; unreadOnly?: boolean }, context: SkillContext = {}) => {
-      return defaultTerminalManager.read(args, context);
+      return getTerminalManager(context).read(args, context);
     }
   },
   {
@@ -397,7 +401,7 @@ export const terminalSkills: SkillDefinition<any>[] = [
       properties: {}
     },
     execute: async (_args = {}, context: SkillContext = {}) => {
-      return defaultTerminalManager.list(context);
+      return getTerminalManager(context).list(context);
     }
   },
   {
@@ -411,7 +415,7 @@ export const terminalSkills: SkillDefinition<any>[] = [
       required: ['sessionId']
     },
     execute: async ({ sessionId }: { sessionId: string }, context: SkillContext = {}) => {
-      return defaultTerminalManager.close(sessionId, context);
+      return getTerminalManager(context).close(sessionId, context);
     }
   }
 ];

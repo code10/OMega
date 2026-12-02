@@ -28,7 +28,7 @@ function makeTmpDir(prefix) {
 test('1. HarnessRuntime shares core services across SessionManager without duplicating heavy instances', async () => {
   const dir = makeTmpDir('om-rt-');
   const memDir = path.join(dir, 'memory');
-  const baseAgent = new OMAgent({ workspaceDir: dir, memoryDir: memDir, provider: 'om' });
+  const baseAgent = new OMAgent({ workspaceDir: dir, memoryDir: memDir, provider: 'mock' });
   await baseAgent.init();
 
   const sm = new SessionManager(baseAgent);
@@ -89,7 +89,7 @@ test('3. ToolExecutionPipeline unifies PolicyApprovalChannel and SystemOne trans
   const agent = new OMAgent({
     workspaceDir: dir,
     memoryDir: path.join(dir, 'memory'),
-    provider: 'om',
+    provider: 'mock',
     security: { requireConfirmationForTools: ['guarded_tool'] },
     systemOne: { enabled: true, selfHealTriage: true, riskGating: false }
   });
@@ -138,7 +138,7 @@ test('3. ToolExecutionPipeline unifies PolicyApprovalChannel and SystemOne trans
   assert.equal(allowedRes.result.success, true);
   assert.equal(execCount, 1);
 
-  // Transient network failure should trigger cheap retry instead of Self-Healing
+  // Transient network failure should trigger cheap retry ONLY for idempotent tools
   let flakyAttempts = 0;
   let healTriggered = false;
   agent.systemOne.isConfigured = () => true;
@@ -146,6 +146,8 @@ test('3. ToolExecutionPipeline unifies PolicyApprovalChannel and SystemOne trans
   agent.registerSkill({
     name: 'flaky_net',
     description: 'Fails once with ECONNRESET',
+    sideEffectClass: 'read_only',
+    idempotent: true,
     parameters: { type: 'object', properties: {} },
     execute: async () => {
       flakyAttempts++;
@@ -171,6 +173,80 @@ test('3. ToolExecutionPipeline unifies PolicyApprovalChannel and SystemOne trans
   assert.equal(retryRes.result.transientRetried, true);
   assert.equal(flakyAttempts, 2);
   assert.equal(healTriggered, false, 'Transient retry should avoid escalating to Self-Healing');
+
+  // Non-idempotent side-effecting tool must NOT be retried on transient_network
+  let nonIdempAttempts = 0;
+  agent.registerSkill({
+    name: 'charge_card',
+    description: 'Non-idempotent mutation',
+    parameters: { type: 'object', properties: {} },
+    execute: async () => {
+      nonIdempAttempts++;
+      return { success: false, unhandled: true, error: 'ECONNRESET temporary network timeout' };
+    }
+  });
+  assert.equal(ToolExecutionPipeline.classifyTool(agent, 'read_file'), 'read_only');
+  assert.equal(ToolExecutionPipeline.classifyTool(agent, 'patch_file'), 'write_path');
+  assert.equal(ToolExecutionPipeline.classifyTool(agent, 'exec_command'), 'side_effecting');
+  assert.equal(ToolExecutionPipeline.classifyTool(agent, 'http_request', { method: 'GET' }), 'read_only');
+  assert.equal(ToolExecutionPipeline.classifyTool(agent, 'http_request', { method: 'POST' }), 'side_effecting');
+  assert.equal(ToolExecutionPipeline.isIdempotentTool(agent, 'charge_card'), false);
+
+  const nonIdempRes = await ToolExecutionPipeline.execute({
+    agent,
+    toolCall: { id: 'tc4', name: 'charge_card', args: {} },
+    step: 4,
+    runId: 'run_1',
+    effectivePrompt: 'charge',
+    canSelfHeal: () => true,
+    onSelfHealAttempt: () => { healTriggered = true; },
+    effectiveSelfHeal: { enabled: true },
+    transientRetryDelayMs: 5
+  });
+  assert.equal(nonIdempRes.result.success, false);
+  assert.equal(nonIdempAttempts, 1, 'Non-idempotent tool must not be retried');
+  assert.equal(healTriggered, false);
+
+  // Runner serializes non-read-only tools (write_path / side_effecting) while parallelizing contiguous read-only calls
+  const timeline = [];
+  let activeMutators = 0;
+  let maxConcurrentMutators = 0;
+  agent.registerSkill({
+    name: 'slow_mutator',
+    description: 'Side-effecting mutator',
+    sideEffectClass: 'write_path',
+    parameters: { type: 'object', properties: { tag: { type: 'string' } } },
+    execute: async ({ tag }) => {
+      activeMutators++;
+      maxConcurrentMutators = Math.max(maxConcurrentMutators, activeMutators);
+      timeline.push(`start:${tag}`);
+      await new Promise((r) => setTimeout(r, 30));
+      timeline.push(`end:${tag}`);
+      activeMutators--;
+      return { success: true, tag };
+    }
+  });
+  let turn = 0;
+  agent.provider = {
+    name: 'mock',
+    model: 'mock-turbo',
+    async chat() {
+      turn++;
+      if (turn === 1) {
+        return {
+          content: 'Running two mutations',
+          toolCalls: [
+            { id: 'm1', name: 'slow_mutator', args: { tag: 'first' } },
+            { id: 'm2', name: 'slow_mutator', args: { tag: 'second' } }
+          ]
+        };
+      }
+      return { content: 'Done', toolCalls: [] };
+    }
+  };
+  await agent.run('Run two mutations', { parallelToolExecution: true });
+  assert.equal(maxConcurrentMutators, 1, 'Non-read-only tools must never overlap');
+  assert.deepEqual(timeline, ['start:first', 'end:first', 'start:second', 'end:second']);
 
   await agent.close();
   fs.rmSync(dir, { recursive: true, force: true });
@@ -273,8 +349,8 @@ test('6. RunEventBus delivers async events non-blockingly and SessionReplay rout
     version: 1,
     sourceSessionId: 'session_orig',
     recordedAt: new Date().toISOString(),
-    provider: 'om',
-    model: 'om-turbo',
+    provider: 'mock',
+    model: 'mock-turbo',
     prompts: ['Say hi'],
     turns: [{ content: 'Hello from replay!', toolCalls: [] }],
     toolResults: [],

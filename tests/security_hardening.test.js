@@ -149,8 +149,8 @@ test('Finding 3 & 4 & Hardening 5: Gateway rejects newline in /api/providers/key
     workspaceDir: tmpDir,
     memoryDir: path.join(tmpDir, '.mem'),
     tenantsRoot: path.join(tmpDir, 'tenants'),
-    provider: 'om',
-    model: 'om-turbo',
+    provider: 'mock',
+    model: 'mock-turbo',
     auth: {
       mode: 'multiuser',
       jwtSecret: 'pinned-test-secret-123456',

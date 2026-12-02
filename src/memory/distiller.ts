@@ -150,10 +150,15 @@ function extractHeuristicsFromLines(lines: string[]): ExtractedHeuristic[] {
 /**
  * Check if a candidate fact is semantically or lexically redundant against existing vectors.
  */
+function embedWithMemory(text: string, memory?: { vectorStore?: { embeddingService?: { embedSync: (t: string) => number[] } } }): number[] {
+  return memory?.vectorStore?.embeddingService ? memory.vectorStore.embeddingService.embedSync(text) : embedText(text);
+}
+
 function isSemanticallyDuplicate(
   candidateText: string,
   existingVectors: Array<{ text: string; vector: number[] }>,
-  threshold: number
+  threshold: number,
+  memory?: { vectorStore?: { embeddingService?: { embedSync: (t: string) => number[] } } }
 ): boolean {
   const lower = candidateText.toLowerCase();
   for (const item of existingVectors) {
@@ -161,7 +166,7 @@ function isSemanticallyDuplicate(
       return true;
     }
   }
-  const candVec = embedText(candidateText);
+  const candVec = embedWithMemory(candidateText, memory);
   for (const item of existingVectors) {
     if (cosineSimilarity(candVec, item.vector) >= threshold) {
       return true;
@@ -302,7 +307,7 @@ export async function distillMemory(
 
   const existingVectors = existingLines.map((text: string) => ({
     text,
-    vector: embedText(text)
+    vector: embedWithMemory(text, memory)
   }));
 
   const addedFacts: string[] = [];
@@ -354,7 +359,7 @@ export async function distillMemory(
             const fact = normalizeHeuristicLine(String(item || ''));
             if (fact && !isSemanticallyDuplicate(fact, existingVectors, dedupThreshold)) {
               memory.appendFact(fact, 'Distilled Insights');
-              existingVectors.push({ text: fact, vector: embedText(fact) });
+              existingVectors.push({ text: fact, vector: embedWithMemory(fact, memory) });
               addedFacts.push(fact);
             }
           }
@@ -379,7 +384,7 @@ export async function distillMemory(
       for (const h of heuristics) {
         if (!isSemanticallyDuplicate(h.text, existingVectors, dedupThreshold)) {
           memory.appendFact(h.text, h.category);
-          existingVectors.push({ text: h.text, vector: embedText(h.text) });
+          existingVectors.push({ text: h.text, vector: embedWithMemory(h.text, memory) });
           addedFacts.push(h.text);
         }
       }
@@ -419,7 +424,7 @@ export async function distillMemory(
         for (const h of sessHeuristics) {
           if (!isSemanticallyDuplicate(h.text, existingVectors, dedupThreshold)) {
             memory.appendFact(h.text, h.category);
-            existingVectors.push({ text: h.text, vector: embedText(h.text) });
+            existingVectors.push({ text: h.text, vector: embedWithMemory(h.text, memory) });
             addedFacts.push(h.text);
           }
         }

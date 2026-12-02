@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { OMAgent } from '../dist/agent.js';
+import { HarnessRuntime } from '../dist/runtime.js';
 import { SkillRegistry } from '../dist/skills/index.js';
 import { VectorStore } from '../dist/vectorStore.js';
 import { startGateway } from '../dist/gateway/server.js';
@@ -217,7 +218,7 @@ test('OMega Architectural & Security Improvements', async (t) => {
     };
 
     const agent = new OMAgent({
-      provider: 'om',
+      provider: 'mock',
       providerInstance: mockProvider,
       memoryDir: path.join(TMP_DIR, 'agent_mem'),
       workspaceDir: TMP_DIR,
@@ -243,6 +244,80 @@ test('OMega Architectural & Security Improvements', async (t) => {
     assert.ok(agent.usageStats.calls >= 1);
   });
 
+  await t.test('spawn_subagent and run_pipeline on a shared HarnessRuntime do not clear or mutate shared skills', async () => {
+    const sharedDir = path.join(TMP_DIR, 'shared_runtime_subagent');
+    fs.mkdirSync(sharedDir, { recursive: true });
+    const runtime = new HarnessRuntime({
+      provider: 'mock',
+      memoryDir: path.join(sharedDir, 'mem'),
+      workspaceDir: sharedDir
+    });
+    const observedToolsByCall = [];
+    const capturingProvider = {
+      name: 'mock',
+      model: 'mock-v1',
+      async chat({ tools = [] }) {
+        const names = tools.map((tool) => tool?.function?.name || tool?.name).filter(Boolean);
+        observedToolsByCall.push(names);
+        return { content: 'Done.', toolCalls: [], usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 } };
+      }
+    };
+
+    const sessionA = new OMAgent({
+      runtime,
+      provider: 'mock',
+      providerInstance: capturingProvider,
+      memoryDir: path.join(sharedDir, 'mem'),
+      workspaceDir: sharedDir,
+      sessionId: 'session_a'
+    });
+    const sessionB = new OMAgent({
+      runtime,
+      provider: 'mock',
+      providerInstance: capturingProvider,
+      memoryDir: path.join(sharedDir, 'mem'),
+      workspaceDir: sharedDir,
+      sessionId: 'session_b'
+    });
+
+    try {
+      assert.equal(sessionA.skills, runtime.skills);
+      assert.equal(sessionB.skills, runtime.skills);
+      const initialSkillNames = runtime.skills.list().map((s) => s.name).sort();
+      assert.ok(initialSkillNames.length > 5);
+      assert.ok(initialSkillNames.includes('spawn_subagent'));
+      assert.ok(initialSkillNames.includes('read_file'));
+
+      // 1. spawn_subagent with allowedTools filter
+      const subRes = await sessionA.skills.execute(
+        'spawn_subagent',
+        { task: 'Inspect', maxSteps: 2, allowedTools: ['read_file'] },
+        { agent: sessionA, config: sessionA.config, memory: sessionA.memory }
+      );
+      assert.equal(subRes.success, true);
+
+      // Child saw only the allowed tool, while shared runtime and sibling session kept all skills
+      assert.deepEqual(observedToolsByCall[0], ['read_file']);
+      assert.deepEqual(runtime.skills.list().map((s) => s.name).sort(), initialSkillNames);
+      assert.deepEqual(sessionA.skills.list().map((s) => s.name).sort(), initialSkillNames);
+      assert.deepEqual(sessionB.skills.list().map((s) => s.name).sort(), initialSkillNames);
+
+      // 2. run_pipeline on the same shared runtime also preserves shared skills
+      const pipeRes = await sessionA.skills.execute(
+        'run_pipeline',
+        { task: 'Review', maxStepsPerStage: 1, useWorktree: false },
+        { agent: sessionA, config: sessionA.config, memory: sessionA.memory }
+      );
+      assert.equal(pipeRes.success, true);
+      assert.deepEqual(runtime.skills.list().map((s) => s.name).sort(), initialSkillNames);
+      assert.deepEqual(sessionB.skills.list().map((s) => s.name).sort(), initialSkillNames);
+    } finally {
+      await sessionA.close();
+      await sessionB.close();
+      await runtime.close();
+    }
+  });
+
   await t.test('Gateway enforces Bearer auth when configured and isolates X-Session-Id', async () => {
     const gwDir = path.join(TMP_DIR, 'gw_mem');
     const { server, agent, url } = await startGateway({
@@ -250,7 +325,7 @@ test('OMega Architectural & Security Improvements', async (t) => {
       host: '127.0.0.1',
       memoryDir: gwDir,
       workspaceDir: TMP_DIR,
-      provider: 'om',
+      provider: 'mock',
       authToken: 'test-secret-token'
     });
 
@@ -344,7 +419,7 @@ test('OMega Architectural & Security Improvements', async (t) => {
         enabled: true,
         maxRetries: 0,
         fallbackChain: [
-          { provider: 'om', model: 'om-reasoning' },
+          { provider: 'mock', model: 'mock-reasoning' },
           { provider: 'vllm', model: 'qwen3.8-27b', allowLocalFallback: true }
         ]
       }
@@ -377,7 +452,7 @@ test('OMega Architectural & Security Improvements', async (t) => {
     };
 
     const agent = new OMAgent({
-      provider: 'om',
+      provider: 'mock',
       providerInstance: parallelProvider,
       memoryDir: path.join(TMP_DIR, 'parallel_mem'),
       workspaceDir: TMP_DIR
@@ -386,6 +461,7 @@ test('OMega Architectural & Security Improvements', async (t) => {
     agent.registerSkill({
       name: 'slow_tool',
       description: 'Waits 80ms',
+      sideEffectClass: 'read_only',
       parameters: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] },
       execute: async ({ label }) => {
         await new Promise((r) => setTimeout(r, 80));
@@ -432,23 +508,6 @@ test('OMega Architectural & Security Improvements', async (t) => {
     assert.ok(pruneRes.removed >= 1);
     assert.ok(memory.vectorStore.documents.some((d) => d.source === 'MEMORY.md'));
     await memory.flush();
-  });
-
-  await t.test('SQLiteVectorStore persists and searches vectors using node:sqlite', async () => {
-    const { SQLiteVectorStore } = await import('../dist/vectorStore.js');
-    const dbPath = path.join(TMP_DIR, 'vectors.sqlite');
-    const store = new SQLiteVectorStore(dbPath);
-    await store.init();
-    store.upsertDocument({ text: 'SQLite vector store test document', source: 'sqlite-test' }, false);
-    await store.flush();
-    store.close();
-
-    const store2 = new SQLiteVectorStore(dbPath);
-    await store2.init();
-    const hits = store2.search('SQLite vector store');
-    store2.close();
-    assert.ok(hits.length >= 1);
-    assert.equal(hits[0].source, 'sqlite-test');
   });
 
   await t.test('MCPClient scrubs sensitive provider keys from child env by default', async () => {

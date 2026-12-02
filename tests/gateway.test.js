@@ -13,7 +13,7 @@ test('OM Gateway Server API endpoints', async (t) => {
     host: '127.0.0.1',
     memoryDir: path.join(TEST_DIR, 'memory'),
     workspaceDir: TEST_DIR,
-    provider: 'om'
+    provider: 'mock'
   });
 
   const rawFetch = globalThis.fetch;
@@ -53,7 +53,7 @@ test('OM Gateway Server API endpoints', async (t) => {
     assert.equal(res.status, 200);
     const data = await res.json();
     assert.ok(data.name === 'OMega' || data.name === 'OM Gateway');
-    assert.equal(data.provider, 'om');
+    assert.equal(data.provider, 'mock');
     assert.ok(data.skillsCount > 0);
   });
 
@@ -82,11 +82,11 @@ test('OM Gateway Server API endpoints', async (t) => {
     assert.equal(res.status, 200);
     const data = await res.json();
     assert.equal(data.success, true);
-    assert.equal(data.provider, 'om');
+    assert.equal(data.provider, 'mock');
     assert.ok(Array.isArray(data.models));
     assert.ok(data.count >= 3);
     assert.ok(data.hardware && typeof data.hardware.tier === 'string');
-    assert.equal(data.models.some((m) => m.id === 'om-v1' || m.id === 'om-turbo' || m.id === 'om-reasoning'), false);
+    assert.equal(data.models.some((m) => m.id === 'mock-v1' || m.id === 'mock-turbo' || m.id === 'mock-reasoning'), false);
   });
 
   await t.test('GET /api/sessions and /api/system-prompt support LM Studio studio controls', async () => {
@@ -140,7 +140,7 @@ test('OM Gateway Server API endpoints', async (t) => {
       host: '127.0.0.1',
       memoryDir: path.join(TEST_DIR, 'memory_skills'),
       workspaceDir: TEST_DIR,
-      provider: 'om',
+      provider: 'mock',
       allowSkillCreation: true
     });
 
@@ -322,12 +322,12 @@ test('OM Gateway Server API endpoints', async (t) => {
     const cfgDir = path.join(TEST_DIR, 'cfg_persist');
     fs.mkdirSync(cfgDir, { recursive: true });
     const cfgPath = path.join(cfgDir, 'om.config.json');
-    fs.writeFileSync(cfgPath, JSON.stringify({ provider: 'om', model: 'om-turbo', temperature: 0.2 }, null, 2));
-    const saved = saveConfigPatch({ temperature: 0.7, model: 'om-reasoning' }, cfgDir);
+    fs.writeFileSync(cfgPath, JSON.stringify({ provider: 'mock', model: 'mock-turbo', temperature: 0.2 }, null, 2));
+    const saved = saveConfigPatch({ temperature: 0.7, model: 'mock-reasoning' }, cfgDir);
     assert.equal(saved, true);
     const updatedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
     assert.equal(updatedCfg.temperature, 0.7);
-    assert.equal(updatedCfg.model, 'om-reasoning');
+    assert.equal(updatedCfg.model, 'mock-reasoning');
   });
 
   await t.test('POST /api/system-prompt validates effort and saveConfigPatch persists it', async () => {
@@ -375,7 +375,7 @@ test('OM Gateway Server API endpoints', async (t) => {
     const cfgDir = path.join(TEST_DIR, 'cfg_effort_persist');
     fs.mkdirSync(cfgDir, { recursive: true });
     const cfgPath = path.join(cfgDir, 'om.config.json');
-    fs.writeFileSync(cfgPath, JSON.stringify({ provider: 'om', model: 'om-reasoning', temperature: 0.2 }, null, 2));
+    fs.writeFileSync(cfgPath, JSON.stringify({ provider: 'mock', model: 'mock-reasoning', temperature: 0.2 }, null, 2));
     const saved = saveConfigPatch({ effort: 'low' }, cfgDir);
     assert.equal(saved, true);
     const updatedCfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));

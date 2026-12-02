@@ -42,6 +42,7 @@ export class OMMemory {
     this._writeQueue = Promise.resolve();
     this._closed = false;
     this.vectorStore = new VectorStore(this.vectorFile, {
+      embeddingService: options.embeddingService,
       asyncEmbedder: options.asyncEmbedder
     });
     this._ensureDirectories();

@@ -111,13 +111,44 @@ export class TenantManager {
     return ctx;
   }
 
+  hasActiveWork(ctx: TenantContext): boolean {
+    // 1. Active chat/session runs
+    if (ctx.sessionManager?.locks?.size > 0) return true;
+    if (ctx.agent?._activeAbortController) return true;
+    if (ctx.sessionManager?.sessions) {
+      for (const sessionAgent of ctx.sessionManager.sessions.values()) {
+        if (sessionAgent?._activeAbortController) return true;
+      }
+    }
+
+    // 2. Active persistent/one-off agent runs, watchers, or scheduled timers
+    if (ctx.agentManager?.runs?.some((r) => r.status === 'running')) return true;
+    if (ctx.agentManager?.activeControllers?.size > 0) return true;
+    if (ctx.agentManager?.persistentAgents) {
+      for (const record of ctx.agentManager.persistentAgents.values()) {
+        if (record.status === 'running') return true;
+      }
+    }
+    if (ctx.agentManager?.timers?.size > 0 || ctx.agentManager?.watchers?.size > 0) return true;
+
+    // 3. Registered or running scheduler triggers (cron, interval, file watch)
+    const schedStats = ctx.agent?.runtime?.scheduler?.getStats?.();
+    if (schedStats && (schedStats.registered > 0 || schedStats.activeRuns > 0 || schedStats.queuedRuns > 0)) {
+      return true;
+    }
+
+    return false;
+  }
+
   async evictIdle(now = Date.now()): Promise<string[]> {
     const evicted: string[] = [];
     for (const [id, ctx] of this.tenants.entries()) {
       if (now - ctx.lastAccessAt >= this.idleTtlMs) {
+        if (this.hasActiveWork(ctx)) continue;
         this.tenants.delete(id);
         evicted.push(id);
         try {
+          ctx.agentManager?.dispose?.();
           await ctx.agent.close();
         } catch {
           // ignore close errors during eviction

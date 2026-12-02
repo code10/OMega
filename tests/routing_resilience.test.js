@@ -382,4 +382,151 @@ describe('Routing Resilience, Load Balancing & Streaming Stability', () => {
     assert.equal(res.content, 'recovered on retry 1');
     assert.equal(primaryCalls, 2, 'Primary should be attempted exactly twice (attempt 0 + 1 retry), not 3 times');
   });
+
+  it('11. SessionBudgetLedger isolates maxSessionTokens per session on a shared ModelRouter', async () => {
+    const router = new ModelRouter({
+      routing: {
+        budget: { maxSessionTokens: 25 }
+      }
+    });
+    const prov = {
+      name: 'openai',
+      model: 'gpt-4o',
+      async chat() {
+        return { content: 'ok', usage: { total_tokens: 30 } };
+      }
+    };
+
+    // Session A consumes 30 tokens -> next call for session A hits BUDGET_EXCEEDED
+    await router.chat(prov, { messages: [{ role: 'user', content: 'a1' }] }, { sessionId: 'session_A' });
+    await assert.rejects(
+      () => router.chat(prov, { messages: [{ role: 'user', content: 'a2' }] }, { sessionId: 'session_A' }),
+      (err) => err?.code === 'BUDGET_EXCEEDED'
+    );
+
+    // Session B on the same shared router is unaffected by Session A's spend
+    const resB = await router.chat(prov, { messages: [{ role: 'user', content: 'b1' }] }, { sessionId: 'session_B' });
+    assert.equal(resB.content, 'ok');
+    assert.equal(router.budgetLedger.getUsage('session_A').totalTokens, 30);
+    assert.equal(router.budgetLedger.getUsage('session_B').totalTokens, 30);
+  });
+
+  it('12. Single-probe half-open allows only one concurrent probe after cooldown', async () => {
+    let primaryConcurrent = 0;
+    let primaryCalls = 0;
+    let releaseProbe;
+    const probeGate = new Promise((r) => { releaseProbe = r; });
+
+    const recoveringPrimary = {
+      name: 'openai',
+      model: 'recovering-1',
+      async chat() {
+        primaryCalls++;
+        primaryConcurrent++;
+        await probeGate;
+        primaryConcurrent--;
+        return { content: 'from-primary', usage: { total_tokens: 5 } };
+      }
+    };
+    const fallbackProv = {
+      name: 'anthropic',
+      model: 'fallback-1',
+      async chat() {
+        return { content: 'from-fallback', usage: { total_tokens: 5 } };
+      }
+    };
+
+    const router = new ModelRouter({
+      routing: {
+        enabled: true,
+        maxRetries: 0,
+        circuitBreakerThreshold: 1,
+        circuitBreakerCooldownMs: 30,
+        fallbackChain: [{ provider: 'anthropic', model: 'fallback-1', providerInstance: fallbackProv }]
+      }
+    });
+
+    router.recordFailure('openai', 'recovering-1');
+    assert.equal(router.isInCooldown('openai', 'recovering-1'), true);
+    await new Promise((r) => setTimeout(r, 45));
+
+    // Launch two concurrent calls right after cooldown expires
+    const call1 = router.chat(recoveringPrimary, { messages: [{ role: 'user', content: 'p1' }] });
+    const call2 = router.chat(recoveringPrimary, { messages: [{ role: 'user', content: 'p2' }] });
+
+    // Second caller must NOT pile onto the half-open primary; it fails over immediately
+    const res2 = await call2;
+    assert.equal(res2.routedProvider, 'anthropic');
+    assert.equal(primaryCalls, 1, 'Only a single half-open probe should reach primary');
+    assert.equal(primaryConcurrent, 1);
+
+    releaseProbe();
+    const res1 = await call1;
+    assert.equal(res1.routedProvider, 'openai');
+    assert.equal(router.health.isHalfOpenProbeInFlight('openai', 'recovering-1'), false);
+  });
+
+  it('13. Separate TTFT vs latency scoring, time decay, and finite unmeasured sampling', () => {
+    const t0 = 1_000_000;
+    const router = new ModelRouter({
+      routing: {
+        enabled: true,
+        strategy: 'latency',
+        scoreDecayHalfLifeMs: 60_000,
+        neutralTtftMs: 400,
+        neutralLatencyMs: 1000,
+        fallbackChain: [
+          { provider: 'openai', model: 'm-fast-ttft', apiKey: 'k' },
+          { provider: 'anthropic', model: 'm-fast-total', apiKey: 'k' },
+          { provider: 'deepseek', model: 'm-unmeasured', apiKey: 'k' }
+        ]
+      }
+    });
+
+    // m-fast-ttft has fast streaming TTFT (80ms) but slow total latency (2500ms)
+    // m-fast-total has slow streaming TTFT (900ms) but fast total latency (300ms)
+    router._recordTelemetry('openai', 'm-fast-ttft', 2500, 80, t0);
+    router._recordTelemetry('anthropic', 'm-fast-total', 300, 900, t0);
+
+    // Streaming mode ranks by TTFT only -> openai (80) < unmeasured (400) < anthropic (900)
+    const streamingOrder = router.getFallbackCandidates('gemini', 'g1', { mode: 'streaming', now: t0 });
+    assert.deepEqual(streamingOrder.map((c) => c.model), ['m-fast-ttft', 'm-unmeasured', 'm-fast-total']);
+
+    // Non-streaming mode ranks by total latency only -> anthropic (300) < unmeasured (1000) < openai (2500)
+    const nonStreamingOrder = router.getFallbackCandidates('gemini', 'g1', { mode: 'non_streaming', now: t0 });
+    assert.deepEqual(nonStreamingOrder.map((c) => c.model), ['m-fast-total', 'm-unmeasured', 'm-fast-ttft']);
+
+    // Time decay: after 10 half-lives, stale high latency decays back toward neutral prior
+    const freshScore = router.health.getEffectiveScore('openai', 'm-fast-ttft', 'non_streaming', t0).score;
+    const decayedScore = router.health.getEffectiveScore('openai', 'm-fast-ttft', 'non_streaming', t0 + 600_000).score;
+    assert.ok(decayedScore < freshScore && Math.abs(decayedScore - 1000) < 5, `Expected decay toward 1000, got ${decayedScore}`);
+  });
+
+  it('14. Failover returns the router cached provider instance as single source of truth', async () => {
+    const primary = {
+      name: 'openai',
+      model: 'p1',
+      async chat() {
+        throw new Error('primary failed');
+      }
+    };
+    const cachedFallback = {
+      name: 'anthropic',
+      model: 'f1',
+      async chat() {
+        return { content: 'fallback ok', usage: { total_tokens: 8 } };
+      }
+    };
+    const router = new ModelRouter({
+      routing: {
+        enabled: true,
+        maxRetries: 0,
+        fallbackChain: [{ provider: 'anthropic', model: 'f1', providerInstance: cachedFallback }]
+      }
+    });
+
+    const res = await router.chat(primary, { messages: [{ role: 'user', content: 'hi' }] });
+    assert.equal(res.fallbackUsed, true);
+    assert.equal(res.routedProviderInstance, cachedFallback);
+  });
 });

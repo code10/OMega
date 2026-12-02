@@ -1,4 +1,4 @@
-import { OMProvider } from './omega.js';
+import { MockProvider } from './mock.js';
 import { OpenAIProvider } from './openai.js';
 import { AnthropicProvider } from './anthropic.js';
 import { GeminiProvider } from './gemini.js';
@@ -88,7 +88,7 @@ function firstEnv(keys: string[]): string | undefined {
 }
 
 export function createProvider(config: Record<string, any> = {}) {
-  const providerName = (config.provider || 'om').toLowerCase();
+  const providerName = String(config.provider || '').toLowerCase();
 
   const getOptions = (key: string) => ({
     ...config.providers?.[key],
@@ -123,16 +123,19 @@ export function createProvider(config: Record<string, any> = {}) {
       return new GeminiProvider(getOptions('gemini'));
     case 'local':
       return new LocalDirectProvider(getOptions('local'));
-    case 'om':
-    case 'omega':
     case 'mock':
+      return new MockProvider(getOptions('mock'));
     default:
-      return new OMProvider(getOptions('om'));
+      throw new Error(
+        providerName
+          ? `Unknown model provider "${providerName}".`
+          : 'No model provider configured.'
+      );
   }
 }
 
 export {
-  OMProvider,
+  MockProvider,
   OpenAIProvider,
   AnthropicProvider,
   GeminiProvider,

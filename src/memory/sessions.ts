@@ -6,7 +6,7 @@ import { createLogger } from '../utils/logger.js';
 const log = createLogger('OMMemory:Sessions');
 
 function isLocalProvider(provider: string): boolean {
-  return provider === 'vllm' || provider === 'lmstudio' || provider === 'om' || provider === 'mock';
+  return provider === 'vllm' || provider === 'lmstudio' || provider === 'mock';
 }
 
 function backfillAnswers(history: any[] | undefined, provider: string, model: string, target: string, fallbackTimestamp: string) {

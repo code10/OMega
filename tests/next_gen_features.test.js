@@ -123,9 +123,9 @@ describe('OMega Next-Gen Functional Upgrades', () => {
       const agent = new OMAgent({
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp,
-        provider: 'om',
-        model: 'om-turbo',
-        providerInstance: new ReplayProvider(scriptedTurns, { name: 'replay', model: 'om-turbo' }),
+        provider: 'mock',
+        model: 'mock-turbo',
+        providerInstance: new ReplayProvider(scriptedTurns, { name: 'replay', model: 'mock-turbo' }),
         verification: {
           enabled: true,
           onCodeEdit: ['node -e "const fs=require(\'fs\'); if(fs.readFileSync(\'flag.txt\',\'utf8\').trim()!==\'GOOD\'){console.error(\'Expected GOOD\');process.exit(1);}"'],
@@ -160,7 +160,7 @@ describe('OMega Next-Gen Functional Upgrades', () => {
       const agent = new OMAgent({
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp,
-        provider: 'om',
+        provider: 'mock',
         model: 'inspect-1',
         providerInstance: inspectingProvider
       });
@@ -215,7 +215,7 @@ describe('OMega Next-Gen Functional Upgrades', () => {
       const agent = new OMAgent({
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp,
-        provider: 'om',
+        provider: 'mock',
         model: 'pipe-1',
         providerInstance: mockProvider
       });
@@ -278,8 +278,8 @@ describe('OMega Next-Gen Functional Upgrades', () => {
       // 3. Session tape export & save-eval endpoints
       gw.agent.memory.saveSession('sess_demo', {
         sessionId: 'sess_demo',
-        provider: 'om',
-        model: 'om-turbo',
+        provider: 'mock',
+        model: 'mock-turbo',
         history: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello' }],
         answers: [{ prompt: 'hi', answer: 'hello' }],
         steps: [{ step: 1, answer: 'hello', toolCalls: [] }]

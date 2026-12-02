@@ -170,7 +170,7 @@ export function initModels(deps: ModelsDeps) {
     for (const m of filtered) {
       const isCurrent = m.id.toLowerCase() === currentModel;
       const target = m.target || (isLocalProviderName(m.provider) ? 'local' : 'cloud');
-      const provUpper = (m.provider && (m.provider.toLowerCase() === 'gemini' || m.provider.toLowerCase() === 'google')) ? 'GEMINI' : (m.provider === 'mock' || m.provider === 'omega' ? 'OMEGA' : (m.provider || '').toUpperCase());
+      const provUpper = (m.provider && (m.provider.toLowerCase() === 'gemini' || m.provider.toLowerCase() === 'google')) ? 'GEMINI' : (m.provider || '').toUpperCase();
       const fitText = m.hardwareFit && m.hardwareFit.mode !== 'simulator'
         ? `${m.hardwareFit.status.toUpperCase()}${m.hardwareFit.estimatedVramGb && m.hardwareFit.mode !== 'cpu' ? ` (~${m.hardwareFit.estimatedVramGb}GB VRAM)` : m.hardwareFit.estimatedRamGb ? ` (~${m.hardwareFit.estimatedRamGb}GB RAM)` : ''}`
         : '';
@@ -379,7 +379,7 @@ export function initModels(deps: ModelsDeps) {
           .filter((m: any) => {
             const p = String(m.provider || '').toLowerCase();
             const id = String(m.id || '').toLowerCase();
-            return !['om', 'mock', 'omega'].includes(p) && !/^om-(?:mock-)?(?:v1|turbo|reasoning)$/.test(id);
+            return p !== 'mock' && !/^mock-(?:v1|turbo|reasoning)$/.test(id);
           })
           .map((m: any) => {
             const id = m.id;
@@ -485,8 +485,7 @@ export function initModels(deps: ModelsDeps) {
       const provMatch = currentProviderFilter === 'all' || (
         (currentProviderFilter === 'local' && target === 'local') ||
         p === currentProviderFilter.toLowerCase() ||
-        ((currentProviderFilter === 'gemini' || currentProviderFilter === 'google') && (p === 'gemini' || p === 'google')) ||
-        ((currentProviderFilter === 'om' || currentProviderFilter === 'mock' || currentProviderFilter === 'omega') && (p === 'om' || p === 'mock' || p === 'omega'))
+        ((currentProviderFilter === 'gemini' || currentProviderFilter === 'google') && (p === 'gemini' || p === 'google'))
       );
       if (!provMatch) return false;
       if (!query) return true;

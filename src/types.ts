@@ -5,6 +5,9 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { SystemOneConfig } from './systemOne.js';
 import type { ModelCatalogEntry } from './modelService/catalog.js';
 import type { CheckpointRecord } from './agent/checkpoint.js';
+import type { HarnessRuntime } from './runtime.js';
+import type { EmbeddingService } from './embeddingService.js';
+import type { RunEventBus } from './eventBus.js';
 
 export type JSONSchemaType = 'string' | 'number' | 'integer' | 'boolean' | 'object' | 'array';
 
@@ -153,6 +156,8 @@ export interface SkillResult {
   [key: string]: unknown;
 }
 
+export type ToolSideEffectClass = 'read_only' | 'write_path' | 'side_effecting';
+
 export interface SkillDefinition<TArgs = Record<string, any>> {
   name: string;
   description: string;
@@ -163,6 +168,8 @@ export interface SkillDefinition<TArgs = Record<string, any>> {
   triggers?: string[];
   references?: string[];
   disableModelInvocation?: boolean;
+  sideEffectClass?: ToolSideEffectClass;
+  idempotent?: boolean;
   execute: (args: TArgs, context?: SkillContext) => Promise<SkillResult | unknown> | SkillResult | unknown;
 }
 
@@ -395,8 +402,8 @@ export interface OMConfig {
   execution?: ExecutionBackendConfig;
   daemon?: {
     autoStart?: boolean;
-    triggers?: Array<Record<string, any>>;
-    distillation?: Record<string, any>;
+    triggers?: Array<Record<string, unknown>>;
+    distillation?: Record<string, unknown>;
   };
   gateway: {
     port: number;
@@ -446,11 +453,11 @@ export interface OMAgentOptions extends Partial<Omit<OMConfig, 'selfHeal'>> {
   reloadEnv?: boolean;
   sessionId?: string;
   /** Optional shared HarnessRuntime container (avoids re-creating memory, router, skills, MCP, SystemOne). */
-  runtime?: any;
+  runtime?: HarnessRuntime;
   /** Optional shared EmbeddingService override. */
-  embeddingService?: any;
+  embeddingService?: EmbeddingService;
   /** Optional shared RunEventBus override. */
-  eventBus?: any;
+  eventBus?: RunEventBus;
   /** Optional deterministic FastPathRouter configuration. */
   fastPath?: {
     enabled?: boolean;

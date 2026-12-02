@@ -87,7 +87,7 @@ describe('Autonomous Framework Self-Healing (The Recursive Immune System)', () =
       let mainStep = 0;
       let subStep = 0;
       const mockProvider = {
-        name: 'om',
+        name: 'mock',
         model: 'om-self-heal-mock',
         async chat({ messages }) {
           const isDiagnosticSubagent = messages.some(
@@ -137,7 +137,7 @@ describe('Autonomous Framework Self-Healing (The Recursive Immune System)', () =
       };
 
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         providerInstance: mockProvider,
         workspaceDir: repoDir,
         memoryDir: path.join(repoDir, '.mem'),
@@ -201,7 +201,7 @@ describe('Autonomous Framework Self-Healing (The Recursive Immune System)', () =
 
       let subStep = 0;
       const mockProvider = {
-        name: 'om',
+        name: 'mock',
         model: 'om-self-heal-mock',
         async chat() {
           subStep++;
@@ -224,7 +224,7 @@ describe('Autonomous Framework Self-Healing (The Recursive Immune System)', () =
       };
 
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         providerInstance: mockProvider,
         workspaceDir: repoDir,
         memoryDir: path.join(repoDir, '.mem')
@@ -268,7 +268,7 @@ describe('Autonomous Framework Self-Healing (The Recursive Immune System)', () =
       let mainCalls = 0;
       let subCalls = 0;
       const mockProvider = {
-        name: 'om',
+        name: 'mock',
         model: 'om-self-heal-mock',
         async chat({ messages }) {
           const isDiag = messages.some(
@@ -300,7 +300,7 @@ describe('Autonomous Framework Self-Healing (The Recursive Immune System)', () =
       };
 
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         providerInstance: mockProvider,
         workspaceDir: repoDir,
         memoryDir: path.join(repoDir, '.mem'),
@@ -328,7 +328,7 @@ describe('Autonomous Framework Self-Healing (The Recursive Immune System)', () =
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'omega-heal-guard-'));
     try {
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         workspaceDir: tmp,
         memoryDir: path.join(tmp, '.mem')
       });

@@ -153,8 +153,8 @@ test('Zero-Token Semantic Memory & Autonomous Distillation', async (t) => {
         workspaceDir: tmpDir,
         memoryDir: memDir,
         skillsDir: path.join(tmpDir, 'skills'),
-        provider: 'om',
-        model: 'om-turbo'
+        provider: 'mock',
+        model: 'mock-turbo'
       });
       await agent.init();
 
@@ -198,8 +198,8 @@ test('Zero-Token Semantic Memory & Autonomous Distillation', async (t) => {
         workspaceDir: tmpDir,
         memoryDir: memDir,
         skillsDir: path.join(tmpDir, 'skills'),
-        provider: 'om',
-        model: 'om-turbo'
+        provider: 'mock',
+        model: 'mock-turbo'
       });
       await agent.init();
       agent.memory.logDaily('Resolved root cause of context bloat by capping prompt memory lines');

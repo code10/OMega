@@ -498,7 +498,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const rawProv = (data.provider || 'gemini').toLowerCase();
     let prov = 'GEMINI';
     if (rawProv === 'gemini' || rawProv === 'google') prov = 'GEMINI';
-    else if (rawProv === 'om' || rawProv === 'mock' || rawProv === 'omega') prov = 'OMEGA';
+    else if (rawProv === 'mock') prov = 'MOCK';
     else prov = rawProv.toUpperCase();
 
     const mod = data.model || 'local';
@@ -538,7 +538,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     let displayProvName = rawProv;
     if (rawProv === 'gemini' || rawProv === 'google') displayProvName = 'gemini';
-    else if (rawProv === 'om' || rawProv === 'mock' || rawProv === 'omega') displayProvName = 'OMega';
+    else if (rawProv === 'mock') displayProvName = 'mock';
 
     if (metaProvider) metaProvider.textContent = displayProvName;
     if (metaModel) metaModel.textContent = mod;
@@ -1594,8 +1594,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Create assistant message container
     const selectedModelName = (inputModelTag?.textContent || '').trim();
-    const selectedProviderRaw = (metaProvider?.textContent || '').trim().toLowerCase();
-    const selectedProvider = selectedProviderRaw === 'omega' ? 'om' : selectedProviderRaw;
+    const selectedProvider = (metaProvider?.textContent || '').trim().toLowerCase();
     const { row, bubble } = createAgentMessageContainer(selectedModelName || undefined);
     messagesContainer.appendChild(row);
     scrollToBottom();

@@ -39,8 +39,8 @@ test('Headless Multi-Session Agent Swarms with Persistent State Recovery', async
         workspaceDir: tmpDir,
         memoryDir: memDir,
         skillsDir: path.join(tmpDir, 'skills'),
-        provider: 'om',
-        model: 'om-turbo'
+        provider: 'mock',
+        model: 'mock-turbo'
       });
       await agent.init();
 
@@ -77,8 +77,8 @@ test('Headless Multi-Session Agent Swarms with Persistent State Recovery', async
         workspaceDir: tmpDir,
         memoryDir: memDir,
         skillsDir: path.join(tmpDir, 'skills'),
-        provider: 'om',
-        model: 'om-turbo'
+        provider: 'mock',
+        model: 'mock-turbo'
       });
       await resumedAgent.init();
 
@@ -121,8 +121,8 @@ test('Headless Multi-Session Agent Swarms with Persistent State Recovery', async
         workspaceDir: tmpDir,
         memoryDir: memDir,
         skillsDir: path.join(tmpDir, 'skills'),
-        provider: 'om',
-        model: 'om-turbo'
+        provider: 'mock',
+        model: 'mock-turbo'
       });
       await agent.init();
 
@@ -180,8 +180,8 @@ test('Headless Multi-Session Agent Swarms with Persistent State Recovery', async
       const manager = new DetachedSwarmManager({
         memoryDir: memDir,
         workspaceDir: tmpDir,
-        provider: 'om',
-        model: 'om-turbo'
+        provider: 'mock',
+        model: 'mock-turbo'
       });
 
       const handle = manager.spawnDetached({
@@ -221,8 +221,8 @@ test('Headless Multi-Session Agent Swarms with Persistent State Recovery', async
 
       const agent = new OMAgent({
         sessionId: 'crash_rollback_session',
-        provider: 'om',
-        model: 'om-turbo',
+        provider: 'mock',
+        model: 'mock-turbo',
         memoryDir: memDir,
         workspaceDir: tmpDir
       });
@@ -242,8 +242,8 @@ test('Headless Multi-Session Agent Swarms with Persistent State Recovery', async
         detached: true,
         status: 'paused',
         prompt: 'Finish task safely',
-        provider: 'om',
-        model: 'om-turbo',
+        provider: 'mock',
+        model: 'mock-turbo',
         workspaceDir: tmpDir,
         currentStep: 1,
         pendingStep: 1,
@@ -274,8 +274,8 @@ test('Headless Multi-Session Agent Swarms with Persistent State Recovery', async
     try {
       const agent = new OMAgent({
         sessionId: 'budget_pause_session',
-        provider: 'om',
-        model: 'om-turbo',
+        provider: 'mock',
+        model: 'mock-turbo',
         memoryDir: memDir,
         workspaceDir: tmpDir
       });
@@ -317,8 +317,8 @@ test('Headless Multi-Session Agent Swarms with Persistent State Recovery', async
       const manager = new DetachedSwarmManager({
         memoryDir: memDir,
         workspaceDir: tmpDir,
-        provider: 'om',
-        model: 'om-turbo'
+        provider: 'mock',
+        model: 'mock-turbo'
       });
 
       const { swarmId, workers } = manager.spawnSwarm(

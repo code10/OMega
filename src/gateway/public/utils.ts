@@ -19,7 +19,7 @@ export function bindCollapsibleToggle(
 
 export function isLocalProviderName(providerName: string): boolean {
   const p = (providerName || '').toLowerCase();
-  return ['local', 'lmstudio', 'vllm', 'om', 'omega', 'mock'].includes(p);
+  return ['local', 'lmstudio', 'vllm', 'mock'].includes(p);
 }
 
 export const MODEL_LIMITS_MAP: Record<string, { input: number; output: number; displayName: string }> = {

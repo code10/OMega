@@ -62,8 +62,6 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
 
   let provider = (overrides.provider || process.env.OM_PROVIDER || fileConfig.provider || 'auto').toLowerCase();
   const providerAliases: Record<string, string> = {
-    mock: 'om',
-    omega: 'om',
     moonshot: 'kimi',
     dashscope: 'qwen',
     zhipu: 'glm',
@@ -92,7 +90,11 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
     } else if (process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || process.env.HUGGINGFACEHUB_API_TOKEN) {
       provider = 'huggingface';
     } else {
-      provider = 'om';
+      throw new Error(
+        '[OM Config] No model provider configured: provider is "auto" and no API key was found ' +
+        '(GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, DEEPSEEK_API_KEY, KIMI_API_KEY, QWEN_API_KEY, GLM_API_KEY, HF_TOKEN). ' +
+        'Set an API key, set provider to "local", "lmstudio" or "vllm", or explicitly choose provider "mock" for testing.'
+      );
     }
   }
 
@@ -108,16 +110,13 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
     local: fileConfig.providers?.local?.model || 'auto',
     vllm: process.env.VLLM_MODEL || fileConfig.providers?.vllm?.model || 'default',
     lmstudio: process.env.LMSTUDIO_MODEL || fileConfig.providers?.lmstudio?.model || 'local-model',
-    om: (fileConfig.providers?.om?.model || fileConfig.providers?.mock?.model || 'om-turbo').replace(/^om-mock-/, 'om-')
+    mock: fileConfig.providers?.mock?.model || 'mock-turbo'
   };
 
   const envModel = process.env.OM_MODEL && process.env.OM_MODEL.toLowerCase() !== 'auto'
     ? process.env.OM_MODEL
     : undefined;
-  let model = overrides.model || envModel || fileConfig.model || defaultModels[provider] || 'om-turbo';
-  if (typeof model === 'string' && model.startsWith('om-mock-')) {
-    model = model.replace('om-mock-', 'om-');
-  }
+  const model = overrides.model || envModel || fileConfig.model || defaultModels[provider] || 'default';
 
   const resolvedMemoryDir = resolvePath(
     overrides.memoryDir || process.env.OM_MEMORY_DIR || fileConfig.memoryDir || './memory'
@@ -144,8 +143,7 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
         { provider: 'gemini', model: 'gemini-3-flash-preview' },
         { provider: 'gemini', model: 'gemini-3.1-flash-lite' },
         { provider: 'openai', model: 'gpt-4o' },
-        { provider: 'anthropic', model: 'claude-3-5-sonnet-20241022' },
-        { provider: 'om', model: 'om-reasoning' }
+        { provider: 'anthropic', model: 'claude-3-5-sonnet-20241022' }
       ],
       ...fileConfig.routing,
       ...overrides.routing
@@ -198,7 +196,7 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
     llmCompaction: overrides.llmCompaction ?? (process.env.OM_LLM_COMPACTION === 'true' || Boolean(fileConfig.llmCompaction)),
     selfHeal: {
       enabled: false,
-      autoCommit: true,
+      autoCommit: false,
       testCommand: 'npm test',
       maxHealAttempts: 1,
       maxSubagentSteps: 6,

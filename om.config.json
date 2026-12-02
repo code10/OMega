@@ -142,7 +142,7 @@
     "selfHealTriage": true
   },
   "selfHeal": {
-    "enabled": true,
+    "enabled": false,
     "autoCommit": false,
     "testCommand": "npm test",
     "maxHealAttempts": 1,

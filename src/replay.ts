@@ -144,8 +144,8 @@ export class SessionReplay {
       version: 1,
       sourceSessionId: sessionId,
       recordedAt: source.timestamp || new Date().toISOString(),
-      provider: String(source.provider || 'om'),
-      model: String(source.model || 'om-turbo'),
+      provider: String(source.provider || 'unknown'),
+      model: String(source.model || 'unknown'),
       prompts,
       turns,
       toolResults,
@@ -196,8 +196,8 @@ export class SessionReplay {
     const useRouter = options.routeThroughRouter !== false && options.disableFailover !== true;
     const agent = new OMAgent({
       ...options.agentOptions,
-      provider: providerInstance.name || 'om',
-      model: providerInstance.model || tape.model || 'om-turbo',
+      provider: providerInstance.name || 'replay',
+      model: providerInstance.model || tape.model || 'replay-deterministic',
       providerInstance,
       routing: useRouter
         ? {

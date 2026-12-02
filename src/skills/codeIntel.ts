@@ -383,28 +383,44 @@ class GenericLspClient {
   }
 }
 
-const clientCache = new Map<string, GenericLspClient>();
+export class LspClientManager {
+  clients: Map<string, GenericLspClient>;
 
-export function disposeAllLspClients() {
-  for (const client of clientCache.values()) {
-    client.dispose();
+  constructor() {
+    this.clients = new Map();
   }
-  clientCache.clear();
+
+  getClient(
+    workspaceDir: string,
+    execution: ExecutionBackend = defaultLocalExecutionBackend,
+    language = 'typescript',
+    customServer?: { command: string; args?: string[] }
+  ): GenericLspClient {
+    const key = `${execution.name}:${language}:${path.resolve(workspaceDir || process.cwd())}`;
+    let client = this.clients.get(key);
+    if (!client) {
+      client = new GenericLspClient(workspaceDir, language, execution, customServer);
+      this.clients.set(key, client);
+    }
+    return client;
+  }
+
+  disposeAll(): void {
+    for (const client of this.clients.values()) {
+      client.dispose();
+    }
+    this.clients.clear();
+  }
 }
 
-function getLspClient(
-  workspaceDir: string,
-  execution: ExecutionBackend = defaultLocalExecutionBackend,
-  language = 'typescript',
-  customServer?: { command: string; args?: string[] }
-): GenericLspClient {
-  const key = `${execution.name}:${language}:${path.resolve(workspaceDir || process.cwd())}`;
-  let client = clientCache.get(key);
-  if (!client) {
-    client = new GenericLspClient(workspaceDir, language, execution, customServer);
-    clientCache.set(key, client);
-  }
-  return client;
+export const defaultLspClientManager = new LspClientManager();
+
+export function disposeAllLspClients() {
+  defaultLspClientManager.disposeAll();
+}
+
+function getLspManager(context?: SkillContext): LspClientManager {
+  return (context?.agent as { runtime?: { lspManager?: LspClientManager } } | undefined)?.runtime?.lspManager || defaultLspClientManager;
 }
 
 function resolveLineCol(content: string, line?: number, column?: number, symbol?: string): { line: number; character: number; error?: string } {
@@ -483,12 +499,13 @@ export async function getFileDiagnostics(
   workspaceDir: string,
   maxDiagnostics = 20,
   execution: ExecutionBackend = defaultLocalExecutionBackend,
-  customServers?: Record<string, { extensions?: string[]; command: string; args?: string[] }>
+  customServers?: Record<string, { extensions?: string[]; command: string; args?: string[] }>,
+  lspManager: LspClientManager = defaultLspClientManager
 ) {
   const language = detectLspLanguage(filePath, customServers);
   if (!language && !CODE_EXT_RE.test(filePath)) return [];
   const resolvedLang = language || 'typescript';
-  const client = getLspClient(workspaceDir, execution, resolvedLang, customServers?.[resolvedLang]);
+  const client = lspManager.getClient(workspaceDir, execution, resolvedLang, customServers?.[resolvedLang]);
   try {
     await client.ensureStarted();
   } catch (_) {
@@ -544,7 +561,7 @@ export const codeIntelSkills = [
 
       const customServers = (context.config as Record<string, any>)?.lsp?.servers;
       const lang = detectLspLanguage(target, customServers) || 'typescript';
-      const client = getLspClient(workspaceDir, backend, lang, customServers?.[lang]);
+      const client = getLspManager(context).getClient(workspaceDir, backend, lang, customServers?.[lang]);
       try {
         await client.ensureStarted();
       } catch (err: any) {
@@ -593,7 +610,7 @@ export const codeIntelSkills = [
 
       const customServers = (context.config as Record<string, any>)?.lsp?.servers;
       const lang = detectLspLanguage(target, customServers) || 'typescript';
-      const client = getLspClient(workspaceDir, backend, lang, customServers?.[lang]);
+      const client = getLspManager(context).getClient(workspaceDir, backend, lang, customServers?.[lang]);
       try {
         await client.ensureStarted();
       } catch (err: any) {
@@ -659,7 +676,7 @@ export const codeIntelSkills = [
 
       const customServers = (context.config as Record<string, any>)?.lsp?.servers;
       const lang = detectLspLanguage(target, customServers) || 'typescript';
-      const client = getLspClient(workspaceDir, backend, lang, customServers?.[lang]);
+      const client = getLspManager(context).getClient(workspaceDir, backend, lang, customServers?.[lang]);
       try {
         await client.ensureStarted();
       } catch (err: any) {
@@ -720,7 +737,7 @@ export const codeIntelSkills = [
       if (!(await backend.exists(target))) return { success: false, error: `File not found: ${filePath}` };
 
       const customServers = (context.config as Record<string, any>)?.lsp?.servers;
-      const diagnostics = await getFileDiagnostics(target, workspaceDir, maxDiagnostics, backend, customServers);
+      const diagnostics = await getFileDiagnostics(target, workspaceDir, maxDiagnostics, backend, customServers, getLspManager(context));
       return {
         success: true,
         file: path.relative(path.resolve(workspaceDir), target),

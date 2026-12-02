@@ -4,7 +4,7 @@
   "mode": "deterministic",
   "targets": [
     {
-      "provider": "gemini",
+      "provider": "eval-mock",
       "model": "deterministic-harness",
       "total": 6,
       "passed": 6,

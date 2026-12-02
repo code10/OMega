@@ -88,13 +88,13 @@ describe('Production Battle-Testing: Diverse Repo Topologies & Edge-Case LLM Pro
           toolCalls: [],
           usage: { promptTokens: 300, completionTokens: 25, totalTokens: 325 }
         }
-      ], { name: 'om', model: 'om-turbo' });
+      ], { name: 'mock', model: 'mock-turbo' });
 
       const agent = new OMAgent({
         workspaceDir: wsDir,
         memoryDir: memDir,
-        provider: 'om',
-        model: 'om-turbo',
+        provider: 'mock',
+        model: 'mock-turbo',
         providerInstance: provider
       });
       await agent.init();
@@ -224,13 +224,13 @@ describe('Production Battle-Testing: Diverse Repo Topologies & Edge-Case LLM Pro
             usage: { promptTokens: 140, completionTokens: 5, totalTokens: 145 }
           };
         }
-      ], { name: 'om', model: 'om-turbo' });
+      ], { name: 'mock', model: 'mock-turbo' });
 
       const agent = new OMAgent({
         workspaceDir: wsDir,
         memoryDir: path.join(tmp, 'mem'),
-        provider: 'om',
-        model: 'om-turbo',
+        provider: 'mock',
+        model: 'mock-turbo',
         providerInstance: chaotic
       });
       await agent.init();
@@ -297,13 +297,13 @@ describe('Production Battle-Testing: Diverse Repo Topologies & Edge-Case LLM Pro
           toolCalls: [{ id: 'loop_tc', name: 'read_file', args: { path: 'loop.txt' } }],
           usage: { promptTokens: 50, completionTokens: 10, totalTokens: 60 }
         }
-      ], { name: 'om', model: 'om-turbo' });
+      ], { name: 'mock', model: 'mock-turbo' });
 
       const agent = new OMAgent({
         workspaceDir: wsDir,
         memoryDir: path.join(tmp, 'mem'),
-        provider: 'om',
-        model: 'om-turbo',
+        provider: 'mock',
+        model: 'mock-turbo',
         maxSteps: 0,
         providerInstance: loopingProvider
       });

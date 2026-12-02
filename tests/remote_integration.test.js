@@ -93,7 +93,7 @@ test('Live DockerExecutionBackend end-to-end integration', {
     await verifyRemoteBackendContract(backend, '/tmp');
 
     const agent = new OMAgent({
-      provider: 'om',
+      provider: 'mock',
       workspaceDir: tmpHost,
       memoryDir: path.join(tmpHost, 'mem'),
       executionBackend: backend,

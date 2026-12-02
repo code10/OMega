@@ -2,9 +2,11 @@
 
 Reproducible coding-task evaluation results generated directly by `npm run benchmark:eval` (`scripts/run-benchmark.js` against `benchmarks/swe-suite.json`).
 
-## SWE-Style Coding Benchmark (Deterministic Harness)
+## Deterministic Harness Overhead Check (Non-LLM)
 
-- **Target:** `local/deterministic-harness`
+> **Note:** Without `--live`, `scripts/run-benchmark.js` uses a deterministic `eval-mock` provider to verify harness wiring, tool execution, and git-worktree isolation at zero API cost. It measures harness overhead, **not** real model capability.
+
+- **Target:** `eval-mock/deterministic-harness`
 - **Pass Rate:** **100%** (6 / 6)
 - **Avg Steps:** 2
 - **Avg Latency:** 862ms
@@ -34,3 +36,22 @@ node scripts/run-benchmark.js --live
 ```
 
 Regression gates (`OMEvalRunner.compareBaseline()` against `benchmarks/baseline.json`) automatically flag pass-rate drops, tool-sequence regressions, step bloat, and cost spikes in CI (`.github/workflows/benchmark.yml`).
+
+## SWE-bench Lite Live Evaluation (Real Public Benchmark)
+
+To measure real model + harness performance on a standard public benchmark, use the live-only SWE-bench Lite runner (`scripts/run-swebench.js`) against the pinned 10-task subset (`benchmarks/swebench-lite-subset.json`) and grade the resulting `predictions.jsonl` with the official SWE-bench Docker harness:
+
+```bash
+# 1. Verify subset manifest & provider config (no API spend)
+node scripts/run-swebench.js --dry-run --provider=gemini --model=gemini-3.5-flash
+
+# 2. Generate live predictions (requires real provider API key & local SWE-bench Lite JSONL)
+npm run benchmark:swebench -- --provider=gemini --model=gemini-3.5-flash --dataset=swebench_lite.jsonl
+
+# 3. Grade with the official SWE-bench Docker evaluator
+python -m swebench.harness.run_evaluation \
+  --dataset_name princeton-nlp/SWE-bench_Lite \
+  --predictions_path benchmarks/swebench-lite/gemini_gemini-3.5-flash.predictions.jsonl \
+  --max_workers 4 \
+  --run_id omega-gemini-3.5-flash
+```

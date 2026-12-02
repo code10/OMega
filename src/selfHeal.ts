@@ -261,7 +261,7 @@ export class OMSelfHealer {
 
     const cfg: SelfHealConfig = {
       enabled: true,
-      autoCommit: true,
+      autoCommit: false,
       testCommand: 'npm test',
       maxSubagentSteps: 6,
       ...agent.config?.selfHeal,
@@ -301,13 +301,9 @@ export class OMSelfHealer {
     });
     child._isSelfHealing = true;
 
-    // Scope diagnostic sub-agent to inspection and patching tools only
-    child.skills.skills.clear();
-    for (const skill of agent.skills.list()) {
-      if (DIAGNOSTIC_TOOLS.includes(skill.name)) {
-        child.skills.register(skill, skill.source);
-      }
-    }
+    // Scope diagnostic sub-agent to inspection and patching tools only via a per-agent filtered view
+    child.skills = agent.skills.createFilteredView((skill: any) => DIAGNOSTIC_TOOLS.includes(skill.name));
+    child._toolsCache?.clear();
 
     const diagnosticPrompt = OMSelfHealer.buildDiagnosticPrompt(incident, parsed);
     let diagnosis = '';

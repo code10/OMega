@@ -36,11 +36,6 @@ jobs:
           node -e '
             const fs = require("fs");
             const version = process.argv[1];
-            const changelog = fs.existsSync("CHANGELOG.md") ? fs.readFileSync("CHANGELOG.md", "utf8") : "";
-            const escaped = version.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-            const re = new RegExp(`## \\[${escaped}\\][^\\n]*\\n([\\s\\S]*?)(?=\\n## \\[|$)`);
-            const match = re.exec(changelog);
-            const section = match ? match[1].trim() : "";
 
             const notes = [
               `## OMega ${version}`,
@@ -52,16 +47,14 @@ jobs:
               "```bash",
               "git clone https://github.com/code10/OMega.git",
               "cd OMega && npm install && npm run build",
-              "npm start          # Interactive CLI REPL (works offline with built-in om provider)",
+              "npm start          # Interactive CLI REPL",
               "npm run gateway    # Web Dashboard at http://127.0.0.1:3000",
               "```",
-              "",
-              section ? `### What\x27s in ${version}\n\n${section}` : "",
               "",
               "### Platform & Verification",
               "- Verified on **Linux, macOS, and Windows** via GitHub Actions CI (`npm run build`, `npm run check:types`, `npm run lint`, `npm test`).",
               `- Pre-packed npm tarball attached below (\`omega-harness-${version}.tgz\`).`
-            ].filter((line, idx, arr) => !(line === "" && arr[idx - 1] === "")).join("\n") + "\n";
+            ].join("\n") + "\n";
 
             fs.writeFileSync("RELEASE_NOTES.md", notes, "utf8");
           ' "$VERSION"

@@ -47,7 +47,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     const tmp = makeTempDir();
     try {
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp,
         maxHistoryMessages: 16
@@ -75,7 +75,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     const tmp = makeTempDir();
     try {
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp
       });
@@ -99,7 +99,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     try {
       const seen = [];
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp
       });
@@ -181,7 +181,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     try {
       fs.writeFileSync(path.join(tmp, 'sample.txt'), 'hello', 'utf8');
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp
       });
@@ -205,7 +205,11 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     const router = new ModelRouter({
       routing: {
         budget: { maxSessionTokens: 10 },
-        complexityRouting: { enabled: true, simpleToLocal: true }
+        complexityRouting: {
+          enabled: true,
+          simpleToLocal: true,
+          localTarget: { provider: 'mock', model: 'mock-turbo' }
+        }
       }
     });
     const mockCloud = {
@@ -218,10 +222,10 @@ describe('OMega Core Reliability & Distinctive Features', () => {
       systemPrompt: ''
     });
     assert.equal(res1.complexityRouted, true);
-    assert.equal(res1.routedProvider, 'om');
+    assert.equal(res1.routedProvider, 'mock');
 
-    // Now force token count over budget
-    router.stats.totalTokens = 50;
+    // Now force token count over budget for this session
+    router.budgetLedger.recordUsage('default', 50, 0);
     await assert.rejects(
       () => router.chat(mockCloud, { messages: [{ role: 'user', content: 'Analyze architecture' }], systemPrompt: '' }),
       /budget exceeded/i
@@ -258,7 +262,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     const tmp = makeTempDir();
     try {
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp
       });
@@ -276,7 +280,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
       const cmp = await SessionReplay.compareModels(
         { memoryDir: path.join(tmp, 'mem'), workspaceDir: tmp },
         'Hello',
-        [{ provider: 'om', model: 'om-turbo' }, { provider: 'om', model: 'om-reasoning' }]
+        [{ provider: 'mock', model: 'mock-turbo' }, { provider: 'mock', model: 'mock-reasoning' }]
       );
       assert.equal(cmp.results.length, 2);
       assert.ok(cmp.results.every((r) => r.success));
@@ -289,7 +293,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     const tmp = makeTempDir();
     try {
       const daemon = new OMDaemon({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp
       });
@@ -305,7 +309,11 @@ describe('OMega Core Reliability & Distinctive Features', () => {
             { id: 'time-check', prompt: 'What is the current time?', expectedTools: ['get_current_time'], maxStepsExpected: 4 }
           ]
         },
-        { agentOptions: { memoryDir: path.join(tmp, 'mem'), workspaceDir: tmp } }
+        {
+          provider: 'mock',
+          model: 'mock-turbo',
+          agentOptions: { memoryDir: path.join(tmp, 'mem'), workspaceDir: tmp }
+        }
       );
       assert.equal(evalReport.targets[0].passed, 1);
       assert.equal(evalReport.targets[0].passRate, 100);
@@ -319,7 +327,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     const gw = await startGateway({
       port: 0,
       host: '127.0.0.1',
-      provider: 'om',
+      provider: 'mock',
       memoryDir: path.join(tmp, 'mem'),
       workspaceDir: tmp
     });
@@ -357,7 +365,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     try {
       const skillsDir = path.join(tmp, 'skills');
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: path.join(tmp, 'mem'),
         skillsDir,
         workspaceDir: tmp
@@ -388,7 +396,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     try {
       const memDir = path.join(tmp, 'mem');
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: memDir,
         workspaceDir: tmp
       });
@@ -413,8 +421,8 @@ describe('OMega Core Reliability & Distinctive Features', () => {
           cases: [{ id: 't1', prompt: 'What is the current time?', expectedTools: ['get_current_time'] }]
         },
         {
-          baselineTarget: { provider: 'om', model: 'om-turbo' },
-          candidateTarget: { provider: 'om', model: 'om-reasoning' },
+          baselineTarget: { provider: 'mock', model: 'mock-turbo' },
+          candidateTarget: { provider: 'mock', model: 'mock-reasoning' },
           agentOptions: { memoryDir: memDir, workspaceDir: tmp }
         }
       );
@@ -458,7 +466,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
   it('supports LLM-backed OMSelfImprover.distill with graceful heuristic fallback', async () => {
     const tmp = makeTempDir('omega-distill-');
     try {
-      const agent = new OMAgent({ provider: 'om', memoryDir: tmp, workspaceDir: tmp });
+      const agent = new OMAgent({ provider: 'mock', memoryDir: tmp, workspaceDir: tmp });
       await agent.init();
       agent.memory.logDaily('User decided to use PostgreSQL for production.');
 
@@ -487,7 +495,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     const tmp = makeTempDir('omega-compact-tok-');
     try {
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: tmp,
         workspaceDir: tmp,
         compactionThresholdTokens: 50
@@ -521,7 +529,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     const tmp = makeTempDir('omega-embed-cfg-');
     try {
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: tmp,
         workspaceDir: tmp,
         embedding: { url: 'http://127.0.0.1:11434/api/embed', model: 'nomic-embed-text' }
@@ -537,7 +545,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     const tmp = makeTempDir('omega-llm-compact-');
     try {
       const agent = new OMAgent({
-        provider: 'om',
+        provider: 'mock',
         memoryDir: tmp,
         workspaceDir: tmp,
         compactionThresholdTokens: 40,
@@ -610,7 +618,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
       execFileSync('git', ['add', '-A'], { cwd: tmp, stdio: 'ignore' });
       execFileSync('git', ['commit', '-m', 'init'], { cwd: tmp, stdio: 'ignore' });
 
-      const agent = new OMAgent({ provider: 'om', memoryDir: memDir, workspaceDir: tmp });
+      const agent = new OMAgent({ provider: 'mock', memoryDir: memDir, workspaceDir: tmp });
       const statusRes = await agent.skills.execute('git_status', {}, { config: agent.config, agent });
       assert.equal(statusRes.success, true);
       assert.equal(statusRes.clean, true);

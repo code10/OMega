@@ -13,8 +13,8 @@ async function runE2E() {
     host: '127.0.0.1',
     workspaceDir: TMP_DIR,
     memoryDir: path.join(TMP_DIR, '.mem'),
-    provider: 'om',
-    model: 'om-turbo'
+    provider: 'mock',
+    model: 'mock-turbo'
   });
 
   let browser;

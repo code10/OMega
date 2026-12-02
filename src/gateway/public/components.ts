@@ -185,7 +185,7 @@ export function renderModelCardHtml(m: ModelCardViewModel, isCurrent: boolean): 
   }
 
   let fitTags = '';
-  if (m.installed && m.provider !== 'om') {
+  if (m.installed && m.provider !== 'mock') {
     fitTags += `<span class="model-tag model-fit-installed">Installed</span>`;
   }
   if (m.hardwareFit && m.hardwareFit.mode !== 'simulator') {
@@ -202,7 +202,7 @@ export function renderModelCardHtml(m: ModelCardViewModel, isCurrent: boolean): 
   const p = (m.provider || 'gemini').toLowerCase();
   let provBadge = p.toUpperCase();
   if (p === 'gemini' || p === 'google') provBadge = 'GEMINI';
-  else if (p === 'om' || p === 'mock' || p === 'omega') provBadge = 'OMEGA';
+  else if (p === 'mock') provBadge = 'MOCK';
   else if (p === 'openai') provBadge = 'GPT';
   else if (p === 'anthropic') provBadge = 'CLAUDE';
   else if (p === 'local') provBadge = 'LOCAL';

@@ -213,7 +213,7 @@ export function initTelemetry() {
       case 'approval_decision':
         return `${d.approved ? 'APPROVED' : 'DENIED'} ${d.toolName || 'tool'}${d.command ? `: ${d.command}` : ''}${d.scope ? ` [${d.scope}]` : ''}`;
       case 'llm_usage':
-        return `${d.provider || 'om'}/${d.model || 'model'} — ${d.totalTokens || 0} tok ($${Number(d.estimatedCostUsd || 0).toFixed(6)})`;
+        return `${d.provider || 'unknown'}/${d.model || 'model'} — ${d.totalTokens || 0} tok ($${Number(d.estimatedCostUsd || 0).toFixed(6)})`;
       case 'daemon_run':
         return `Daemon ${d.daemonName || entry.daemonId || ''} — ${d.status || 'done'}${d.worktreeBranch ? ` (${d.worktreeBranch})` : ''}`;
       case 'security_event':

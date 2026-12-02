@@ -70,7 +70,7 @@ test('Unified ExecutionBackend seam routes filesystem and process skills through
 
   try {
     const agent = new OMAgent({
-      provider: 'om',
+      provider: 'mock',
       workspaceDir: tmpDir,
       memoryDir: path.join(tmpDir, 'mem'),
       executionBackend: mockBackend,
@@ -115,7 +115,7 @@ test('Unified ExecutionBackend seam routes filesystem and process skills through
 test('Persistent interactive terminal skills support start, write, read, list, and close', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omega-term-'));
   const agent = new OMAgent({
-    provider: 'om',
+    provider: 'mock',
     workspaceDir: tmpDir,
     memoryDir: path.join(tmpDir, 'mem'),
     security: {
@@ -196,7 +196,7 @@ test('get_workspace_diagnostics reports structured TypeScript compiler errors ac
     fs.writeFileSync(path.join(tmpDir, 'broken.ts'), 'const x: number = "not_a_number";\n', 'utf8');
 
     const agent = new OMAgent({
-      provider: 'om',
+      provider: 'mock',
       workspaceDir: tmpDir,
       memoryDir: path.join(tmpDir, 'mem')
     });
@@ -257,7 +257,7 @@ test('OMGitManager, WorkspaceSnapshotManager, terminal_start allowlist, and OMAg
 
   try {
     const agent = new OMAgent({
-      provider: 'om',
+      provider: 'mock',
       workspaceDir: tmpDir,
       memoryDir: path.join(tmpDir, 'mem'),
       executionBackend: mockBackend,
@@ -288,18 +288,22 @@ test('OMGitManager, WorkspaceSnapshotManager, terminal_start allowlist, and OMAg
 
     // 4. OMAgent.close() closes active terminal sessions
     const permissiveAgent = new OMAgent({
-      provider: 'om',
+      provider: 'mock',
       workspaceDir: tmpDir,
       memoryDir: path.join(tmpDir, 'mem2'),
       security: { requireConfirmationForShell: false, allowAllCommands: true }
     });
     const started = await permissiveAgent.skills.execute('terminal_start', { command: 'node -i', waitMs: 300 }, {
+      agent: permissiveAgent,
       config: permissiveAgent.config,
       execution: permissiveAgent.execution
     });
     assert.equal(started.success, true);
     await permissiveAgent.close();
-    const listed = await permissiveAgent.skills.execute('terminal_list', {}, { config: permissiveAgent.config });
+    const listed = await permissiveAgent.skills.execute('terminal_list', {}, {
+      agent: permissiveAgent,
+      config: permissiveAgent.config
+    });
     assert.equal(listed.sessions.some((s) => s.sessionId === started.sessionId), false);
     await agent.close();
   } finally {

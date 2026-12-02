@@ -34,7 +34,7 @@ export type {
 export { SkillRegistry } from './skills/index.js';
 export { OMMemory } from './memory.js';
 export { distillMemory, readDistillState } from './memory/distiller.js';
-export { VectorStore, SQLiteVectorStore, createHttpEmbedder, embedText, cosineSimilarity } from './vectorStore.js';
+export { VectorStore, createHttpEmbedder, embedText, cosineSimilarity } from './vectorStore.js';
 export { OMGitManager } from './git.js';
 export { loadConfig, loadEnv } from './config.js';
 export { createProvider, ModelRouter } from './providers/index.js';

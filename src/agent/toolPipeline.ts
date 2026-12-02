@@ -1,6 +1,44 @@
 import { OMSelfHealer, type SelfHealResult } from '../selfHeal.js';
 import type { OMAgent } from '../agent.js';
-import type { ConfirmCommandHandler, SkillResult, ToolCall } from '../types.js';
+import type { ConfirmCommandHandler, SkillResult, ToolCall, ToolSideEffectClass } from '../types.js';
+
+export const READ_ONLY_TOOLS = new Set<string>([
+  'read_file',
+  'list_dir',
+  'search_files',
+  'file_outline',
+  'go_to_definition',
+  'find_references',
+  'get_diagnostics',
+  'get_workspace_diagnostics',
+  'repo_map',
+  'git_status',
+  'git_diff',
+  'read_memory',
+  'search_memory',
+  'get_system_info',
+  'get_current_time',
+  'list_models',
+  'search_web',
+  'fetch_page',
+  'clipboard_read',
+  'pdf_read',
+  'screen_capture',
+  'list_windows',
+  'browser_inspect',
+  'terminal_read',
+  'terminal_list'
+]);
+
+export const WRITE_PATH_TOOLS = new Set<string>([
+  'write_file',
+  'patch_file',
+  'delete_file',
+  'move_file',
+  'markdown_to_pdf'
+]);
+
+const SAFE_HTTP_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 
 export interface ApprovalRequest {
   tool: string;
@@ -82,6 +120,36 @@ export interface ToolPipelineResult {
 }
 
 export class ToolExecutionPipeline {
+  static classifyTool(
+    agent: OMAgent | null | undefined,
+    toolName: string,
+    args?: Record<string, unknown>
+  ): ToolSideEffectClass {
+    const skill = agent?.skills?.get?.(toolName);
+    if (skill?.sideEffectClass) {
+      return skill.sideEffectClass;
+    }
+    if (toolName === 'http_request') {
+      const method = String(args?.method || 'GET').toUpperCase().trim();
+      return SAFE_HTTP_METHODS.has(method) ? 'read_only' : 'side_effecting';
+    }
+    if (READ_ONLY_TOOLS.has(toolName)) return 'read_only';
+    if (WRITE_PATH_TOOLS.has(toolName)) return 'write_path';
+    return 'side_effecting';
+  }
+
+  static isIdempotentTool(
+    agent: OMAgent | null | undefined,
+    toolName: string,
+    args?: Record<string, unknown>
+  ): boolean {
+    const skill = agent?.skills?.get?.(toolName);
+    if (typeof skill?.idempotent === 'boolean') {
+      return skill.idempotent;
+    }
+    return ToolExecutionPipeline.classifyTool(agent, toolName, args) === 'read_only';
+  }
+
   static resolveApprovalChannel(
     confirmCommand?: ConfirmCommandHandler | null,
     explicitChannel?: ApprovalChannel | null
@@ -222,18 +290,20 @@ export class ToolExecutionPipeline {
           : null;
 
         if (failureCause === 'transient_network') {
-          if (transientRetryDelayMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, transientRetryDelayMs));
-          }
-          const retryResult = await execOnce(effectiveArgs);
-          if (retryResult?.success !== false) {
-            result = {
-              success: true,
-              ...(retryResult && typeof retryResult === 'object' ? retryResult : { value: retryResult }),
-              transientRetried: true
-            };
-          } else {
-            result = retryResult;
+          if (ToolExecutionPipeline.isIdempotentTool(agent, tc.name, effectiveArgs)) {
+            if (transientRetryDelayMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, transientRetryDelayMs));
+            }
+            const retryResult = await execOnce(effectiveArgs);
+            if (retryResult?.success !== false) {
+              result = {
+                success: true,
+                ...(retryResult && typeof retryResult === 'object' ? retryResult : { value: retryResult }),
+                transientRetried: true
+              };
+            } else {
+              result = retryResult;
+            }
           }
         } else if (failureCause !== 'bad_tool_args') {
           onSelfHealAttempt();

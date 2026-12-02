@@ -120,8 +120,8 @@ describe('OMega Speed & Accuracy Upgrades', () => {
       const agent = new OMAgent({
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp,
-        provider: 'om',
-        model: 'om-turbo'
+        provider: 'mock',
+        model: 'mock-turbo'
       });
       agent.memory.appendFact('User prefers concise TypeScript');
       const parts = agent.buildPromptParts({ query: 'TypeScript' });
@@ -245,8 +245,8 @@ describe('OMega Speed & Accuracy Upgrades', () => {
         detached: false,
         status: 'running',
         prompt: 'test',
-        provider: 'om',
-        model: 'om-turbo',
+        provider: 'mock',
+        model: 'mock-turbo',
         workspaceDir: tmp,
         currentStep: 1,
         maxSteps: 10,

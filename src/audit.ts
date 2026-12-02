@@ -89,7 +89,6 @@ export const DEFAULT_MODEL_PRICING_PER_1M: Record<string, ModelPricing> = {
 };
 
 const PROVIDER_FALLBACK_PRICING: Record<string, ModelPricing> = {
-  om: { inputUsd: 0, outputUsd: 0 },
   mock: { inputUsd: 0, outputUsd: 0 },
   replay: { inputUsd: 0, outputUsd: 0 },
   lmstudio: { inputUsd: 0, outputUsd: 0 },
@@ -121,7 +120,7 @@ export function estimateCostUsd(
   const completionTokens = Math.max(0, Number(usage.completionTokens || 0));
   if (promptTokens === 0 && completionTokens === 0) return 0;
 
-  const pKey = String(provider || 'om').toLowerCase().trim();
+  const pKey = String(provider || '').toLowerCase().trim();
   const mKey = String(model || '').toLowerCase().trim();
 
   const exactOverride = pricingOverrides?.[mKey];

@@ -20,8 +20,8 @@ test('Multi-User Auth, RBAC, and Per-Tenant Storage Isolation', async (t) => {
     host: '127.0.0.1',
     workspaceDir: TMP_DIR,
     memoryDir: path.join(TMP_DIR, '.mem'),
-    provider: 'om',
-    model: 'om-turbo',
+    provider: 'mock',
+    model: 'mock-turbo',
     auth: {
       mode: 'multiuser',
       jwtSecret,
@@ -107,7 +107,7 @@ test('Multi-User Auth, RBAC, and Per-Tenant Storage Isolation', async (t) => {
 
     await t.test('5. TenantManager evicts idle tenant instances after TTL', async () => {
       const tm = new TenantManager({
-        baseConfig: { provider: 'om', model: 'om-turbo', workspaceDir: TMP_DIR },
+        baseConfig: { provider: 'mock', model: 'mock-turbo', workspaceDir: TMP_DIR },
         tenantsRoot: path.join(TMP_DIR, 'evict_tenants'),
         idleTtlMs: 1000
       });
@@ -118,6 +118,96 @@ test('Multi-User Auth, RBAC, and Per-Tenant Storage Isolation', async (t) => {
         const evicted = await tm.evictIdle();
         assert.deepEqual(evicted, ['idle_user']);
         assert.equal(tm.tenants.size, 0);
+      } finally {
+        await tm.closeAll();
+      }
+    });
+
+    await t.test('6. TenantManager.evictIdle skips tenants with active runs or schedules', async () => {
+      const tm = new TenantManager({
+        baseConfig: { provider: 'mock', model: 'mock-turbo', workspaceDir: TMP_DIR },
+        tenantsRoot: path.join(TMP_DIR, 'active_evict_tenants'),
+        idleTtlMs: 1000
+      });
+      try {
+        const runningCtx = await tm.getTenant('busy_runner');
+        const scheduledCtx = await tm.getTenant('scheduled_user');
+        runningCtx.lastAccessAt = Date.now() - 5000;
+        scheduledCtx.lastAccessAt = Date.now() - 5000;
+
+        // Simulate an in-flight session turn on runningCtx
+        runningCtx.sessionManager.locks.set('session_1', Promise.resolve());
+        // Register an active scheduled trigger on scheduledCtx
+        scheduledCtx.agent.runtime.scheduler.register({
+          id: 'nightly_job',
+          kind: 'interval',
+          intervalMs: 60_000,
+          handler: async () => {}
+        });
+
+        const firstSweep = await tm.evictIdle();
+        assert.deepEqual(firstSweep, []);
+        assert.equal(tm.tenants.size, 2);
+
+        // Once work clears, both become eligible for eviction
+        runningCtx.sessionManager.locks.clear();
+        scheduledCtx.agent.runtime.scheduler.unregister('nightly_job');
+
+        const secondSweep = await tm.evictIdle();
+        assert.deepEqual(secondSweep.sort(), ['busy_runner', 'scheduled_user']);
+        assert.equal(tm.tenants.size, 0);
+      } finally {
+        await tm.closeAll();
+      }
+    });
+
+    await t.test('7. Closing one tenant runtime does not kill another tenant terminal or LSP client', async () => {
+      const tm = new TenantManager({
+        baseConfig: {
+          provider: 'mock',
+          model: 'mock-turbo',
+          workspaceDir: TMP_DIR,
+          security: { requireConfirmationForShell: false, allowAllCommands: true }
+        },
+        tenantsRoot: path.join(TMP_DIR, 'isolated_resources_tenants'),
+        idleTtlMs: 1000
+      });
+      try {
+        const ctxA = await tm.getTenant('tenant_a');
+        const ctxB = await tm.getTenant('tenant_b');
+
+        assert.notEqual(ctxA.agent.runtime.terminalManager, ctxB.agent.runtime.terminalManager);
+        assert.notEqual(ctxA.agent.runtime.lspManager, ctxB.agent.runtime.lspManager);
+
+        // Start a terminal session on tenant A via the terminal_start skill
+        const termA = await ctxA.agent.skills.execute(
+          'terminal_start',
+          { label: 'tenant-a-shell' },
+          { agent: ctxA.agent, config: ctxA.agent.config }
+        );
+        assert.equal(termA.success, true);
+
+        // Seed an LSP client entry on each runtime
+        let disposedA = false;
+        let disposedB = false;
+        ctxA.agent.runtime.lspManager.clients.set('ts:a', { dispose: () => { disposedA = true; } });
+        ctxB.agent.runtime.lspManager.clients.set('ts:b', { dispose: () => { disposedB = true; } });
+
+        // Evict tenant B — tenant A's terminal and LSP client must survive
+        ctxB.lastAccessAt = Date.now() - 5000;
+        const evicted = await tm.evictIdle();
+        assert.deepEqual(evicted, ['tenant_b']);
+        assert.equal(disposedB, true);
+        assert.equal(disposedA, false);
+        assert.equal(ctxA.agent.runtime.lspManager.clients.size, 1);
+
+        const listA = await ctxA.agent.skills.execute(
+          'terminal_list',
+          {},
+          { agent: ctxA.agent, config: ctxA.agent.config }
+        );
+        assert.equal(listA.success, true);
+        assert.equal(listA.sessions.some((s) => s.sessionId === termA.sessionId && s.alive === true), true);
       } finally {
         await tm.closeAll();
       }

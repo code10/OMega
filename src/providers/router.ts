@@ -3,22 +3,12 @@ import { estimateMessagesTokens, getModelContextLimit } from '../tokenizer.js';
 import { collectDeviceSpecs, type DeviceSpecsSnapshot } from '../deviceSpecs.js';
 import type { OMSystemOne } from '../systemOne.js';
 import type { ProviderLike } from '../types.js';
+import { SessionBudgetLedger, type BudgetPolicy } from './router/budgetLedger.js';
+import { ProviderHealthTracker, type LatencyMetricMode, type ProviderHealthMetrics } from './router/healthTracker.js';
+import { CandidateSelector } from './router/candidateSelector.js';
 
-export interface ProviderHealthMetrics {
-  calls: number;
-  successes: number;
-  failures: number;
-  inFlight: number;
-  rpm60s: number;
-  ewmaTtftMs: number | null;
-  ewmaLatencyMs: number | null;
-  lastTtftMs: number | null;
-  lastLatencyMs: number | null;
-  lastSuccessAt: number | null;
-  lastFailureAt: number | null;
-  halfOpen: boolean;
-  openCount: number;
-}
+export { SessionBudgetLedger, ProviderHealthTracker, CandidateSelector };
+export type { BudgetPolicy, LatencyMetricMode, ProviderHealthMetrics };
 
 export interface RouterHedgingConfig {
   enabled: boolean;
@@ -110,12 +100,12 @@ export class ModelRouter {
   hardwareSampler: (() => Promise<DeviceSpecsSnapshot>) | null;
   _cachedHardware: { at: number; specs: DeviceSpecsSnapshot } | null;
   _providerCache: Map<string, RouterProviderLike>;
+  health: ProviderHealthTracker;
+  selector: CandidateSelector;
+  budgetLedger: SessionBudgetLedger;
   cooldowns: Map<string, number>;
   consecutiveFailures: Map<string, number>;
   providerMetrics: Map<string, ProviderHealthMetrics>;
-  _inFlight: Map<string, number>;
-  _requestTimestamps: Map<string, number[]>;
-  _rrCursor: number;
   stats: RouterStats;
 
   constructor(options: ModelRouterOptions = {}) {
@@ -141,8 +131,7 @@ export class ModelRouter {
         { provider: 'gemini', model: 'gemini-3.5-flash' },
         { provider: 'gemini', model: 'gemini-3.8-flash' },
         { provider: 'openai', model: 'gpt-5-mini-2025-08-07' },
-        { provider: 'anthropic', model: 'claude-fable-5-2' },
-        { provider: 'om', model: 'om-reasoning' }
+        { provider: 'anthropic', model: 'claude-fable-5-2' }
       ],
       ...this.config.routing,
       ...options.routing,
@@ -163,12 +152,21 @@ export class ModelRouter {
     this.hardwareSampler = typeof options.hardwareSampler === 'function' ? options.hardwareSampler : null;
     this._cachedHardware = null;
     this._providerCache = new Map();
-    this.cooldowns = new Map();
-    this.consecutiveFailures = new Map();
-    this.providerMetrics = new Map();
-    this._inFlight = new Map();
-    this._requestTimestamps = new Map();
-    this._rrCursor = 0;
+    this.health = new ProviderHealthTracker(() => this.routingConfig);
+    this.budgetLedger = new SessionBudgetLedger();
+    this.selector = new CandidateSelector({
+      health: this.health,
+      getRoutingConfig: () => this.routingConfig,
+      isLocalProvider: ModelRouter.isLocalProvider,
+      getDefaultModelForProvider: (p) => this.getDefaultModelForProvider(p),
+      canUseCandidate: (c) => this.canUseCandidate(c),
+      onRpmSpillover: () => {
+        this.stats.rpmSpillovers++;
+      }
+    });
+    this.cooldowns = this.health.cooldowns;
+    this.consecutiveFailures = this.health.consecutiveFailures;
+    this.providerMetrics = this.health.providerMetrics;
     this.stats = {
       totalCalls: 0,
       retries: 0,
@@ -276,117 +274,67 @@ export class ModelRouter {
     return inst;
   }
 
+  /**
+   * Public accessor for the router's cached provider instances (single source of truth).
+   */
+  getOrCreateProvider(target: Record<string, any>) {
+    return this._getOrCreateProvider(target);
+  }
+
+  _recordUsage(sessionId: string | undefined, provider: string, model: string, usage: any) {
+    const tok = Number(usage?.total_tokens ?? usage?.totalTokenCount ?? 0) || 0;
+    const costUsd = ModelRouter.isLocalProvider(provider) ? 0 : ModelRouter.estimateCost(provider, model, usage);
+    this.stats.totalTokens += tok;
+    this.stats.estimatedCostUsd += costUsd;
+    this.budgetLedger.recordUsage(sessionId, tok, costUsd);
+  }
+
   _isNonTransientHttpError(err: any): boolean {
     const status = Number(err?.status ?? err?.statusCode ?? 0);
     return status === 400 || status === 401 || status === 403 || status === 404;
   }
 
   _cooldownKey(provider: string, model?: string) {
-    return `${(provider || '').toLowerCase()}/${model || 'default'}`;
+    return this.health.key(provider, model);
   }
 
   _getOrInitMetrics(provider: string, model?: string): ProviderHealthMetrics {
-    const key = this._cooldownKey(provider, model);
-    let m = this.providerMetrics.get(key);
-    if (!m) {
-      m = {
-        calls: 0,
-        successes: 0,
-        failures: 0,
-        inFlight: 0,
-        rpm60s: 0,
-        ewmaTtftMs: null,
-        ewmaLatencyMs: null,
-        lastTtftMs: null,
-        lastLatencyMs: null,
-        lastSuccessAt: null,
-        lastFailureAt: null,
-        halfOpen: false,
-        openCount: 0
-      };
-      this.providerMetrics.set(key, m);
-    }
-    return m;
+    return this.health.getOrInitMetrics(provider, model);
   }
 
   _getRecentRpm(provider: string, model?: string): number {
-    const key = this._cooldownKey(provider, model);
-    const list = this._requestTimestamps.get(key);
-    if (!list || list.length === 0) return 0;
-    const cutoff = Date.now() - 60_000;
-    let pruneIdx = 0;
-    while (pruneIdx < list.length && list[pruneIdx] < cutoff) pruneIdx++;
-    if (pruneIdx > 0) list.splice(0, pruneIdx);
-    if (list.length === 0) {
-      this._requestTimestamps.delete(key);
-      return 0;
-    }
-    return list.length;
+    return this.health.getRecentRpm(provider, model);
   }
 
   _getInFlight(provider: string, model?: string): number {
-    return this._inFlight.get(this._cooldownKey(provider, model)) || 0;
+    return this.health.getInFlight(provider, model);
   }
 
   _beginRequestLoad(provider: string, model?: string) {
-    const key = this._cooldownKey(provider, model);
-    const now = Date.now();
-    const list = this._requestTimestamps.get(key) || [];
-    list.push(now);
-    this._requestTimestamps.set(key, list);
-    const nextInFlight = (this._inFlight.get(key) || 0) + 1;
-    this._inFlight.set(key, nextInFlight);
-    const m = this._getOrInitMetrics(provider, model);
-    m.inFlight = nextInFlight;
-    m.rpm60s = this._getRecentRpm(provider, model);
+    this.health.beginRequestLoad(provider, model);
   }
 
   _endRequestLoad(provider: string, model?: string) {
-    const key = this._cooldownKey(provider, model);
-    const nextInFlight = Math.max(0, (this._inFlight.get(key) || 1) - 1);
-    if (nextInFlight === 0) this._inFlight.delete(key);
-    else this._inFlight.set(key, nextInFlight);
-    const m = this._getOrInitMetrics(provider, model);
-    m.inFlight = nextInFlight;
-    m.rpm60s = this._getRecentRpm(provider, model);
+    this.health.endRequestLoad(provider, model);
   }
 
   _isAtSoftCap(provider: string, model?: string): boolean {
-    const guard = this.routingConfig.rpmGuard;
-    if (!guard?.enabled) return false;
-    const maxInFlight = Number(guard.maxInFlightPerModel ?? 4);
-    if (maxInFlight > 0 && this._getInFlight(provider, model) >= maxInFlight) {
-      return true;
-    }
-    const pName = (provider || '').toLowerCase();
-    const key = this._cooldownKey(provider, model);
-    const softRpm = Number(
-      guard.providerRpmLimits?.[key] ??
-      guard.providerRpmLimits?.[pName] ??
-      guard.softRpmPerModel ??
-      25
-    );
-    if (softRpm > 0 && this._getRecentRpm(provider, model) >= softRpm) {
-      return true;
-    }
-    return false;
+    return this.health.isAtSoftCap(provider, model);
   }
 
-  _recordTelemetry(provider: string, model: string | undefined, latencyMs: number, ttftMs: number | null) {
-    const alpha = Math.min(0.9, Math.max(0.05, Number(this.routingConfig.ewmaAlpha ?? 0.3)));
-    const m = this._getOrInitMetrics(provider, model);
-    m.calls++;
-    m.successes++;
-    m.lastLatencyMs = latencyMs;
-    m.ewmaLatencyMs = m.ewmaLatencyMs === null ? latencyMs : Math.round(alpha * latencyMs + (1 - alpha) * m.ewmaLatencyMs);
-    if (ttftMs !== null) {
-      m.lastTtftMs = ttftMs;
-      m.ewmaTtftMs = m.ewmaTtftMs === null ? ttftMs : Math.round(alpha * ttftMs + (1 - alpha) * m.ewmaTtftMs);
-    }
-    m.lastSuccessAt = Date.now();
+  _recordTelemetry(provider: string, model: string | undefined, latencyMs: number, ttftMs: number | null, now?: number) {
+    this.health.recordTelemetry(provider, model, latencyMs, ttftMs, now);
   }
 
   async _invokeWithTelemetry(providerInstance: any, providerName: string, modelName: string, chatParams: Record<string, any>) {
+    if (!this.health.tryAcquireHalfOpenProbe(providerName, modelName)) {
+      const probeBusyErr: Error & { status?: number; code?: string } = new Error(
+        `Model '${modelName}' (${providerName}) already has a half-open probe in flight.`
+      );
+      probeBusyErr.status = 429;
+      probeBusyErr.code = 'HALF_OPEN_PROBE_IN_FLIGHT';
+      throw probeBusyErr;
+    }
     const startMs = Date.now();
     let ttftMs: number | null = null;
     let emittedTokens = 0;
@@ -418,35 +366,18 @@ export class ModelRouter {
   }
 
   isInCooldown(provider: string, model?: string) {
-    const key = this._cooldownKey(provider, model);
-    const until = this.cooldowns.get(key);
-    if (!until) return false;
-    if (Date.now() >= until) {
-      this.cooldowns.delete(key);
-      // Enter half-open probe state so a failed probe re-opens immediately with backoff
-      const m = this._getOrInitMetrics(provider, model);
-      m.halfOpen = true;
-      return false;
-    }
-    return true;
+    return this.health.isInCooldown(provider, model);
   }
 
   markCooldown(provider: string, model?: string, retryAfterMs?: number) {
-    const duration = retryAfterMs || this.routingConfig.rateLimitCooldownMs || 60000;
-    if (duration <= 0) return;
-    this.cooldowns.set(this._cooldownKey(provider, model), Date.now() + duration);
+    this.health.markCooldown(provider, model, retryAfterMs);
   }
 
   /**
    * Reset consecutive failure count, half-open state, and any active cooldown after a successful call.
    */
   recordSuccess(provider: string, model?: string) {
-    const key = this._cooldownKey(provider, model);
-    this.consecutiveFailures.delete(key);
-    this.cooldowns.delete(key);
-    const m = this._getOrInitMetrics(provider, model);
-    m.halfOpen = false;
-    m.openCount = 0;
+    this.health.recordSuccess(provider, model);
   }
 
   /**
@@ -454,36 +385,7 @@ export class ModelRouter {
    * Uses half-open probe detection and exponential cooldown backoff to avoid hammering recovering backends.
    */
   recordFailure(provider: string, model?: string) {
-    const m = this._getOrInitMetrics(provider, model);
-    m.calls++;
-    m.failures++;
-    m.lastFailureAt = Date.now();
-
-    const threshold = Number(this.routingConfig.circuitBreakerThreshold ?? 3);
-    if (threshold <= 0) return;
-    const key = this._cooldownKey(provider, model);
-    const baseCooldownMs = Number(this.routingConfig.circuitBreakerCooldownMs ?? 30000);
-    const maxCooldownMs = Number(this.routingConfig.maxCircuitBreakerCooldownMs ?? 120000);
-
-    // If a half-open probe fails, re-open immediately with exponential backoff
-    if (m.halfOpen) {
-      m.halfOpen = false;
-      m.openCount = Math.min(m.openCount + 1, 5);
-      this.consecutiveFailures.delete(key);
-      const backoffMs = Math.min(baseCooldownMs * Math.pow(2, m.openCount - 1), maxCooldownMs);
-      this.markCooldown(provider, model, backoffMs);
-      return;
-    }
-
-    const nextCount = (this.consecutiveFailures.get(key) || 0) + 1;
-    if (nextCount >= threshold) {
-      this.consecutiveFailures.delete(key);
-      m.openCount = Math.min(m.openCount + 1, 5);
-      const backoffMs = Math.min(baseCooldownMs * Math.pow(2, m.openCount - 1), maxCooldownMs);
-      this.markCooldown(provider, model, backoffMs);
-    } else {
-      this.consecutiveFailures.set(key, nextCount);
-    }
+    this.health.recordFailure(provider, model);
   }
 
   /**
@@ -526,7 +428,7 @@ export class ModelRouter {
    */
   static isLocalProvider(providerName?: string) {
     const p = (providerName || '').toLowerCase();
-    return ['local', 'lmstudio', 'vllm', 'om', 'omega', 'mock'].includes(p);
+    return ['local', 'lmstudio', 'vllm', 'mock'].includes(p);
   }
 
   /**
@@ -562,7 +464,7 @@ export class ModelRouter {
   canUseCandidate(candidate: Record<string, any>) {
     if (candidate.providerInstance) return true;
     const pName = (candidate.provider || '').toLowerCase();
-    if (pName === 'om' || pName === 'omega' || pName === 'mock') return true;
+    if (pName === 'mock') return true;
     if (pName === 'gemini' || pName === 'google') {
       return Boolean(
         candidate.apiKey ||
@@ -610,154 +512,24 @@ export class ModelRouter {
   /**
    * Build the ordered list of fallback candidates for a given primary provider
    */
-  getFallbackCandidates(primaryProviderName: string, primaryModel: string, opts: { advanceCursor?: boolean } = {}) {
-    const primaryIsLocal = ModelRouter.isLocalProvider(primaryProviderName);
-    const chain = this.routingConfig.fallbackChain || [];
-    const usable = [];
-    const seen = new Set<string>();
-
-    for (const item of chain) {
-      const cand = typeof item === 'string' ? { provider: item } : { ...item };
-      const candProv = (cand.provider || '').toLowerCase();
-      const candModel = cand.model || this.getDefaultModelForProvider(candProv);
-
-      // Enforce strict target isolation: cloud -> cloud only, local -> local only
-      if (ModelRouter.isLocalProvider(candProv) !== primaryIsLocal) {
-        continue;
-      }
-
-      // Skip if identical to primary or currently in rate-limit cooldown
-      if (candProv === (primaryProviderName || '').toLowerCase() && candModel === primaryModel && !cand.providerInstance) {
-        continue;
-      }
-      if (!cand.providerInstance && this.isInCooldown(candProv, candModel)) {
-        continue;
-      }
-
-      const dedupKey = this._cooldownKey(candProv, candModel);
-      if (!cand.providerInstance && seen.has(dedupKey)) {
-        continue;
-      }
-
-      if (this.canUseCandidate(cand)) {
-        seen.add(dedupKey);
-        usable.push({
-          provider: candProv,
-          model: candModel,
-          providerInstance: cand.providerInstance || null,
-          reason: cand.reason || null
-        });
-      }
-    }
-
-    const strategy = String(this.routingConfig.strategy || 'priority').toLowerCase();
-    if (strategy === 'latency' && usable.length > 1) {
-      const scoreOf = (c: { provider: string; model: string }) => {
-        const m = this.providerMetrics.get(this._cooldownKey(c.provider, c.model));
-        if (!m || (m.ewmaTtftMs === null && m.ewmaLatencyMs === null)) return Number.POSITIVE_INFINITY;
-        const base = m.ewmaTtftMs ?? m.ewmaLatencyMs ?? Number.POSITIVE_INFINITY;
-        const errRate = m.calls > 0 ? m.failures / m.calls : 0;
-        // Penalize error-prone candidates while keeping latency primary
-        return base * (1 + errRate * 2);
-      };
-      // Stable sort: measured candidates sorted by lowest effective latency, unmeasured keep configured order
-      usable.sort((a, b) => {
-        const sa = scoreOf(a);
-        const sb = scoreOf(b);
-        if (sa === sb) return 0;
-        return sa - sb;
-      });
-    } else if (strategy === 'round_robin' && usable.length > 1 && opts.advanceCursor !== false) {
-      const offset = this._rrCursor % usable.length;
-      this._rrCursor = (this._rrCursor + 1) % 1_000_000;
-      if (offset > 0) {
-        return [...usable.slice(offset), ...usable.slice(0, offset)];
-      }
-    }
-
-    return usable;
+  getFallbackCandidates(
+    primaryProviderName: string,
+    primaryModel: string,
+    opts: { advanceCursor?: boolean; mode?: LatencyMetricMode; now?: number } = {}
+  ) {
+    return this.selector.getFallbackCandidates(primaryProviderName, primaryModel, opts);
   }
 
   /**
    * Select the best starting target from [primary, ...healthyFallbacks] when load balancing or RPM spillover is enabled.
    */
-  _selectBalancedTarget(primaryProvider: any, primaryName: string, primaryModel: string) {
-    // Never silently load-balance a user-selected local model onto another model or the built-in OM simulator
-    if (ModelRouter.isLocalProvider(primaryName)) return null;
-
-    const strategy = String(this.routingConfig.strategy || 'priority').toLowerCase();
-    const rpmGuardEnabled = Boolean(this.routingConfig.rpmGuard?.enabled);
-    const shouldBalance =
-      strategy === 'round_robin' ||
-      rpmGuardEnabled ||
-      (strategy === 'latency' && this.routingConfig.balancePrimary === true);
-    if (!shouldBalance || !this.routingConfig.enabled) return null;
-
-    const fallbacks = this.getFallbackCandidates(primaryName, primaryModel, { advanceCursor: false });
-    if (fallbacks.length === 0) return null;
-
-    const pool: Array<{ provider: string; model: string; providerInstance: any; isPrimary: boolean }> = [];
-    if (!this.isInCooldown(primaryName, primaryModel)) {
-      pool.push({ provider: primaryName, model: primaryModel, providerInstance: primaryProvider, isPrimary: true });
-    }
-    for (const fb of fallbacks) {
-      pool.push({ ...fb, isPrimary: false });
-    }
-    if (pool.length <= 1) return null;
-
-    // 1. Proactive RPM / concurrency spillover: if primary is at soft capacity, spill onto an under-capacity target
-    if (rpmGuardEnabled && this._isAtSoftCap(primaryName, primaryModel)) {
-      const underCap = pool.filter((t) => !this._isAtSoftCap(t.provider, t.model));
-      const candidates = underCap.length > 0 ? underCap : pool;
-      // Pick the least-loaded candidate (lowest inFlight, then lowest rpm60s, then lowest EWMA latency)
-      candidates.sort((a, b) => {
-        const infDiff = this._getInFlight(a.provider, a.model) - this._getInFlight(b.provider, b.model);
-        if (infDiff !== 0) return infDiff;
-        const rpmDiff = this._getRecentRpm(a.provider, a.model) - this._getRecentRpm(b.provider, b.model);
-        if (rpmDiff !== 0) return rpmDiff;
-        const ma = this.providerMetrics.get(this._cooldownKey(a.provider, a.model));
-        const mb = this.providerMetrics.get(this._cooldownKey(b.provider, b.model));
-        const la = ma ? (ma.ewmaTtftMs ?? ma.ewmaLatencyMs ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY;
-        const lb = mb ? (mb.ewmaTtftMs ?? mb.ewmaLatencyMs ?? Number.POSITIVE_INFINITY) : Number.POSITIVE_INFINITY;
-        return la - lb;
-      });
-      const chosen = candidates[0];
-      if (!chosen.isPrimary) {
-        this.stats.rpmSpillovers++;
-        return { ...chosen, reason: 'rpm_spillover' };
-      }
-    }
-
-    if (strategy === 'round_robin') {
-      const underCap = rpmGuardEnabled ? pool.filter((t) => !this._isAtSoftCap(t.provider, t.model)) : pool;
-      const activePool = underCap.length > 0 ? underCap : pool;
-      const idx = this._rrCursor % activePool.length;
-      this._rrCursor = (this._rrCursor + 1) % 1_000_000;
-      return activePool[idx];
-    }
-
-    if (strategy === 'latency' && this.routingConfig.balancePrimary === true) {
-      // Only switch away from primary if we have latency data for both primary and at least one fallback
-      const primaryMetric = this.providerMetrics.get(this._cooldownKey(primaryName, primaryModel));
-      const primaryScore = primaryMetric ? (primaryMetric.ewmaTtftMs ?? primaryMetric.ewmaLatencyMs) : null;
-      if (primaryScore === null) return null;
-
-      let best = pool[0];
-      let bestScore = primaryScore;
-      for (let i = 1; i < pool.length; i++) {
-        if (rpmGuardEnabled && this._isAtSoftCap(pool[i].provider, pool[i].model)) continue;
-        const m = this.providerMetrics.get(this._cooldownKey(pool[i].provider, pool[i].model));
-        const s = m ? (m.ewmaTtftMs ?? m.ewmaLatencyMs) : null;
-        if (s !== null && s < bestScore * 0.85) {
-          // Require 15% faster EWMA to prevent flapping
-          best = pool[i];
-          bestScore = s;
-        }
-      }
-      return best.isPrimary ? null : best;
-    }
-
-    return null;
+  _selectBalancedTarget(
+    primaryProvider: any,
+    primaryName: string,
+    primaryModel: string,
+    opts: { mode?: LatencyMetricMode; now?: number } = {}
+  ) {
+    return this.selector.selectBalancedTarget(primaryProvider, primaryName, primaryModel, opts);
   }
 
   /**
@@ -963,13 +735,10 @@ export class ModelRouter {
         );
       });
 
-      const tok = Number(result.response.usage?.total_tokens ?? result.response.usage?.totalTokenCount ?? 0) || 0;
-      this.stats.totalTokens += tok;
-
       if (result.who === 'hedge') {
         this.stats.hedgesWon++;
         this.stats.fallbacks++;
-        this.stats.estimatedCostUsd += ModelRouter.estimateCost(hedgeCandidate.provider, result.modelName, result.response.usage);
+        this._recordUsage(options.sessionId, hedgeCandidate.provider, result.modelName, result.response.usage);
         const hedgeEvent = {
           fromProvider: primaryName,
           fromModel: primaryModel,
@@ -987,6 +756,7 @@ export class ModelRouter {
           ...result.response,
           routedProvider: hedgeCandidate.provider,
           routedModel: result.modelName,
+          routedProviderInstance: this._getOrCreateProvider(hedgeCandidate),
           fallbackUsed: true,
           fallbackInfo: hedgeEvent,
           hedged: true,
@@ -995,11 +765,12 @@ export class ModelRouter {
         };
       }
 
-      this.stats.estimatedCostUsd += ModelRouter.estimateCost(primaryName, primaryModel, result.response.usage);
+      this._recordUsage(options.sessionId, primaryName, primaryModel, result.response.usage);
       return {
         ...result.response,
         routedProvider: primaryProvider.name || primaryName,
         routedModel: primaryProvider.model || primaryModel,
+        routedProviderInstance: primaryProvider,
         fallbackUsed: false,
         hedged: false,
         ttftMs: result.ttftMs,
@@ -1012,7 +783,7 @@ export class ModelRouter {
   }
 
   getDefaultModelForProvider(providerName: string) {
-    const p = (providerName || 'om').toLowerCase();
+    const p = (providerName || '').toLowerCase();
     const defaults: Record<string, string> = {
       gemini: this.config.providers?.gemini?.model || 'gemini-3.5-flash',
       openai: this.config.providers?.openai?.model || 'gpt-5-mini-2025-08-07',
@@ -1027,10 +798,9 @@ export class ModelRouter {
       local: this.config.providers?.local?.model || 'auto',
       lmstudio: this.config.providers?.lmstudio?.model || 'local-model',
       vllm: this.config.providers?.vllm?.model || 'default',
-      om: this.config.providers?.om?.model || this.config.providers?.mock?.model || 'om-reasoning',
-      mock: this.config.providers?.om?.model || this.config.providers?.mock?.model || 'om-reasoning'
+      mock: this.config.providers?.mock?.model || 'mock-reasoning'
     };
-    return defaults[p] || 'om-reasoning';
+    return defaults[p] || 'default';
   }
 
   /**
@@ -1038,7 +808,7 @@ export class ModelRouter {
    */
   async chat(primaryProvider: any, chatParams: Record<string, any>, options: Record<string, any> = {}): Promise<Record<string, any>> {
     this.stats.totalCalls++;
-    const primaryName = primaryProvider.name || this.config.provider || 'om';
+    const primaryName = primaryProvider.name || this.config.provider || 'unknown';
     const primaryModel = primaryProvider.model || this.config.model || 'default';
     const isLocal = ModelRouter.isLocalProvider(primaryName);
 
@@ -1048,15 +818,14 @@ export class ModelRouter {
       throw abortErr;
     }
 
-    // 0. Budget guardrails (token & cost ceiling)
+    // 0. Per-session budget guardrails (token & cost ceiling)
     const budget = options.budget || this.routingConfig.budget;
     if (budget) {
-      const overTokens = budget.maxSessionTokens > 0 && this.stats.totalTokens >= budget.maxSessionTokens;
-      const overCost = budget.maxSessionCostUsd > 0 && this.stats.estimatedCostUsd >= budget.maxSessionCostUsd;
-      if (overTokens || overCost) {
-        if (budget.fallbackToLocal && !isLocal) {
-          const localTarget = budget.localTarget || { provider: 'om', model: 'om-turbo' };
-          const localProv = this.providerFactory({ ...this.config, ...localTarget });
+      const check = this.budgetLedger.checkBudget(options.sessionId, budget);
+      if (check.exceeded) {
+        if (budget.fallbackToLocal && !isLocal && budget.localTarget) {
+          const localTarget = budget.localTarget;
+          const localProv = this._getOrCreateProvider(localTarget);
           this.onEvent('route_decision', {
             reason: 'budget_exceeded_local_fallback',
             fromProvider: primaryName,
@@ -1064,12 +833,12 @@ export class ModelRouter {
             toModel: localTarget.model
           });
           const res = await localProv.chat(chatParams);
-          return { ...res, routedProvider: localTarget.provider, routedModel: localTarget.model, fallbackUsed: true };
+          return { ...res, routedProvider: localTarget.provider, routedModel: localTarget.model, routedProviderInstance: localProv, fallbackUsed: true };
         }
         const budgetErr: Error & { code?: string } = new Error(
-          overCost
-            ? `Session cost budget exceeded ($${this.stats.estimatedCostUsd.toFixed(4)} >= $${budget.maxSessionCostUsd})`
-            : `Session token budget exceeded (${this.stats.totalTokens} >= ${budget.maxSessionTokens})`
+          check.overCost
+            ? `Session cost budget exceeded ($${check.estimatedCostUsd.toFixed(4)} >= $${budget.maxSessionCostUsd})`
+            : `Session token budget exceeded (${check.totalTokens} >= ${budget.maxSessionTokens})`
         );
         budgetErr.code = 'BUDGET_EXCEEDED';
         throw budgetErr;
@@ -1082,8 +851,8 @@ export class ModelRouter {
       const complexity = typeof complexityCfg.classifier === 'function'
         ? await complexityCfg.classifier(chatParams)
         : (await this.systemOne?.classifyComplexity?.(chatParams)) || ModelRouter.classifyComplexity(chatParams);
-      if (complexity === 'simple' && !isLocal && complexityCfg.simpleToLocal) {
-        const target = complexityCfg.localTarget || { provider: 'om', model: 'om-turbo' };
+      if (complexity === 'simple' && !isLocal && complexityCfg.simpleToLocal && complexityCfg.localTarget) {
+        const target = complexityCfg.localTarget;
         const localProv = this.providerFactory({ ...this.config, ...target });
         this.stats.complexityRoutes++;
         this.onEvent('route_decision', { complexity, fromProvider: primaryName, toProvider: target.provider, toModel: target.model });
@@ -1098,10 +867,8 @@ export class ModelRouter {
         this.stats.complexityRoutes++;
         this.onEvent('route_decision', { complexity, fromProvider: primaryName, toProvider: target.provider, toModel: target.model });
         const res = await cloudProv.chat({ ...chatParams, tools: adaptedTools });
-        const tok = Number(res.usage?.total_tokens ?? res.usage?.totalTokenCount ?? 0) || 0;
-        this.stats.totalTokens += tok;
-        this.stats.estimatedCostUsd += ModelRouter.estimateCost(target.provider, target.model, res.usage);
-        return { ...res, routedProvider: target.provider, routedModel: target.model, fallbackUsed: false, complexityRouted: true };
+        this._recordUsage(options.sessionId, target.provider, target.model, res.usage);
+        return { ...res, routedProvider: target.provider, routedModel: target.model, routedProviderInstance: cloudProv, fallbackUsed: false, complexityRouted: true };
       }
     }
 
@@ -1158,15 +925,12 @@ export class ModelRouter {
             maxTempC
           });
           const res = await targetProv.chat({ ...chatParams, tools: adaptedTools });
-          const tok = Number(res.usage?.total_tokens ?? res.usage?.totalTokenCount ?? 0) || 0;
-          this.stats.totalTokens += tok;
-          if (!ModelRouter.isLocalProvider(target.provider)) {
-            this.stats.estimatedCostUsd += ModelRouter.estimateCost(target.provider, target.model, res.usage);
-          }
+          this._recordUsage(options.sessionId, target.provider, target.model, res.usage);
           return {
             ...res,
             routedProvider: target.provider,
             routedModel: target.model,
+            routedProviderInstance: targetProv,
             fallbackUsed: true,
             hardwareRouted: true,
             hardwareReason
@@ -1220,11 +984,12 @@ export class ModelRouter {
     }
 
     // 1d. Optional load-balanced primary selection (round_robin or latency-based)
+    const metricMode: LatencyMetricMode = typeof effectiveChatParams.onToken === 'function' ? 'streaming' : 'non_streaming';
     let activePrimary = primaryProvider;
     let activePrimaryName = primaryName;
     let activePrimaryModel = primaryModel;
     if (!options.disableFailover) {
-      const balanced = this._selectBalancedTarget(primaryProvider, primaryName, primaryModel);
+      const balanced = this._selectBalancedTarget(primaryProvider, primaryName, primaryModel, { mode: metricMode });
       if (balanced) {
         activePrimary = this._getOrCreateProvider(balanced);
         activePrimaryName = balanced.provider;
@@ -1248,7 +1013,7 @@ export class ModelRouter {
     const hedgeCfg = options.hedging || this.routingConfig.hedging;
     const activeIsLocal = ModelRouter.isLocalProvider(activePrimaryName);
     if (hedgeCfg?.enabled && this.routingConfig.enabled && !options.disableFailover && (!activeIsLocal || hedgeCfg.allowLocal)) {
-      const hedgeCandidates = this.getFallbackCandidates(activePrimaryName, activePrimaryModel, { advanceCursor: false });
+      const hedgeCandidates = this.getFallbackCandidates(activePrimaryName, activePrimaryModel, { advanceCursor: false, mode: metricMode });
       if (hedgeCandidates.length > 0) {
         try {
           return await this._executeHedgedChat(
@@ -1321,13 +1086,12 @@ export class ModelRouter {
           effectiveChatParams
         );
         this.recordSuccess(activePrimaryName, activePrimaryModel);
-        const tok = Number(response.usage?.total_tokens ?? response.usage?.totalTokenCount ?? 0) || 0;
-        this.stats.totalTokens += tok;
-        this.stats.estimatedCostUsd += ModelRouter.estimateCost(activePrimaryName, activePrimaryModel, response.usage);
+        this._recordUsage(options.sessionId, activePrimaryName, activePrimaryModel, response.usage);
         return {
           ...response,
           routedProvider: activePrimary.name || activePrimaryName,
           routedModel: activePrimary.model || activePrimaryModel,
+          routedProviderInstance: activePrimary,
           fallbackUsed: false,
           attempts: attempt + 1,
           ttftMs,
@@ -1420,7 +1184,7 @@ export class ModelRouter {
   }
 
   async _waitAndResumeRateLimit(primaryProvider: any, chatParams: Record<string, any>, primaryError: any, options: Record<string, any> = {}) {
-    const primaryName = primaryProvider.name || this.config.provider || 'om';
+    const primaryName = primaryProvider.name || this.config.provider || 'unknown';
     const primaryModel = primaryProvider.model || this.config.model || 'default';
     const maxWaitMs = Number(options.maxRateLimitWaitMs ?? this.routingConfig.maxRateLimitWaitMs ?? 65000);
     if (options.waitOnRateLimit === false || maxWaitMs <= 0) {
@@ -1453,13 +1217,12 @@ export class ModelRouter {
       chatParams
     );
     this.recordSuccess(primaryName, primaryModel);
-    const tok = Number(response.usage?.total_tokens ?? response.usage?.totalTokenCount ?? 0) || 0;
-    this.stats.totalTokens += tok;
-    this.stats.estimatedCostUsd += ModelRouter.estimateCost(primaryName, primaryModel, response.usage);
+    this._recordUsage(options.sessionId, primaryName, primaryModel, response.usage);
     return {
       ...response,
       routedProvider: primaryProvider.name || primaryName,
       routedModel: primaryProvider.model || primaryModel,
+      routedProviderInstance: primaryProvider,
       fallbackUsed: false,
       rateLimitWaitedMs: waitMs,
       ttftMs,
@@ -1468,9 +1231,10 @@ export class ModelRouter {
   }
 
   async _executeFailover(primaryProvider: any, chatParams: Record<string, any>, primaryError: any, reasonType: string, options: Record<string, any> = {}) {
-    const primaryName = primaryProvider.name || this.config.provider || 'om';
+    const primaryName = primaryProvider.name || this.config.provider || 'unknown';
     const primaryModel = primaryProvider.model || this.config.model || 'default';
-    const candidates = this.getFallbackCandidates(primaryName, primaryModel);
+    const metricMode: LatencyMetricMode = typeof chatParams.onToken === 'function' ? 'streaming' : 'non_streaming';
+    const candidates = this.getFallbackCandidates(primaryName, primaryModel, { mode: metricMode });
 
     if (candidates.length === 0) {
       if (reasonType.includes('rate_limit')) {
@@ -1522,15 +1286,13 @@ export class ModelRouter {
           }
         );
         this.recordSuccess(candidate.provider, candidate.model);
-
-        const tok = Number(response.usage?.total_tokens ?? response.usage?.totalTokenCount ?? 0) || 0;
-        this.stats.totalTokens += tok;
-        this.stats.estimatedCostUsd += ModelRouter.estimateCost(candidate.provider, targetProvider.model || candidate.model, response.usage);
+        this._recordUsage(options.sessionId, candidate.provider, targetProvider.model || candidate.model, response.usage);
 
         return {
           ...response,
           routedProvider: candidate.provider,
           routedModel: targetProvider.model || candidate.model,
+          routedProviderInstance: targetProvider,
           fallbackUsed: true,
           fallbackInfo: fallbackEvent,
           ttftMs,
@@ -1575,31 +1337,29 @@ export class ModelRouter {
       }
     }
 
-    const combined: Error & { primaryError?: Error } = new Error(
+    const combined: Error & { primaryError?: Error; code?: string; chainErrors?: string[] } = new Error(
       `All model providers failed after failover. Primary error: ${primaryError.message}. Chain errors: [${errors.join(' | ')}]`
     );
+    combined.code = 'ALL_PROVIDERS_FAILED';
     combined.primaryError = primaryError;
+    combined.chainErrors = errors;
+    this.onEvent('all_providers_failed', {
+      primaryProvider: primaryName,
+      primaryModel,
+      reasonType,
+      errors,
+      timestamp: new Date().toISOString()
+    });
     throw combined;
   }
 
   getStats() {
-    const providerMetrics: Record<string, ProviderHealthMetrics> = {};
-    for (const [k, v] of this.providerMetrics.entries()) {
-      const slashIdx = k.indexOf('/');
-      const prov = slashIdx >= 0 ? k.slice(0, slashIdx) : k;
-      const mod = slashIdx >= 0 ? k.slice(slashIdx + 1) : 'default';
-      providerMetrics[k] = {
-        ...v,
-        inFlight: this._getInFlight(prov, mod),
-        rpm60s: this._getRecentRpm(prov, mod)
-      };
-    }
     return {
       ...this.stats,
       enabled: this.routingConfig.enabled,
       strategy: this.routingConfig.strategy,
       fallbackChain: this.routingConfig.fallbackChain,
-      providerMetrics
+      providerMetrics: this.health.snapshotMetrics()
     };
   }
 }

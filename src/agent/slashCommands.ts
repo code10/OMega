@@ -13,13 +13,13 @@ export function handleSlashControl(agent: any, trimmedPrompt: string) {
       ? (agent.config.providers?.gemini?.apiKey || process.env.GEMINI_API_KEY
         ? 'gemini'
         : (agent.config.providers?.openai?.apiKey || process.env.OPENAI_API_KEY ? 'openai' : 'gemini'))
-      : 'om';
-    const targetModel = modelArg || (targetMode === 'local' ? (agent.config.providers?.om?.model || agent.config.providers?.mock?.model || 'om-turbo') : undefined);
+      : (agent.config.provider === 'vllm' || agent.config.provider === 'lmstudio' ? agent.config.provider : 'local');
+    const targetModel = modelArg || undefined;
 
     if (modelArg) {
       if (targetMode === 'local') {
-        if (/^(om-|om-v1|om-turbo|om-reasoning)/i.test(modelArg)) {
-          targetProvider = 'om';
+        if (/^mock-/i.test(modelArg)) {
+          targetProvider = 'mock';
         } else if (agent.config.provider === 'vllm' || agent.config.provider === 'lmstudio') {
           targetProvider = agent.config.provider;
         } else {
@@ -33,7 +33,7 @@ export function handleSlashControl(agent: any, trimmedPrompt: string) {
         else if (/^(kimi|moonshot)/i.test(modelArg)) targetProvider = 'kimi';
         else if (/^(qwen|qwq)/i.test(modelArg)) targetProvider = 'qwen';
         else if (/^glm/i.test(modelArg)) targetProvider = 'glm';
-        else if (/^(om-|om-v1|om-turbo|om-reasoning)/i.test(modelArg)) targetProvider = 'om';
+        else if (/^mock-/i.test(modelArg)) targetProvider = 'mock';
       }
     }
 

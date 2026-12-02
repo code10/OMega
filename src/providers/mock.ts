@@ -2,16 +2,16 @@ import { BaseProvider } from './base.js';
 import { ModelService } from '../modelService.js';
 
 /**
- * Built-in OMega Local Provider.
- * Allows exploration, reasoning, and autonomous tool execution without external API keys.
+ * Mock provider (test double).
+ * Returns canned, substring-matched responses. It is NOT a real model and is never
+ * used by default routing; it must be selected explicitly with provider: 'mock'.
  */
-export class OMProvider extends BaseProvider {
+export class MockProvider extends BaseProvider {
   stepCounter: number;
 
   constructor(options: Record<string, any> = {}) {
-    let model = options.model || 'om-turbo';
-    if (model.startsWith('om-mock-')) model = model.replace('om-mock-', 'om-');
-    super({ name: 'om', model });
+    const model = options.model || 'mock-turbo';
+    super({ name: 'mock', model });
     this.stepCounter = 0;
   }
 
@@ -462,7 +462,7 @@ In response to your inquiry regarding ${trimmed.replace(/\?$/, '')}, everything 
   }
 
   async listModels() {
-    return ModelService.listOMModels();
+    return ModelService.listMockModels();
   }
 }
 

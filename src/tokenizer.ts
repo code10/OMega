@@ -34,9 +34,9 @@ const MODEL_CONTEXT_LIMITS: Record<string, number> = {
   'llama': 32768,
   'mistral': 32768,
   'deepseek': 65536,
-  'om-v1': 128000,
-  'om-turbo': 32768,
-  'om-reasoning': 65536
+  'mock-v1': 128000,
+  'mock-turbo': 32768,
+  'mock-reasoning': 65536
 };
 
 // cl100k-style pre-tokenization pattern (contractions, words, numbers, punctuation runs, whitespace)
@@ -228,7 +228,7 @@ export function getModelContextLimit(provider = '', model = ''): number {
     if (m.includes(prefix)) return limit;
   }
   const p = String(provider || '').toLowerCase();
-  if (['lmstudio', 'vllm', 'om'].includes(p)) return 16384;
+  if (['lmstudio', 'vllm', 'mock'].includes(p)) return 16384;
   return 128000;
 }
 

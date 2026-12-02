@@ -13,4 +13,3 @@ export {
   type VectorUpsertItem,
   type VectorSearchResult
 } from './vectorStore/jsonStore.js';
-export { SQLiteVectorStore } from './vectorStore/sqliteStore.js';

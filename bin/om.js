@@ -16,6 +16,7 @@ import { AgentManager } from '../dist/gateway/agentManager.js';
 import { OMEvalRunner } from '../dist/eval.js';
 import { OMSelfImprover } from '../dist/selfImprove.js';
 import { OMTrainingPipeline } from '../dist/training.js';
+import { OMSelfHealer } from '../dist/selfHeal.js';
 import { installService, uninstallService, getServiceStatus } from '../dist/service.js';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -388,7 +389,7 @@ function printHelp() {
     ['/journal', "Display today's activity journal log"],
     ['/clear', 'Clear screen and conversation clean as new (keeps session)'],
     ['/new', 'Start a brand new conversation session'],
-    ['/undo [runId]', 'Rollback workspace file changes from the last (or given) run'],
+    ['/undo [runId]', 'Rollback write/patch/delete/move file changes from a run (excludes shell, terminal, and git changes)'],
     ['/fork <step>', 'Fork current session from a specific step into a new branch'],
     ['/compare <prompt>', 'Compare active model vs local model on the same prompt'],
     ['/distill', 'Distill daily journals & sessions into long-term memory'],
@@ -428,7 +429,7 @@ async function handleListModels(agent, providerName) {
         m.id.toLowerCase() === activeModel.replace(/^models\//, '')
       );
       const activeBadge = isCurrent ? ` ${C.green}${C.bold}[ACTIVE]${C.reset}` : '';
-      const installedBadge = m.installed && m.provider !== 'om' ? ` ${C.cyan}[INSTALLED]${C.reset}` : '';
+      const installedBadge = m.installed && m.provider !== 'mock' ? ` ${C.cyan}[INSTALLED]${C.reset}` : '';
       let fitBadge = '';
       if (m.hardwareFit) {
         const st = m.hardwareFit.status;
@@ -604,6 +605,9 @@ Usage:
   om "<instruction>"                    Run single task and exit
   om models [provider]                  List available models (e.g. local, huggingface, all, gemini)
   om gateway                            Start OM Web UI Gateway dashboard
+  om heal "<error>" [--test "<cmd>"]    Run explicit self-heal diagnosis & patch (--auto-commit optional)
+  om distill                            [Experimental] Distill session memory into MEMORY.md
+  om export-training [outDir]           [Experimental] Export SFT/DPO JSONL datasets from session logs
   om service <action>                   Manage 24/7 native OS service (install|uninstall|status)
   om --help                             Show this help
 `);
@@ -622,6 +626,49 @@ Usage:
       args.splice(i, 2);
       i--;
     }
+  }
+
+  if (args[0] === 'heal') {
+    const healArgs = args.slice(1);
+    let testCommand = undefined;
+    let autoCommit = false;
+    let maxSubagentSteps = undefined;
+    const errorParts = [];
+    for (let i = 0; i < healArgs.length; i++) {
+      if (healArgs[i] === '--test' && healArgs[i + 1]) {
+        testCommand = healArgs[++i];
+      } else if (healArgs[i] === '--auto-commit') {
+        autoCommit = true;
+      } else if (healArgs[i] === '--max-steps' && healArgs[i + 1]) {
+        maxSubagentSteps = Number(healArgs[++i]);
+      } else {
+        errorParts.push(healArgs[i]);
+      }
+    }
+    const errorMessage = errorParts.join(' ').trim();
+    if (!errorMessage) {
+      console.error(`${C.red}Usage: om heal "<error or stack trace>" [--test "<cmd>"] [--auto-commit] [--max-steps <n>]${C.reset}`);
+      process.exit(1);
+    }
+    const healAgent = new OMAgent(overrides);
+    await healAgent.init();
+    try {
+      const res = await OMSelfHealer.heal(
+        healAgent,
+        { error: errorMessage, source: 'unhandled_error' },
+        {
+          enabled: true,
+          autoCommit,
+          ...(testCommand ? { testCommand } : {}),
+          ...(Number.isFinite(maxSubagentSteps) ? { maxSubagentSteps } : {})
+        }
+      );
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.healed) process.exitCode = 1;
+    } finally {
+      await healAgent.close();
+    }
+    return;
   }
 
   if (args[0] === 'eval') {
@@ -729,6 +776,13 @@ Usage:
 
   agent.on('fallback', ({ fromProvider, fromModel, toProvider, toModel, reasonType }) => {
     console.log(`\n${C.yellow}[Model Failover]:${C.reset} Handed off from ${C.bold}${fromProvider}/${fromModel}${C.reset} → ${C.skyBlue}${C.bold}${toProvider}/${toModel}${C.reset} (${reasonType})`);
+  });
+
+  agent.on('all_providers_failed', ({ primaryProvider, primaryModel, errors }) => {
+    console.error(`\n${C.red}[Model Failover Failed]:${C.reset} All providers failed (primary: ${C.bold}${primaryProvider}/${primaryModel}${C.reset}).`);
+    if (Array.isArray(errors) && errors.length > 0) {
+      for (const e of errors) console.error(`${C.red}  - ${e}${C.reset}`);
+    }
   });
 
   // If a prompt was provided directly via command line: `om "inspect disk"`
@@ -914,7 +968,7 @@ Usage:
         }
         const rb = agent.snapshots.rollback(runId);
         if (rb.success) {
-          console.log(`\n${C.green}Rolled back ${runId}:${C.reset} restored ${rb.restored.length} file(s), deleted ${rb.deleted.length} created file(s).\n`);
+          console.log(`\n${C.green}Rolled back ${runId}:${C.reset} restored ${rb.restored.length} file(s), deleted ${rb.deleted.length} created file(s). ${C.dim}(Covers write/patch/delete/move file tools only; shell, terminal, and git changes are not reverted.)${C.reset}\n`);
         } else {
           console.log(`\n${C.red}x ${rb.error}${C.reset}\n`);
         }

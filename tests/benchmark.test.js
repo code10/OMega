@@ -90,10 +90,10 @@ test('OMega Autonomous Evaluation & Benchmark Suite', async (t) => {
       };
 
       const localFallbackProvider = {
-        name: 'om',
-        model: 'om-reasoning',
+        name: 'mock',
+        model: 'mock-reasoning',
         async chat() {
-          return { content: 'Handled by local fallback (om-reasoning).', toolCalls: [] };
+          return { content: 'Handled by local fallback (mock-reasoning).', toolCalls: [] };
         }
       };
 
@@ -114,8 +114,8 @@ test('OMega Autonomous Evaluation & Benchmark Suite', async (t) => {
               providerInstance: cloudFallbackProvider
             },
             {
-              provider: 'om',
-              model: 'om-reasoning',
+              provider: 'mock',
+              model: 'mock-reasoning',
               providerInstance: localFallbackProvider
             }
           ]
@@ -127,10 +127,10 @@ test('OMega Autonomous Evaluation & Benchmark Suite', async (t) => {
       assert.equal(res.success, true);
       assert.equal(cloudCalled, false);
       assert.equal(res.fallbackUsed, true);
-      assert.equal(res.provider, 'om');
-      assert.equal(res.model, 'om-reasoning');
+      assert.equal(res.provider, 'mock');
+      assert.equal(res.model, 'mock-reasoning');
       assert.equal(fallbackEvents.length, 1);
-      assert.equal(fallbackEvents[0].toProvider, 'om');
+      assert.equal(fallbackEvents[0].toProvider, 'mock');
     });
 
     await sub.test('1c. Local model does not proactively hand off to Cloud when over token budget', async () => {
@@ -190,7 +190,7 @@ test('OMega Autonomous Evaluation & Benchmark Suite', async (t) => {
       await agent.init();
 
       const benchmarkCases = [
-        { prompt: 'List available models', expectedTool: 'list_models', expectedSubstring: 'om' },
+        { prompt: 'List available models', expectedTool: 'list_models', expectedSubstring: 'mock' },
         { prompt: 'Inspect system hardware specs', expectedTool: 'get_system_info', expectedSubstring: 'Platform' },
         { prompt: 'What is the current time and date?', expectedTool: 'get_current_time', expectedSubstring: 'ISO' },
         { prompt: 'Remember that production deployments require green CI checks', expectedTool: 'save_memory', expectedSubstring: 'Noted' },
@@ -221,7 +221,7 @@ test('OMega Autonomous Evaluation & Benchmark Suite', async (t) => {
       // Custom deterministic multi-step planner provider
       const multiStepPlannerProvider = {
         name: 'mock',
-        model: 'om-reasoning',
+        model: 'mock-reasoning',
         async chat({ messages }) {
           stepIdx++;
           if (stepIdx === 1) {
@@ -289,7 +289,7 @@ test('OMega Autonomous Evaluation & Benchmark Suite', async (t) => {
 
       const recoveryProvider = {
         name: 'mock',
-        model: 'om-reasoning',
+        model: 'mock-reasoning',
         async chat({ messages }) {
           turn++;
           if (turn === 1) {

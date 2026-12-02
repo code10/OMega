@@ -1,5 +1,4 @@
 import os from 'node:os';
-import { createProvider } from '../providers/index.js';
 import { compactHistory } from './compaction.js';
 import { OMSelfHealer, type SelfHealResult } from '../selfHeal.js';
 import { ToolExecutionPipeline, type ApprovalChannel } from './toolPipeline.js';
@@ -440,6 +439,7 @@ export async function executeAgentRun(
             signal: combinedSignal
           },
           {
+            sessionId: agent.sessionId,
             getToolsForProvider: (pName: string) => agent.getFormattedTools(pName),
             maxRetries: options.maxRetries ?? agent.config.routing?.maxRetries,
             contextLimitTokens: options.contextLimitTokens ?? agent.config.routing?.contextLimitTokens,
@@ -472,11 +472,12 @@ export async function executeAgentRun(
             activeTurnProvider &&
             (activeTurnProvider !== activeProviderInstance.name || activeTurnModel !== activeProviderInstance.model)
           ) {
-            activeProviderInstance = createProvider({
-              ...agent.config,
-              provider: activeTurnProvider,
-              model: activeTurnModel
-            });
+            activeProviderInstance =
+              response.routedProviderInstance ||
+              agent.router.getOrCreateProvider({
+                provider: activeTurnProvider,
+                model: activeTurnModel
+              });
             activeTools = agent.getFormattedTools(activeTurnProvider);
           }
         } else if (activeProviderInstance === agent.provider && agent.provider.model && agent.provider.model !== agent.config.model) {
@@ -504,7 +505,8 @@ export async function executeAgentRun(
             success: false
           };
         }
-        if (canSelfHeal('unhandled_error')) {
+        // Total provider failure is surfaced to the caller, never masked by self-heal.
+        if (err.code !== 'ALL_PROVIDERS_FAILED' && canSelfHeal('unhandled_error')) {
           healAttempts++;
           const healResult = await OMSelfHealer.heal(
             agent,
@@ -683,11 +685,33 @@ export async function executeAgentRun(
       }
 
       const useParallel = options.parallelToolExecution ?? agent.config.parallelToolExecution ?? true;
-      let executionResults;
+      const executionResults: Array<{ tc: any; result: any; durationMs: number; repeated: boolean }> = [];
       if (useParallel && toolCalls.length > 1) {
-        executionResults = await Promise.all(toolCalls.map(runToolCall));
+        // Run contiguous read-only tool calls in parallel; serialize any write_path or side_effecting tool call
+        let idx = 0;
+        while (idx < toolCalls.length) {
+          const tc = toolCalls[idx];
+          if (ToolExecutionPipeline.classifyTool(agent, tc.name, tc.args) === 'read_only') {
+            const readBatch = [tc];
+            idx++;
+            while (
+              idx < toolCalls.length &&
+              ToolExecutionPipeline.classifyTool(agent, toolCalls[idx].name, toolCalls[idx].args) === 'read_only'
+            ) {
+              readBatch.push(toolCalls[idx]);
+              idx++;
+            }
+            if (readBatch.length > 1) {
+              executionResults.push(...(await Promise.all(readBatch.map(runToolCall))));
+            } else {
+              executionResults.push(await runToolCall(readBatch[0]));
+            }
+          } else {
+            executionResults.push(await runToolCall(tc));
+            idx++;
+          }
+        }
       } else {
-        executionResults = [];
         for (const tc of toolCalls) {
           executionResults.push(await runToolCall(tc));
         }

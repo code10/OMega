@@ -206,7 +206,14 @@ export const filesystemSkills = [
       }
 
       await backend.writeFile(target, content, 'utf8');
-      const diagnostics = await getFileDiagnostics(target, context.config?.workspaceDir || process.cwd(), 10);
+      const diagnostics = await getFileDiagnostics(
+        target,
+        context.config?.workspaceDir || process.cwd(),
+        10,
+        undefined,
+        undefined,
+        (context.agent as { runtime?: { lspManager?: any } } | undefined)?.runtime?.lspManager
+      );
       return {
         success: true,
         path: target,
@@ -445,7 +452,14 @@ export const filesystemSkills = [
       }
 
       await backend.writeFile(target, working, 'utf8');
-      const diagnostics = await getFileDiagnostics(target, context.config?.workspaceDir || process.cwd(), 10);
+      const diagnostics = await getFileDiagnostics(
+        target,
+        context.config?.workspaceDir || process.cwd(),
+        10,
+        undefined,
+        undefined,
+        (context.agent as { runtime?: { lspManager?: any } } | undefined)?.runtime?.lspManager
+      );
       return {
         success: true,
         path: target,

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { distillMemory, type DistillOptions } from './memory/distiller.js';
 
 /**
- * Tier 1: Zero-Training Daily Self-Improvement & Autonomous Distillation.
+ * [Experimental] Thin wrapper around `distillMemory` and `SKILL.md` workflow promotion.
  * Distills daily journals and successful session traces into persistent MEMORY.md facts,
  * semantic vector knowledge, and reusable SKILL.md playbooks.
  */

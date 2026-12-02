@@ -487,44 +487,44 @@ export function listLocalSafetensorsModels(options: Record<string, any> = {}): M
   return Array.from(seen.values());
 }
 
-export function listOMModels(): ModelCatalogEntry[] {
+export function listMockModels(): ModelCatalogEntry[] {
   return [
     {
-      id: 'om-v1',
-      name: 'om-v1',
-      displayName: 'OM v1',
-      description: 'Default local provider simulating full tool calling and reasoning without API keys.',
+      id: 'mock-v1',
+      name: 'mock-v1',
+      displayName: 'Mock v1',
+      description: 'Test double with canned, substring-matched responses. Not a real model.',
       supportedGenerationMethods: ['generateContent'],
       canGenerate: true,
       inputTokenLimit: 128000,
       outputTokenLimit: 4096,
-      provider: 'om',
+      provider: 'mock',
       target: 'local',
       installed: true
     },
     {
-      id: 'om-turbo',
-      name: 'om-turbo',
-      displayName: 'OM Turbo',
+      id: 'mock-turbo',
+      name: 'mock-turbo',
+      displayName: 'Mock Turbo',
       description: 'Ultra-fast local simulation for automated testing.',
       supportedGenerationMethods: ['generateContent'],
       canGenerate: true,
       inputTokenLimit: 128000,
       outputTokenLimit: 4096,
-      provider: 'om',
+      provider: 'mock',
       target: 'local',
       installed: true
     },
     {
-      id: 'om-reasoning',
-      name: 'om-reasoning',
-      displayName: 'OM Reasoning',
+      id: 'mock-reasoning',
+      name: 'mock-reasoning',
+      displayName: 'Mock Reasoning',
       description: 'Simulates chain-of-thought and multi-step tool calls.',
       supportedGenerationMethods: ['generateContent'],
       canGenerate: true,
       inputTokenLimit: 128000,
       outputTokenLimit: 8192,
-      provider: 'om',
+      provider: 'mock',
       target: 'local',
       installed: true
     }
@@ -544,276 +544,14 @@ interface CuratedLocalModelSpec {
   cpuFriendly: boolean;
 }
 
+// Compact 1-per-tier reference list used only for hardware-fit recommendations when no live local models are discovered.
 const CURATED_LOCAL_MODELS: CuratedLocalModelSpec[] = [
-  // Ultra-lightweight (CPU-only & low RAM)
-  {
-    id: 'llama-3.2-1b-instruct',
-    displayName: 'Llama 3.2 1B Instruct',
-    description: 'Ultra-lightweight 1B local model optimized for fast CPU-only inference.',
-    paramsB: 1,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 1.0,
-    estimatedRamGb: 2.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 4096,
-    cpuFriendly: true
-  },
-  {
-    id: 'gemma-3-1b-it',
-    displayName: 'Gemma 3 1B',
-    description: 'Compact Google Gemma 3 model for low-RAM and CPU-only laptops.',
-    paramsB: 1,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 1.0,
-    estimatedRamGb: 2.0,
-    inputTokenLimit: 32768,
-    outputTokenLimit: 4096,
-    cpuFriendly: true
-  },
-  {
-    id: 'qwen2.5-1.5b-instruct',
-    displayName: 'Qwen 2.5 1.5B Instruct',
-    description: 'Fast 1.5B general & coding assistant that runs smoothly on CPU.',
-    paramsB: 1.5,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 1.3,
-    estimatedRamGb: 2.5,
-    inputTokenLimit: 32768,
-    outputTokenLimit: 4096,
-    cpuFriendly: true
-  },
-  {
-    id: 'qwen2.5-3b-instruct',
-    displayName: 'Qwen 2.5 3B Instruct',
-    description: 'Balanced 3B local model for CPU-only PCs with 8 GB+ RAM or entry GPUs.',
-    paramsB: 3,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 2.3,
-    estimatedRamGb: 4.0,
-    inputTokenLimit: 32768,
-    outputTokenLimit: 4096,
-    cpuFriendly: true
-  },
-  {
-    id: 'llama-3.2-3b-instruct',
-    displayName: 'Llama 3.2 3B Instruct',
-    description: 'Capable 3B instruction-following model suited for CPU or 4 GB GPUs.',
-    paramsB: 3,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 2.4,
-    estimatedRamGb: 4.2,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 4096,
-    cpuFriendly: true
-  },
-  {
-    id: 'phi-4-mini-instruct',
-    displayName: 'Phi-4 Mini (3.8B)',
-    description: 'Strong reasoning and coding in a compact 3.8B footprint for CPU/entry GPU.',
-    paramsB: 3.8,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 2.8,
-    estimatedRamGb: 5.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 4096,
-    cpuFriendly: true
-  },
-  // Entry GPU (4-6 GB VRAM) / 16 GB+ CPU
-  {
-    id: 'gemma-3-4b-it',
-    displayName: 'Gemma 3 4B',
-    description: 'Efficient 4B model ideal for 4-6 GB GPUs or 16 GB+ RAM CPU systems.',
-    paramsB: 4,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 3.2,
-    estimatedRamGb: 5.5,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: true
-  },
-  {
-    id: 'qwen2.5-coder-7b-instruct',
-    displayName: 'Qwen 2.5 Coder 7B',
-    description: 'Dedicated 7B local coding model for 6-8 GB GPUs or 16-32 GB RAM CPUs.',
-    paramsB: 7,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 5.0,
-    estimatedRamGb: 8.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: true
-  },
-  {
-    id: 'deepseek-r1-distill-qwen-7b',
-    displayName: 'DeepSeek R1 Distill 7B',
-    description: 'Local chain-of-thought reasoning model distilled into 7B parameters.',
-    paramsB: 7,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 5.0,
-    estimatedRamGb: 8.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: true
-  },
-  {
-    id: 'llama-3.1-8b-instruct',
-    displayName: 'Llama 3.1 8B Instruct',
-    description: 'Versatile 8B local model with strong tool calling for 8 GB+ GPUs.',
-    paramsB: 8,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 5.5,
-    estimatedRamGb: 9.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: true
-  },
-  // Mid-Range GPU (8-16 GB VRAM)
-  {
-    id: 'gemma-3-12b-it',
-    displayName: 'Gemma 3 12B',
-    description: 'High-quality 12B local model tailored for 10-16 GB VRAM GPUs.',
-    paramsB: 12,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 8.2,
-    estimatedRamGb: 13.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  },
-  {
-    id: 'qwen2.5-coder-14b-instruct',
-    displayName: 'Qwen 2.5 Coder 14B',
-    description: 'Strong 14B local software engineering model for 12-16 GB VRAM GPUs.',
-    paramsB: 14,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 9.5,
-    estimatedRamGb: 15.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  },
-  {
-    id: 'deepseek-r1-distill-qwen-14b',
-    displayName: 'DeepSeek R1 Distill 14B',
-    description: 'Deep local reasoning 14B model suited for 12-16 GB VRAM GPUs.',
-    paramsB: 14,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 9.5,
-    estimatedRamGb: 15.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  },
-  {
-    id: 'phi-4-14b',
-    displayName: 'Phi-4 14B',
-    description: 'High-accuracy 14B reasoning & STEM model for 12-16 GB VRAM GPUs.',
-    paramsB: 14,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 9.5,
-    estimatedRamGb: 15.0,
-    inputTokenLimit: 16384,
-    outputTokenLimit: 4096,
-    cpuFriendly: false
-  },
-  // High-VRAM GPU (16-32 GB VRAM)
-  {
-    id: 'mistral-small-24b-instruct',
-    displayName: 'Mistral Small 24B',
-    description: 'Fast 24B local model with strong tool calling for 16-24 GB VRAM GPUs.',
-    paramsB: 24,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 15.5,
-    estimatedRamGb: 24.0,
-    inputTokenLimit: 32768,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  },
-  {
-    id: 'gemma-3-27b-it',
-    displayName: 'Gemma 3 27B',
-    description: 'Flagship local Gemma 3 27B model for 24 GB+ VRAM GPUs.',
-    paramsB: 27,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 17.5,
-    estimatedRamGb: 28.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  },
-  {
-    id: 'qwen3-coder-30b-a3b',
-    displayName: 'Qwen 3 Coder 30B-A3B (MoE)',
-    description: 'High-throughput 30B MoE coding model (3B active) for 24 GB+ VRAM GPUs.',
-    paramsB: 30,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 19.0,
-    estimatedRamGb: 30.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  },
-  {
-    id: 'qwen2.5-coder-32b-instruct',
-    displayName: 'Qwen 2.5 Coder 32B',
-    description: 'Top-tier 32B local coding & architecture model for 24 GB+ VRAM GPUs.',
-    paramsB: 32,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 20.5,
-    estimatedRamGb: 32.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  },
-  {
-    id: 'deepseek-r1-distill-qwen-32b',
-    displayName: 'DeepSeek R1 Distill 32B',
-    description: 'Frontier-class local 32B reasoning model for 24 GB+ VRAM GPUs.',
-    paramsB: 32,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 20.5,
-    estimatedRamGb: 32.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  },
-  // Workstation / Multi-GPU / High Unified Memory (48-80+ GB VRAM)
-  {
-    id: 'llama-3.3-70b-instruct',
-    displayName: 'Llama 3.3 70B Instruct',
-    description: 'Workstation-class 70B local model for 48-80 GB VRAM or 64 GB+ unified memory.',
-    paramsB: 70,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 42.0,
-    estimatedRamGb: 64.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  },
-  {
-    id: 'deepseek-r1-distill-llama-70b',
-    displayName: 'DeepSeek R1 Distill 70B',
-    description: 'Heavyweight 70B local reasoning model for multi-GPU or 48-80 GB VRAM workstations.',
-    paramsB: 70,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 42.0,
-    estimatedRamGb: 64.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  },
-  {
-    id: 'qwen2.5-72b-instruct',
-    displayName: 'Qwen 2.5 72B Instruct',
-    description: 'Flagship 72B local generalist & coding model for 48-80 GB+ VRAM workstations.',
-    paramsB: 72,
-    quantization: 'Q4_K_M',
-    estimatedVramGb: 44.0,
-    estimatedRamGb: 68.0,
-    inputTokenLimit: 131072,
-    outputTokenLimit: 8192,
-    cpuFriendly: false
-  }
+  { id: 'llama-3.2-1b-instruct', displayName: 'Llama 3.2 1B', description: 'Ultra-lightweight 1B local model for CPU-only systems.', paramsB: 1, quantization: 'Q4_K_M', estimatedVramGb: 1.0, estimatedRamGb: 2.0, inputTokenLimit: 131072, outputTokenLimit: 4096, cpuFriendly: true },
+  { id: 'qwen2.5-3b-instruct', displayName: 'Qwen 2.5 3B', description: 'Compact 3B local model for 8 GB+ RAM CPUs or entry GPUs.', paramsB: 3, quantization: 'Q4_K_M', estimatedVramGb: 2.3, estimatedRamGb: 4.0, inputTokenLimit: 32768, outputTokenLimit: 4096, cpuFriendly: true },
+  { id: 'qwen2.5-coder-7b-instruct', displayName: 'Qwen 2.5 Coder 7B', description: '7B local coding model for 6–8 GB GPUs or 16 GB+ RAM.', paramsB: 7, quantization: 'Q4_K_M', estimatedVramGb: 5.0, estimatedRamGb: 8.0, inputTokenLimit: 131072, outputTokenLimit: 8192, cpuFriendly: true },
+  { id: 'qwen2.5-coder-14b-instruct', displayName: 'Qwen 2.5 Coder 14B', description: '14B local coding model for 12–16 GB VRAM GPUs.', paramsB: 14, quantization: 'Q4_K_M', estimatedVramGb: 9.5, estimatedRamGb: 15.0, inputTokenLimit: 131072, outputTokenLimit: 8192, cpuFriendly: false },
+  { id: 'qwen2.5-coder-32b-instruct', displayName: 'Qwen 2.5 Coder 32B', description: '32B local coding model for 24 GB+ VRAM GPUs.', paramsB: 32, quantization: 'Q4_K_M', estimatedVramGb: 20.5, estimatedRamGb: 32.0, inputTokenLimit: 131072, outputTokenLimit: 8192, cpuFriendly: false },
+  { id: 'llama-3.3-70b-instruct', displayName: 'Llama 3.3 70B', description: '70B workstation local model for 48 GB+ VRAM or 64 GB+ unified memory.', paramsB: 70, quantization: 'Q4_K_M', estimatedVramGb: 42.0, estimatedRamGb: 64.0, inputTokenLimit: 131072, outputTokenLimit: 8192, cpuFriendly: false }
 ];
 
 export function estimateModelParamsB(idOrName: string): number | null {
@@ -843,7 +581,7 @@ export function evaluateModelHardwareFit(
   hardware: HardwareProfile
 ): ModelHardwareFit {
   const prov = (model.provider || '').toLowerCase();
-  if (prov === 'om' || prov === 'mock' || prov === 'omega') {
+  if (prov === 'mock') {
     return {
       status: 'optimal',
       mode: 'simulator',

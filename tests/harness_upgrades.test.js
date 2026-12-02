@@ -163,9 +163,9 @@ describe('OMega Harness Upgrades (Sandbox, Audit Ledger, Eval/Replay, CI)', () =
       const agent = new OMAgent({
         memoryDir: memDir,
         workspaceDir: wsDir,
-        provider: 'om',
-        model: 'om-turbo',
-        providerInstance: new ReplayProvider(scriptedTurns, { name: 'replay', model: 'om-turbo' })
+        provider: 'mock',
+        model: 'mock-turbo',
+        providerInstance: new ReplayProvider(scriptedTurns, { name: 'replay', model: 'mock-turbo' })
       });
       await agent.init();
       const runRes = await agent.run('Read note.txt and tell me what is inside.', { disableFailover: true });

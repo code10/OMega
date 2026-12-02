@@ -93,7 +93,7 @@ test('ModelRouter uses OMSystemOne complexity classifier and puts 408 on cooldow
       complexityRouting: {
         enabled: true,
         simpleToLocal: true,
-        localTarget: { provider: 'om', model: 'om-turbo' }
+        localTarget: { provider: 'mock', model: 'mock-turbo' }
       }
     },
     providerFactory: (cfg) => ({
@@ -109,8 +109,8 @@ test('ModelRouter uses OMSystemOne complexity classifier and puts 408 on cooldow
     { messages: [{ role: 'user', content: 'hello time lookup' }] }
   );
   assert.equal(res.complexityRouted, true);
-  assert.equal(res.routedProvider, 'om');
-  assert.deepEqual(called, [{ provider: 'om', model: 'om-turbo' }]);
+  assert.equal(res.routedProvider, 'mock');
+  assert.deepEqual(called, [{ provider: 'mock', model: 'mock-turbo' }]);
 
   // Verify 408 cooldown
   let primaryCalls = 0;

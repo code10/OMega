@@ -26,7 +26,7 @@ export interface HardwareProfile {
   platform: string;
   arch: string;
   recommendedMaxParamsB: number;
-  recommendedRuntime: 'lmstudio' | 'vllm' | 'om';
+  recommendedRuntime: 'lmstudio' | 'vllm' | 'mock';
 }
 
 export interface GpuInfo {
@@ -369,7 +369,7 @@ export function classifyHardwareProfile(input: {
   let tier: HardwareTier = 'cpu-only';
   let tierLabel = `CPU Only (${totalRamGb} GB RAM)`;
   let recommendedMaxParamsB = 3;
-  let recommendedRuntime: 'lmstudio' | 'vllm' | 'om' = 'lmstudio';
+  let recommendedRuntime: 'lmstudio' | 'vllm' | 'mock' = 'lmstudio';
 
   if (hasGpu && totalVramGb >= 32) {
     tier = 'gpu-workstation';
@@ -404,7 +404,7 @@ export function classifyHardwareProfile(input: {
     else if (totalRamGb >= 16) recommendedMaxParamsB = 4;
     else if (totalRamGb >= 8) recommendedMaxParamsB = 3;
     else recommendedMaxParamsB = 1.5;
-    recommendedRuntime = totalRamGb >= 6 ? 'lmstudio' : 'om';
+    recommendedRuntime = totalRamGb >= 6 ? 'lmstudio' : 'mock';
   }
 
   const gpuNames = capableGpus.map((g) => g.name);
@@ -515,8 +515,8 @@ export async function collectDeviceSpecs(agent?: any): Promise<DeviceSpecsSnapsh
     npu: winInfo.npu,
     hardwareProfile,
     engine: {
-      provider: String(agent?.config?.provider || 'om'),
-      model: String(agent?.config?.model || 'om-turbo'),
+      provider: String(agent?.config?.provider || 'unknown'),
+      model: String(agent?.config?.model || 'unknown'),
       target: typeof agent?._getTarget === 'function' ? agent._getTarget() : 'local',
       routing: {
         enabled: Boolean(agent?.config?.routing?.enabled),

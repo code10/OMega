@@ -39,7 +39,7 @@ test('FastPathRouter: built-in routes answer with 0 LLM calls and emit fast_path
   const agent = new OMAgent({
     workspaceDir: dir,
     memoryDir: path.join(dir, 'memory'),
-    provider: 'om',
+    provider: 'mock',
     providerInstance: provider,
     fastPath: { enabled: true }
   });
@@ -100,7 +100,7 @@ test('Guardrail 1: rejects long, multi-line, and compound/reasoning prompts (no 
   const agent = new OMAgent({
     workspaceDir: dir,
     memoryDir: path.join(dir, 'memory'),
-    provider: 'om',
+    provider: 'mock',
     providerInstance: provider,
     fastPath: { enabled: true }
   });
@@ -171,7 +171,7 @@ test('Guardrail 3: custom validate() hook rejects missing/invalid arguments and 
   const agent = new OMAgent({
     workspaceDir: dir,
     memoryDir: path.join(dir, 'memory'),
-    provider: 'om',
+    provider: 'mock',
     providerInstance: provider,
     fastPath: { enabled: true }
   });
@@ -206,7 +206,7 @@ test('Guardrail 4 & 5: mutating fast-path requires ApprovalChannel and disableFa
   const agent = new OMAgent({
     workspaceDir: dir,
     memoryDir: path.join(dir, 'memory'),
-    provider: 'om',
+    provider: 'mock',
     providerInstance: provider,
     fastPath: { enabled: true }
   });

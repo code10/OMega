@@ -8,7 +8,7 @@ import {
   listHardwareMatchedLocalModels,
   listLMStudioModels as listLMStudioCatalog,
   listLocalSafetensorsModels as listLocalSafetensorsCatalog,
-  listOMModels as listOMCatalog,
+  listMockModels as listMockCatalog,
   listOpenAIModels as listOpenAICatalog,
   listVLLMModels as listVLLMCatalog,
   type ModelCatalogEntry,
@@ -201,11 +201,11 @@ export class ModelService {
         return Array.from(byId.values());
       }
 
-      case 'om':
-      case 'omega':
       case 'mock':
+        return ModelService.listMockModels();
+
       default:
-        return ModelService.listOMModels();
+        return [];
     }
   }
 
@@ -245,12 +245,8 @@ export class ModelService {
     return listLocalSafetensorsCatalog(options);
   }
 
-  static listOMModels() {
-    return listOMCatalog();
-  }
-
   static listMockModels() {
-    return ModelService.listOMModels();
+    return listMockCatalog();
   }
 
   static async listAllModels(options: Record<string, any> = {}) {

@@ -14,15 +14,15 @@ import { RunEventBus } from './eventBus.js';
 import { TriggerScheduler } from './scheduler.js';
 import { WorktreePool } from './worktreePool.js';
 import { FastPathRouter } from './agent/fastPath.js';
-import { defaultTerminalManager } from './skills/terminal.js';
-import { disposeAllLspClients } from './skills/codeIntel.js';
+import { TerminalSessionManager } from './skills/terminal.js';
+import { LspClientManager } from './skills/codeIntel.js';
 import type { ExecutionBackend, OMAgentOptions, OMConfig } from './types.js';
 
 export interface HarnessRuntimeOptions extends OMAgentOptions {
   resolvedConfig?: OMConfig;
   embeddingService?: EmbeddingService;
   eventBus?: RunEventBus;
-  onRouterEvent?: (event: string, payload: any) => void;
+  onRouterEvent?: (event: string, payload: unknown) => void;
 }
 
 export class HarnessRuntime {
@@ -42,11 +42,13 @@ export class HarnessRuntime {
   scheduler: TriggerScheduler;
   worktreePool: WorktreePool;
   fastPath: FastPathRouter;
+  terminalManager: TerminalSessionManager;
+  lspManager: LspClientManager;
   initialized: boolean;
   private _initPromise: Promise<void> | null;
   private _closed: boolean;
   private _auditUnsub: (() => void) | null;
-  private _routerEventHandlers: Set<(event: string, payload: any) => void>;
+  private _routerEventHandlers: Set<(event: string, payload: unknown) => void>;
 
   constructor(options: HarnessRuntimeOptions = {}) {
     this.id = `rt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
@@ -63,6 +65,7 @@ export class HarnessRuntime {
     });
 
     this.memory = new OMMemory(this.config.memoryDir, {
+      embeddingService: this.embeddingService,
       asyncEmbedder: this.embeddingService.asAsyncEmbedder()
     });
     this.execution = options.executionBackend || createExecutionBackend(this.config.execution, this.config.workspaceDir);
@@ -76,7 +79,7 @@ export class HarnessRuntime {
       config: this.config,
       routing: options.routing || this.config.routing,
       systemOne: this.systemOne,
-      onEvent: (event: string, payload: any) => {
+      onEvent: (event: string, payload: unknown) => {
         this.eventBus.publish('router_event', { event, ...(payload && typeof payload === 'object' ? payload : { payload }) });
         for (const handler of this._routerEventHandlers) {
           try {
@@ -90,13 +93,16 @@ export class HarnessRuntime {
     this.mcpManager = new MCPManager();
     this.snapshots = new WorkspaceSnapshotManager(this.config.workspaceDir, null, this.execution);
     this.scheduler = new TriggerScheduler();
+    const rawCfg = this.config as unknown as Record<string, unknown>;
     this.worktreePool = new WorktreePool(this.git, {
-      maxWarm: Number((this.config as Record<string, any>).worktreePoolSize ?? 0)
+      maxWarm: Number(rawCfg.worktreePoolSize ?? 0)
     });
     this.fastPath = new FastPathRouter(
-      options.fastPath || (this.config as Record<string, any>).fastPath || {},
+      options.fastPath || (rawCfg.fastPath as Record<string, unknown> | undefined) || {},
       { embeddingService: this.embeddingService }
     );
+    this.terminalManager = new TerminalSessionManager();
+    this.lspManager = new LspClientManager();
     this.audit = new OMAuditLedger(this.config.memoryDir, {
       ownerId: typeof (options as Record<string, unknown>).ownerId === 'string'
         ? String((options as Record<string, unknown>).ownerId)
@@ -112,37 +118,37 @@ export class HarnessRuntime {
 
   private _attachAuditSubscriber(): () => void {
     const unsubLlm = this.eventBus.subscribe('llm_call', (evt) => {
-      const d = evt.data as Record<string, any>;
+      const d = evt.data as Record<string, unknown>;
       this.audit.recordLlmUsage({
-        provider: evt.provider || d.provider || 'unknown',
-        model: evt.model || d.model || 'unknown',
+        provider: evt.provider || String(d.provider || 'unknown'),
+        model: evt.model || String(d.model || 'unknown'),
         promptTokens: Number(d.promptTokens || 0),
         completionTokens: Number(d.completionTokens || 0),
         totalTokens: Number(d.totalTokens || 0),
-        step: d.step,
+        step: typeof d.step === 'number' ? d.step : undefined,
         sessionId: evt.sessionId,
         runId: evt.runId
       });
     });
     const unsubTool = this.eventBus.subscribe('tool_result', (evt) => {
-      const d = evt.data as Record<string, any>;
+      const d = evt.data as Record<string, unknown>;
       this.audit.recordToolCall({
         toolName: String(d.toolName || 'unknown'),
-        args: d.args,
+        args: d.args as Record<string, unknown> | undefined,
         success: d.success !== false,
         durationMs: Number(d.durationMs || 0),
         error: d.error ? String(d.error) : undefined,
-        step: d.step,
+        step: typeof d.step === 'number' ? d.step : undefined,
         sessionId: evt.sessionId,
         runId: evt.runId
       });
     });
     const unsubApproval = this.eventBus.subscribe('approval_decision', (evt) => {
-      const d = evt.data as Record<string, any>;
+      const d = evt.data as Record<string, unknown>;
       this.audit.append('approval_decision', d, { sessionId: evt.sessionId, runId: evt.runId });
     });
     const unsubHeal = this.eventBus.subscribe('self_heal', (evt) => {
-      const d = evt.data as Record<string, any>;
+      const d = evt.data as Record<string, unknown>;
       this.audit.append('security_event', {
         category: 'self_heal',
         ...d
@@ -156,7 +162,7 @@ export class HarnessRuntime {
     };
   }
 
-  addRouterEventListener(handler: (event: string, payload: any) => void): () => void {
+  addRouterEventListener(handler: (event: string, payload: unknown) => void): () => void {
     this._routerEventHandlers.add(handler);
     return () => {
       this._routerEventHandlers.delete(handler);
@@ -210,8 +216,8 @@ export class HarnessRuntime {
     this.worktreePool.drain();
     await this.eventBus.flush();
     this.eventBus.clear();
-    defaultTerminalManager.closeAll();
-    disposeAllLspClients();
+    this.terminalManager.closeAll();
+    this.lspManager.disposeAll();
     this.mcpManager?.closeAll();
     await this.memory?.flush?.();
     this.memory?.close?.();

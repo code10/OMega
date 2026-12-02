@@ -54,7 +54,7 @@ describe('Hugging Face Hub & Inference Router Integration', () => {
     assert.equal(OMAgent.normalizeProvider('hf'), 'huggingface');
     assert.equal(OMAgent.normalizeProvider('huggingface'), 'huggingface');
 
-    const agent = new OMAgent({ provider: 'om' });
+    const agent = new OMAgent({ provider: 'mock' });
     const prevHf = process.env.HF_TOKEN;
     const prevApi = process.env.HUGGINGFACE_API_KEY;
     const prevHub = process.env.HUGGINGFACEHUB_API_TOKEN;

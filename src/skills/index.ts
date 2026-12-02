@@ -16,6 +16,7 @@ import { desktopSkills } from './desktop.js';
 import { clipboardSkills } from './clipboard.js';
 import { documentSkills } from './documents.js';
 import type { SkillContext, SkillDefinition, SkillResult, ToolParametersSchema } from '../types.js';
+import { getErrorMessage, getErrorStack } from '../utils/errors.js';
 
 /**
  * Lightweight frontmatter parser for SKILL.md files
@@ -105,9 +106,24 @@ export function parseSkillMarkdown(content: string, defaultName = 'workflow-skil
 export class SkillRegistry {
   skills: Map<string, SkillDefinition<any>>;
 
-  constructor() {
+  constructor(options: { skipBuiltIns?: boolean } = {}) {
     this.skills = new Map();
-    this.registerBuiltIns();
+    if (!options.skipBuiltIns) {
+      this.registerBuiltIns();
+    }
+  }
+
+  /**
+   * Create a per-agent filtered view of this registry without mutating the parent registry.
+   */
+  createFilteredView(predicate: (skill: SkillDefinition<any>) => boolean): SkillRegistry {
+    const view = new SkillRegistry({ skipBuiltIns: true });
+    for (const skill of this.skills.values()) {
+      if (predicate(skill)) {
+        view.skills.set(skill.name, skill);
+      }
+    }
+    return view;
   }
 
   registerBuiltIns() {
@@ -154,6 +170,8 @@ export class SkillRegistry {
       triggers: skill.triggers || [],
       disableModelInvocation: Boolean(skill.disableModelInvocation),
       references: skill.references || [],
+      ...(skill.sideEffectClass ? { sideEffectClass: skill.sideEffectClass } : {}),
+      ...(typeof skill.idempotent === 'boolean' ? { idempotent: skill.idempotent } : {}),
       source: sourceOverride || skill.source || 'runtime'
     };
 
@@ -248,12 +266,12 @@ export class SkillRegistry {
     try {
       const res = await skill.execute(args || {}, context);
       return (res && typeof res === 'object' ? res : { success: true, value: res }) as SkillResult;
-    } catch (err: any) {
+    } catch (err: unknown) {
       return {
         success: false,
         unhandled: true,
-        stack: err?.stack,
-        error: `Execution error in skill '${name}': ${err.message}`
+        stack: getErrorStack(err),
+        error: `Execution error in skill '${name}': ${getErrorMessage(err)}`
       };
     }
   }
@@ -277,8 +295,8 @@ export class SkillRegistry {
     let entries = [];
     try {
       entries = fs.readdirSync(dirPath, { withFileTypes: true });
-    } catch (err: any) {
-      console.warn(`[SkillRegistry] Cannot read skills directory ${dirPath}: ${err.message}`);
+    } catch (err: unknown) {
+      console.warn(`[SkillRegistry] Cannot read skills directory ${dirPath}: ${getErrorMessage(err)}`);
       return;
     }
 
@@ -292,8 +310,8 @@ export class SkillRegistry {
           const fileUrl = `${pathToFileURL(fullPath).href}?t=${stat.mtimeMs}`;
           const module = await import(fileUrl);
           this._registerModuleExports(module);
-        } catch (err: any) {
-          console.warn(`[SkillRegistry] Failed to load skill from ${entry.name}: ${err.message}`);
+        } catch (err: unknown) {
+          console.warn(`[SkillRegistry] Failed to load skill from ${entry.name}: ${getErrorMessage(err)}`);
         }
       }
 
@@ -316,8 +334,8 @@ export class SkillRegistry {
             if (fs.existsSync(refDir) && fs.statSync(refDir).isDirectory()) {
               try {
                 references.push(...fs.readdirSync(refDir).filter((f) => f.endsWith('.md')));
-              } catch (err: any) {
-                console.warn(`[SkillRegistry] Could not read references in ${entry.name}: ${err.message}`);
+              } catch (err: unknown) {
+                console.warn(`[SkillRegistry] Could not read references in ${entry.name}: ${getErrorMessage(err)}`);
               }
             }
 
@@ -349,8 +367,8 @@ export class SkillRegistry {
                 };
               }
             }, 'directory');
-          } catch (err: any) {
-            console.warn(`[SkillRegistry] Failed to load SKILL.md from directory ${entry.name}: ${err.message}`);
+          } catch (err: unknown) {
+            console.warn(`[SkillRegistry] Failed to load SKILL.md from directory ${entry.name}: ${getErrorMessage(err)}`);
           }
         }
 
@@ -362,8 +380,8 @@ export class SkillRegistry {
             const fileUrl = `${pathToFileURL(jsIndexPath).href}?t=${stat.mtimeMs}`;
             const module = await import(fileUrl);
             this._registerModuleExports(module);
-          } catch (err: any) {
-            console.warn(`[SkillRegistry] Failed to load index.js from directory ${entry.name}: ${err.message}`);
+          } catch (err: unknown) {
+            console.warn(`[SkillRegistry] Failed to load index.js from directory ${entry.name}: ${getErrorMessage(err)}`);
           }
         }
       }
@@ -401,8 +419,8 @@ export class SkillRegistry {
               };
             }
           }, 'directory');
-        } catch (err: any) {
-          console.warn(`[SkillRegistry] Failed to load markdown skill from ${entry.name}: ${err.message}`);
+        } catch (err: unknown) {
+          console.warn(`[SkillRegistry] Failed to load markdown skill from ${entry.name}: ${getErrorMessage(err)}`);
         }
       }
     }

@@ -153,7 +153,7 @@ export class OMEvalRunner {
   static async runSuite(suite: Record<string, any>, options: Record<string, any> = {}) {
     const targets = Array.isArray(options.targets) && options.targets.length > 0
       ? options.targets
-      : [{ provider: options.provider || suite.provider || 'om', model: options.model || suite.model || 'om-turbo' }];
+      : [{ provider: options.provider || suite.provider, model: options.model || suite.model }];
 
     const report: { name: string; executedAt: string; targets: any[] } = {
       name: suite.name || 'OMega Eval Suite',

@@ -2,14 +2,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { createLogger } from '../utils/logger.js';
+import { getErrorMessage } from '../utils/errors.js';
 import {
   EMBEDDING_DIM,
   WORD_TO_CONCEPTS,
   cosineSimilarity,
-  embedText,
   stemWord,
   tokenize
 } from './embeddings.js';
+import { EmbeddingService } from '../embeddingService.js';
 
 const log = createLogger('VectorStore');
 
@@ -17,7 +18,7 @@ export interface VectorDocument {
   id: string;
   text: string;
   source: string;
-  metadata: Record<string, any>;
+  metadata: Record<string, unknown>;
   hash: string;
   vector: number[];
   timestamp: string;
@@ -27,7 +28,7 @@ export interface VectorUpsertItem {
   id?: string;
   text: string;
   source?: string;
-  metadata?: Record<string, any>;
+  metadata?: Record<string, unknown>;
   vector?: number[] | null;
 }
 
@@ -40,7 +41,7 @@ export interface VectorSearchResult {
   text: string;
   score: number;
   vectorSimilarity: number;
-  metadata: Record<string, any>;
+  metadata: Record<string, unknown>;
   timestamp: string;
 }
 
@@ -54,9 +55,10 @@ export class VectorStore {
   _docCache: Map<string, { tokenSet: Set<string>; stems: Set<string>; lowerText: string }>;
   _hashIndex: Map<string, number>;
   _idIndex: Map<string, number>;
+  embeddingService: EmbeddingService;
   asyncEmbedder: ((text: string) => Promise<number[]>) | null;
 
-  constructor(storePath: string, options: Record<string, any> = {}) {
+  constructor(storePath: string, options: { embeddingService?: EmbeddingService; asyncEmbedder?: ((text: string) => Promise<number[]>) | null } = {}) {
     this.storePath = storePath;
     this.documents = [];
     this._loaded = false;
@@ -67,10 +69,17 @@ export class VectorStore {
     this._hashIndex = new Map();
     this._idIndex = new Map();
     this.asyncEmbedder = typeof options.asyncEmbedder === 'function' ? options.asyncEmbedder : null;
+    this.embeddingService = options.embeddingService instanceof EmbeddingService
+      ? options.embeddingService
+      : new EmbeddingService({ asyncEmbedder: this.asyncEmbedder || undefined });
+    if (!this.asyncEmbedder && this.embeddingService.hasAsyncBackend()) {
+      this.asyncEmbedder = this.embeddingService.asAsyncEmbedder() ?? null;
+    }
   }
 
   setEmbedder(asyncEmbedder: ((text: string) => Promise<number[]>) | null) {
     this.asyncEmbedder = typeof asyncEmbedder === 'function' ? asyncEmbedder : null;
+    this.embeddingService.setAsyncEmbedder(this.asyncEmbedder);
   }
 
   _primeDocCache(doc: VectorDocument) {
@@ -106,8 +115,8 @@ export class VectorStore {
           this.documents = raw.documents;
           this._rebuildIndexes();
         }
-      } catch (err: any) {
-        log.warn(`Failed to load vector store at ${this.storePath}: ${err.message}`);
+      } catch (err: unknown) {
+        log.warn(`Failed to load vector store at ${this.storePath}: ${getErrorMessage(err)}`);
         this.documents = [];
       }
     }
@@ -136,8 +145,8 @@ export class VectorStore {
         fs.mkdirSync(dir, { recursive: true });
       }
       fs.writeFileSync(this.storePath, this._buildPayload(), 'utf8');
-    } catch (err: any) {
-      log.warn(`Failed to save vector store: ${err.message}`);
+    } catch (err: unknown) {
+      log.warn(`Failed to save vector store: ${getErrorMessage(err)}`);
     }
   }
 
@@ -147,7 +156,7 @@ export class VectorStore {
     if (this._saveTimer) clearTimeout(this._saveTimer);
     this._saveTimer = setTimeout(() => {
       this._saveTimer = null;
-      this.flush().catch((err: any) => log.warn(`Async vector save failed: ${err.message}`));
+      this.flush().catch((err: unknown) => log.warn(`Async vector save failed: ${getErrorMessage(err)}`));
     }, delayMs);
     this._saveTimer.unref?.();
   }
@@ -171,9 +180,9 @@ export class VectorStore {
       const dir = path.dirname(this.storePath);
       await fs.promises.mkdir(dir, { recursive: true });
       await fs.promises.writeFile(this.storePath, this._buildPayload(), 'utf8');
-    } catch (err: any) {
-      if (err && err.code === 'ENOENT') return;
-      log.warn(`Failed to flush vector store: ${err.message}`);
+    } catch (err: unknown) {
+      if (err && typeof err === 'object' && (err as { code?: string }).code === 'ENOENT') return;
+      log.warn(`Failed to flush vector store: ${getErrorMessage(err)}`);
     }
   }
 
@@ -198,7 +207,7 @@ export class VectorStore {
       source,
       metadata,
       hash,
-      vector: Array.isArray(vector) && vector.length > 0 ? vector : embedText(cleanText),
+      vector: Array.isArray(vector) && vector.length > 0 ? vector : this.embeddingService.embedSync(cleanText),
       timestamp: new Date().toISOString()
     };
 
@@ -227,8 +236,8 @@ export class VectorStore {
     if (!vector && this.asyncEmbedder && item.text) {
       try {
         vector = await this.asyncEmbedder(item.text);
-      } catch (err: any) {
-        log.warn(`Async embedder failed, falling back to LSH: ${err.message}`);
+      } catch (err: unknown) {
+        log.warn(`Async embedder failed, falling back to LSH: ${getErrorMessage(err)}`);
       }
     }
     return this.upsertDocument({ ...item, vector }, persist);
@@ -301,7 +310,7 @@ export class VectorStore {
     this.save();
   }
 
-  search(query: string, options: Record<string, any> = {}): VectorSearchResult[] {
+  search(query: string, options: { topK?: number; minScore?: number; sourceFilter?: string; queryVector?: number[] } = {}): VectorSearchResult[] {
     this._ensureLoaded();
     const q = (query || '').trim();
     if (!q || this.documents.length === 0) return [];
@@ -310,7 +319,7 @@ export class VectorStore {
     const minScore = options.minScore ?? 0.08;
     const sourceFilter = options.sourceFilter || null;
 
-    const queryVec: number[] = Array.isArray(options.queryVector) ? options.queryVector : embedText(q);
+    const queryVec: number[] = Array.isArray(options.queryVector) ? options.queryVector : this.embeddingService.embedSync(q);
     const queryTokens = tokenize(q);
     const queryStems = new Set(queryTokens.map(stemWord));
     const lowerQuery = q.toLowerCase();
@@ -361,9 +370,9 @@ export class VectorStore {
         scored.push({
           id: doc.id,
           source: doc.source,
-          file: doc.metadata?.file || doc.source,
-          line: doc.metadata?.line || 1,
-          type: doc.metadata?.type || 'memory',
+          file: typeof doc.metadata?.file === 'string' ? doc.metadata.file : doc.source,
+          line: typeof doc.metadata?.line === 'number' ? doc.metadata.line : 1,
+          type: typeof doc.metadata?.type === 'string' ? doc.metadata.type : 'memory',
           text: doc.text,
           score: hybridScore,
           vectorSimilarity: Number(cosSim.toFixed(4)),
@@ -377,16 +386,16 @@ export class VectorStore {
     return scored.slice(0, topK);
   }
 
-  async searchAsync(query: string, options: Record<string, any> = {}): Promise<VectorSearchResult[]> {
+  async searchAsync(query: string, options: { topK?: number; minScore?: number; sourceFilter?: string; queryVector?: number[] } = {}): Promise<VectorSearchResult[]> {
     let queryVector = options.queryVector || null;
     if (!queryVector && this.asyncEmbedder && query) {
       try {
         queryVector = await this.asyncEmbedder(query);
-      } catch (err: any) {
-        log.warn(`Async query embedding failed, falling back to LSH: ${err.message}`);
+      } catch (err: unknown) {
+        log.warn(`Async query embedding failed, falling back to LSH: ${getErrorMessage(err)}`);
       }
     }
-    return this.search(query, { ...options, queryVector });
+    return this.search(query, { ...options, queryVector: queryVector ?? undefined });
   }
 
   getStats() {

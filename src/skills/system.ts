@@ -78,8 +78,7 @@ export const systemSkills: SkillDefinition[] = [
       }
     },
     execute: async (args: Record<string, unknown> = {}, context: SkillContext = {}) => {
-      const rawProv = String(args.provider || context?.config?.provider || 'gemini').toLowerCase();
-      const provider = (rawProv === 'mock' || rawProv === 'omega') ? 'om' : rawProv;
+      const provider = String(args.provider || context?.config?.provider || 'gemini').toLowerCase();
       const includeHardware = provider === 'local' || provider === 'all';
       const hardware = includeHardware ? await ModelService.getHardwareProfile() : undefined;
       const models = await ModelService.listModels({

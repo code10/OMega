@@ -155,8 +155,8 @@ test('Gateway daemon API routes create, run, inspect, and delete triggers', asyn
     workspaceDir: dir,
     memoryDir: path.join(dir, '.mem'),
     authToken: token,
-    provider: 'om',
-    model: 'om-turbo'
+    provider: 'mock',
+    model: 'mock-turbo'
   });
 
   try {

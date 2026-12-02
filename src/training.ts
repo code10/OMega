@@ -3,7 +3,7 @@ import path from 'node:path';
 import { OMEvalRunner } from './eval.js';
 
 /**
- * Tier 2: Continuous Fine-Tuning Data Pipeline (SFT + DPO) & Eval-Gated Adapter Promotion.
+ * [Experimental] SFT/DPO JSONL dataset exporter & eval-gate helper for recorded session traces.
  */
 export class OMTrainingPipeline {
   /**

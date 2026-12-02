@@ -7,30 +7,30 @@ import { ModelService } from '../dist/modelService.js';
 import { classifyHardwareProfile, detectSystemHardware } from '../dist/deviceSpecs.js';
 import { OMAgent } from '../dist/agent.js';
 import { SkillRegistry } from '../dist/skills/index.js';
-import { OMProvider } from '../dist/providers/omega.js';
+import { MockProvider } from '../dist/providers/mock.js';
 import { createProvider } from '../dist/providers/index.js';
 
 test('ModelService and ListModels command verification', async (t) => {
   await t.test('ModelService.ListModels returns OM models when provider is om', async () => {
-    const models = await ModelService.ListModels({ provider: 'om' });
+    const models = await ModelService.ListModels({ provider: 'mock' });
     assert.ok(Array.isArray(models));
     assert.ok(models.length >= 3);
-    assert.ok(models.some((m) => m.id === 'om-v1'));
-    assert.ok(models.some((m) => m.id === 'om-turbo'));
-    assert.ok(models.some((m) => m.id === 'om-reasoning'));
-    assert.equal(models[0].provider, 'om');
+    assert.ok(models.some((m) => m.id === 'mock-v1'));
+    assert.ok(models.some((m) => m.id === 'mock-turbo'));
+    assert.ok(models.some((m) => m.id === 'mock-reasoning'));
+    assert.equal(models[0].provider, 'mock');
   });
 
   await t.test('ModelService.listModels instance and static methods behave identically', async () => {
-    const service = new ModelService({ provider: 'om' });
+    const service = new ModelService({ provider: 'mock' });
     const instanceList = await service.ListModels();
-    const staticList = await ModelService.ListModels({ provider: 'om' });
+    const staticList = await ModelService.ListModels({ provider: 'mock' });
     assert.deepEqual(instanceList, staticList);
   });
 
   await t.test('OMAgent.listModels and OMAgent.ListModels delegate to ModelService', async () => {
     const agent = new OMAgent({
-      provider: 'om',
+      provider: 'mock',
       providers: {
         deepseek: { apiKey: 'test-deepseek-key' },
         kimi: { apiKey: 'test-kimi-key' },
@@ -41,11 +41,11 @@ test('ModelService and ListModels command verification', async (t) => {
     const models = await agent.ListModels();
     assert.ok(Array.isArray(models));
     assert.ok(models.length >= 3);
-    assert.ok(models.some((m) => m.id === 'om-v1'));
+    assert.ok(models.some((m) => m.id === 'mock-v1'));
   });
 
   await t.test('Provider instance listModels and ListModels work', async () => {
-    const provider = new OMProvider();
+    const provider = new MockProvider();
     const models = await provider.ListModels();
     assert.ok(Array.isArray(models));
     assert.ok(models.length >= 3);
@@ -54,10 +54,10 @@ test('ModelService and ListModels command verification', async (t) => {
   await t.test('list_models skill is registered and executable', async () => {
     const registry = new SkillRegistry();
     assert.equal(registry.has('list_models'), true);
-    const result = await registry.execute('list_models', { provider: 'om' });
-    assert.equal(result.provider, 'om');
+    const result = await registry.execute('list_models', { provider: 'mock' });
+    assert.equal(result.provider, 'mock');
     assert.ok(result.count >= 3);
-    assert.ok(result.models.some((m) => m.id === 'om-v1'));
+    assert.ok(result.models.some((m) => m.id === 'mock-v1'));
   });
 
   await t.test('ModelService.listGeminiModels validates API key requirement', async () => {
@@ -69,8 +69,8 @@ test('ModelService and ListModels command verification', async (t) => {
     );
   });
 
-  await t.test('OMProvider answers directly with reasoning and does not dump capabilities', async () => {
-    const provider = new OMProvider();
+  await t.test('MockProvider answers directly with reasoning and does not dump capabilities', async () => {
+    const provider = new MockProvider();
     const reply1 = await provider.chat({
       messages: [{ role: 'user', content: 'why is the sky blue?' }]
     });
@@ -116,7 +116,7 @@ test('ModelService and ListModels command verification', async (t) => {
     try {
       const agent = new OMAgent({
         rootDir: tmpRoot,
-        provider: 'om',
+        provider: 'mock',
         providers: {
           deepseek: { apiKey: 'test-deepseek-key' },
           kimi: { apiKey: 'test-kimi-key' },
@@ -124,10 +124,10 @@ test('ModelService and ListModels command verification', async (t) => {
           glm: { apiKey: 'test-glm-key' }
         }
       });
-      const localRes = await agent.run('/local om-turbo');
+      const localRes = await agent.run('/local mock-turbo');
       assert.equal(localRes.success, true);
-      assert.equal(agent.config.provider, 'om');
-      assert.equal(agent.config.model, 'om-turbo');
+      assert.equal(agent.config.provider, 'mock');
+      assert.equal(agent.config.model, 'mock-turbo');
       assert.ok(localRes.content.includes('Local'));
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
@@ -171,7 +171,7 @@ test('ModelService and ListModels command verification', async (t) => {
     try {
       const agent = new OMAgent({
         rootDir: tmpRoot,
-        provider: 'om',
+        provider: 'mock',
         providers: {
           deepseek: { apiKey: 'test-deepseek-key' },
           kimi: { apiKey: 'test-kimi-key' },
@@ -340,11 +340,11 @@ test('ModelService and ListModels command verification', async (t) => {
           enabled: true,
           strategy: 'latency',
           balancePrimary: true,
-          fallbackChain: [{ provider: 'om', model: 'om-reasoning' }]
+          fallbackChain: [{ provider: 'mock', model: 'mock-reasoning' }]
         }
       });
       router.providerMetrics.set('local/gemma-3-4b', { ewmaLatencyMs: 12000, ewmaTtftMs: 5000 });
-      router.providerMetrics.set('om/om-reasoning', { ewmaLatencyMs: 1, ewmaTtftMs: 1 });
+      router.providerMetrics.set('mock/mock-reasoning', { ewmaLatencyMs: 1, ewmaTtftMs: 1 });
       assert.equal(router._selectBalancedTarget(localProv, 'local', 'gemma-3-4b'), null);
 
       // Live host detection & list_models skill integration (isolated to tmpRoot so CI runners without pre-installed models pass deterministically)
@@ -367,6 +367,110 @@ test('ModelService and ListModels command verification', async (t) => {
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
+  });
+
+  await t.test('mock provider is opt-in only, rejects legacy om/omega names, and total provider failure is loud', async () => {
+    const { createProvider, ModelRouter } = await import('../dist/providers/index.js');
+    const { loadConfig } = await import('../dist/config.js');
+
+    // Hard rename: legacy names throw instead of silently falling back to mock
+    assert.throws(() => createProvider({ provider: 'om' }), /Unknown model provider/i);
+    assert.throws(() => createProvider({ provider: 'omega' }), /Unknown model provider/i);
+    assert.throws(() => createProvider({}), /No model provider configured/i);
+
+    // Explicit 'mock' works with mock-* model IDs
+    const mockProv = createProvider({ provider: 'mock' });
+    assert.equal(mockProv.name, 'mock');
+    assert.equal(mockProv.model, 'mock-turbo');
+
+    // 'auto' without any API keys fails loudly
+    const envKeys = [
+      'GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'DEEPSEEK_API_KEY',
+      'KIMI_API_KEY', 'MOONSHOT_API_KEY', 'QWEN_API_KEY', 'DASHSCOPE_API_KEY',
+      'GLM_API_KEY', 'ZHIPU_API_KEY', 'HF_TOKEN', 'HUGGINGFACE_API_KEY',
+      'HUGGINGFACEHUB_API_TOKEN', 'OM_PROVIDER'
+    ];
+    const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
+    for (const k of envKeys) process.env[k] = '';
+    const tmpCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-auto-fail-'));
+    try {
+      assert.throws(
+        () => loadConfig({ rootDir: tmpCfgDir, provider: 'auto' }),
+        /No model provider configured/i
+      );
+
+      // Default fallbackChain in config and ModelRouter must not include mock or om
+      const cfg = loadConfig({ rootDir: tmpCfgDir, provider: 'mock' });
+      assert.equal(
+        cfg.routing.fallbackChain.some((c) => c.provider === 'mock' || c.provider === 'om'),
+        false
+      );
+      const defaultRouter = new ModelRouter({});
+      assert.equal(
+        defaultRouter.routingConfig.fallbackChain.some((c) => c.provider === 'mock' || c.provider === 'om'),
+        false
+      );
+    } finally {
+      fs.rmSync(tmpCfgDir, { recursive: true, force: true });
+      for (const [k, v] of Object.entries(savedEnv)) {
+        if (v === undefined) delete process.env[k];
+        else process.env[k] = v;
+      }
+    }
+
+    // Budget fallbackToLocal and complexity simpleToLocal do NOT default to mock
+    let cloudCalls = 0;
+    const cloudProv = {
+      name: 'openai',
+      model: 'gpt-4o',
+      chat: async () => {
+        cloudCalls++;
+        return { content: 'from-cloud', toolCalls: [], usage: { total_tokens: 5 } };
+      }
+    };
+    const routerNoTarget = new ModelRouter({
+      routing: {
+        budget: { maxSessionTokens: 10, fallbackToLocal: true },
+        complexityRouting: { enabled: true, simpleToLocal: true }
+      }
+    });
+    const res = await routerNoTarget.chat(cloudProv, {
+      messages: [{ role: 'user', content: 'hi' }],
+      systemPrompt: ''
+    });
+    assert.equal(cloudCalls, 1);
+    assert.equal(res.routedProvider, 'openai');
+
+    routerNoTarget.budgetLedger.recordUsage('default', 50, 0);
+    await assert.rejects(
+      () => routerNoTarget.chat(cloudProv, { messages: [{ role: 'user', content: 'hi' }], systemPrompt: '' }),
+      /budget exceeded/i
+    );
+
+    // Total provider failure throws ALL_PROVIDERS_FAILED and emits all_providers_failed
+    const events = [];
+    const failingPrimary = {
+      name: 'openai',
+      model: 'gpt-4o',
+      chat: async () => { throw new Error('primary down'); }
+    };
+    const failingFallback = {
+      name: 'anthropic',
+      model: 'claude-3-5-sonnet',
+      chat: async () => { throw new Error('fallback down'); }
+    };
+    const failoverRouter = new ModelRouter({
+      routing: {
+        maxRetries: 0,
+        fallbackChain: [{ provider: 'anthropic', model: 'claude-3-5-sonnet', providerInstance: failingFallback }]
+      },
+      onEvent: (ev, payload) => events.push({ ev, payload })
+    });
+    await assert.rejects(
+      () => failoverRouter.chat(failingPrimary, { messages: [{ role: 'user', content: 'hi' }], systemPrompt: '' }),
+      (err) => err.code === 'ALL_PROVIDERS_FAILED' && /All model providers failed/i.test(err.message)
+    );
+    assert.ok(events.some((e) => e.ev === 'all_providers_failed'));
   });
 });
 

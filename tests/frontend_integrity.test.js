@@ -14,8 +14,8 @@ test('Frontend HTML partials, CSS modules, and DOM IDs integrity', async () => {
     host: '127.0.0.1',
     workspaceDir: TMP_DIR,
     memoryDir: path.join(TMP_DIR, '.mem'),
-    provider: 'om',
-    model: 'om-turbo'
+    provider: 'mock',
+    model: 'mock-turbo'
   });
 
   try {
