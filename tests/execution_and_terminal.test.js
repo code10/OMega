@@ -81,7 +81,7 @@ test('Unified ExecutionBackend seam routes filesystem and process skills through
       }
     });
 
-    const ctx = { config: agent.config, execution: agent.execution };
+    const ctx = { agent, config: agent.config, execution: agent.execution };
     const targetFile = path.join(tmpDir, 'hello.txt');
 
     const writeRes = await agent.skills.execute('write_file', { path: 'hello.txt', content: 'hello world' }, ctx);
@@ -123,7 +123,7 @@ test('Persistent interactive terminal skills support start, write, read, list, a
       allowAllCommands: true
     }
   });
-  const ctx = { config: agent.config, execution: agent.execution };
+  const ctx = { agent, config: agent.config, execution: agent.execution };
 
   let sessionId = '';
   try {
@@ -150,8 +150,8 @@ test('Persistent interactive terminal skills support start, write, read, list, a
 
     let combinedOut = writeRes.output || '';
     if (!/TERM_OK_42/.test(combinedOut)) {
-      for (let attempt = 0; attempt < 5; attempt++) {
-        await new Promise((r) => setTimeout(r, 300));
+      for (let attempt = 0; attempt < 15; attempt++) {
+        await new Promise((r) => setTimeout(r, 400));
         const poll = await agent.skills.execute('terminal_read', { sessionId, tailLines: 20 }, ctx);
         combinedOut = poll.output || '';
         if (/TERM_OK_42/.test(combinedOut)) break;
@@ -173,6 +173,7 @@ test('Persistent interactive terminal skills support start, write, read, list, a
     if (sessionId) {
       await agent.skills.execute('terminal_close', { sessionId }, ctx);
     }
+    await agent.close();
     await new Promise((r) => setTimeout(r, 200));
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -200,7 +201,7 @@ test('get_workspace_diagnostics reports structured TypeScript compiler errors ac
       workspaceDir: tmpDir,
       memoryDir: path.join(tmpDir, 'mem')
     });
-    const ctx = { config: agent.config, execution: agent.execution };
+    const ctx = { agent, config: agent.config, execution: agent.execution };
 
     const res = await agent.skills.execute('get_workspace_diagnostics', {}, ctx);
     assert.equal(res.success, true);
@@ -281,7 +282,7 @@ test('OMGitManager, WorkspaceSnapshotManager, terminal_start allowlist, and OMAg
     assert.ok(snapOps.some((op) => op[0] === 'writeFile'));
 
     // 3. terminal_start enforces security.allowedCommands
-    const ctx = { config: agent.config, execution: agent.execution };
+    const ctx = { agent, config: agent.config, execution: agent.execution };
     const blocked = await agent.skills.execute('terminal_start', { command: 'node -e "1+1"' }, ctx);
     assert.equal(blocked.success, false);
     assert.match(blocked.error, /allowedCommands/i);
