@@ -303,7 +303,7 @@ export async function startGateway(options: Record<string, any> = {}) {
       return;
     }
 
-    // 3. Memory & Training Routes (/api/memory*, /api/training/export)
+    // 3. Memory Routes (/api/memory*)
     if (await handleMemoryRoutes({ req, res, pathname, url, agent: reqAgent })) return;
 
     // 3b. Git Routes (/api/git/status, /api/git/diff)

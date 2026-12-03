@@ -14,8 +14,7 @@ import {
   SessionReplay,
   OMDaemon,
   OMEvalRunner,
-  OMSelfImprover,
-  OMTrainingPipeline,
+  distillMemory,
   startGateway
 } from '../dist/index.js';
 import { MCPClient } from '../dist/mcp/client.js';
@@ -360,7 +359,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     }
   });
 
-  it('12. Tier 1 (OMSelfImprover) distills daily insights and promotes SKILL.md workflows', async () => {
+  it('12. distillMemory distills daily insights into MEMORY.md', async () => {
     const tmp = makeTempDir();
     try {
       const skillsDir = path.join(tmp, 'skills');
@@ -373,61 +372,10 @@ describe('OMega Core Reliability & Distinctive Features', () => {
       agent.memory.logDaily('Decided to use PostgreSQL 16 for persistence.');
       await agent.run('What is the current time?');
 
-      const distilled = await OMSelfImprover.distill(agent);
+      const distilled = await distillMemory(agent.memory, {}, agent);
       assert.equal(distilled.success, true);
       assert.ok(distilled.factsAdded >= 1);
       assert.ok(agent.memory.readLongTermMemory().includes('PostgreSQL 16'));
-
-      const promoted = OMSelfImprover.promoteWorkflow(skillsDir, {
-        name: 'health-check',
-        description: 'Run system health check',
-        steps: ['Call get_system_info', 'Summarize findings'],
-        triggers: ['health', 'status']
-      });
-      assert.equal(promoted.success, true);
-      assert.ok(fs.existsSync(promoted.path));
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it('13. Tier 2 (OMTrainingPipeline) exports SFT/DPO JSONL and gates promotion via OMEvalRunner', async () => {
-    const tmp = makeTempDir();
-    try {
-      const memDir = path.join(tmp, 'mem');
-      const agent = new OMAgent({
-        provider: 'mock',
-        memoryDir: memDir,
-        workspaceDir: tmp
-      });
-      await agent.run('What is the current time?');
-
-      OMTrainingPipeline.recordPreference(memDir, {
-        prompt: 'What is the current time?',
-        chosen: 'The current time is 12:00 UTC.',
-        rejected: 'I do not know.'
-      });
-
-      const exported = OMTrainingPipeline.exportDataset(memDir, path.join(tmp, 'out'));
-      assert.equal(exported.success, true);
-      assert.ok(exported.sftCount >= 1);
-      assert.ok(exported.dpoCount >= 1);
-      assert.ok(fs.existsSync(exported.sftPath));
-      assert.ok(fs.existsSync(exported.dpoPath));
-
-      const promo = await OMTrainingPipeline.evaluateForPromotion(
-        {
-          name: 'Gate Suite',
-          cases: [{ id: 't1', prompt: 'What is the current time?', expectedTools: ['get_current_time'] }]
-        },
-        {
-          baselineTarget: { provider: 'mock', model: 'mock-turbo' },
-          candidateTarget: { provider: 'mock', model: 'mock-reasoning' },
-          agentOptions: { memoryDir: memDir, workspaceDir: tmp }
-        }
-      );
-      assert.equal(promo.promote, true);
-      assert.equal(promo.candidate.passRate, 100);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
@@ -463,7 +411,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     }
   });
 
-  it('supports LLM-backed OMSelfImprover.distill with graceful heuristic fallback', async () => {
+  it('supports LLM-backed distillMemory with graceful heuristic fallback', async () => {
     const tmp = makeTempDir('omega-distill-');
     try {
       const agent = new OMAgent({ provider: 'mock', memoryDir: tmp, workspaceDir: tmp });
@@ -473,7 +421,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
       agent.router = /** @type {any} */ ({
         chat: async () => ({ content: '```json\n["Production uses PostgreSQL"]\n```' })
       });
-      const llmRes = await OMSelfImprover.distill(agent, { useLLM: true });
+      const llmRes = await distillMemory(agent.memory, { useLLM: true }, agent);
       assert.equal(llmRes.mode, 'llm');
       assert.equal(llmRes.factsAdded, 1);
       assert.ok(agent.memory.readLongTermMemory().includes('Production uses PostgreSQL'));
@@ -482,7 +430,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
         chat: async () => { throw new Error('offline'); }
       });
       agent.memory.logDaily('We always prefer TypeScript strict mode.');
-      const fallbackRes = await OMSelfImprover.distill(agent, { useLLM: true });
+      const fallbackRes = await distillMemory(agent.memory, { useLLM: true }, agent);
       assert.equal(fallbackRes.mode, 'heuristic');
       assert.ok(agent.memory.readLongTermMemory().includes('TypeScript strict mode'));
       await agent.close();

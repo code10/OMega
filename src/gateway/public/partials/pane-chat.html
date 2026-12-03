@@ -40,6 +40,7 @@
 
     <!-- CENTER: Messages Feed & Bottom Floating Input -->
     <div class="chat-main-area">
+      <div class="om-hitl-slot" id="omApprovalContainer" aria-live="assertive"></div>
       <div class="messages-scroll" id="messagesContainer">
         <!-- Welcome Hero Card -->
         <div class="welcome-card">
@@ -51,11 +52,7 @@
  ╚██████╔╝██║ ╚═╝ ██║███████╗╚██████╔╝██║  ██║
   ╚═════╝ ╚═╝     ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝</pre>
           </h2>
-          <p>A local-first framework for building and running AI agents.</p>
-          <div class="welcome-submeta">
-            <span>Zero-friction deployment</span>
-            <span class="welcome-version">v1.1.0</span>
-          </div>
+          <p>Local-first AI agent harness. <span class="welcome-version">v1.1.0</span></p>
         </div>
       </div>
 
@@ -179,28 +176,6 @@
 
               <!-- Model Selector Wrapper with Dropdown directly above -->
               <div class="input-model-wrap" id="modelSelectWrap">
-                <!-- Cloud / Local Switch Segmented Toggle -->
-                <div class="chat-mode-toggle" id="chatModeToggle" title="Toggle Cloud / Local mode">
-                  <button type="button" class="chat-mode-btn" id="chatModeCloudBtn" data-mode="cloud"
-                    title="Switch to Cloud models">
-                    <svg class="chat-mode-svg" viewBox="0 0 24 24" width="12" height="12" fill="none"
-                      stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <path d="M18 10h-1.26A8 8 0 1 0 9 20h9a5 5 0 0 0 0-10z"></path>
-                    </svg>
-                    <span class="chat-mode-text">Cloud</span>
-                  </button>
-                  <button type="button" class="chat-mode-btn active" id="chatModeLocalBtn" data-mode="local"
-                    title="Switch to Local models">
-                    <svg class="chat-mode-svg" viewBox="0 0 24 24" width="12" height="12" fill="none"
-                      stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                      <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
-                      <line x1="8" y1="21" x2="16" y2="21"></line>
-                      <line x1="12" y1="17" x2="12" y2="21"></line>
-                    </svg>
-                    <span class="chat-mode-text">Local</span>
-                  </button>
-                </div>
-
                 <button type="button" class="input-model-selector-btn" id="inputModelSelectorBtn"
                   title="Current active model">
                   <span class="input-model-target-pill local" id="inputModelTargetPill">LOCAL</span>
@@ -232,7 +207,7 @@
                   </div>
                   <!-- Dropdown Cloud/Local tabs -->
                   <div class="dropdown-scope-tabs" id="dropdownScopeTabs">
-                    <button type="button" class="dropdown-scope-btn active" data-scope="all">All Models</button>
+                    <button type="button" class="dropdown-scope-btn active" data-scope="all">All</button>
                     <button type="button" class="dropdown-scope-btn" data-scope="cloud">
                       <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2"
                         stroke-linecap="round" stroke-linejoin="round">
@@ -258,7 +233,7 @@
                   </div>
                   <div class="model-dropdown-footer">
                     <button class="model-dropdown-browse-btn" id="gotoModelsTabBtn" type="button">
-                      <span>Browse Full Models</span>
+                      <span>Browse</span>
                       <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor"
                         stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
                         <polyline points="9 18 15 12 9 6"></polyline>
@@ -446,6 +421,16 @@
           <div class="activity-empty">No uncommitted changes.</div>
         </div>
         <pre class="diff-code-view" id="diffDrawerCodeView">Select a changed file to inspect its diff.</pre>
+        <div class="om-snapshots-section">
+          <div class="om-snapshots-head">
+            <span>ROLLBACK SNAPSHOTS</span>
+            <span class="om-telemetry" title="Covers write_file, patch_file, delete_file, and move_file only">file tools
+              only</span>
+          </div>
+          <div class="om-snapshot-list" id="diffDrawerSnapshotsList">
+            <div class="activity-empty">No rollback snapshots recorded yet.</div>
+          </div>
+        </div>
       </div>
     </aside>
 

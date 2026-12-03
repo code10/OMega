@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link
-    href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@300;400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;0,6..72,600;0,6..72,700;1,6..72,400;1,6..72,600&family=Outfit:wght@400;500;600;700&display=swap"
+    href="https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Inter:wght@400;500;600;700&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,600;1,6..72,400&display=swap"
     rel="stylesheet">
   <link rel="stylesheet" href="styles.css?v=9">
   <link rel="icon" type="image/svg+xml" href="om.svg?v=4">
@@ -19,7 +19,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="om.png?v=4">
 </head>
 
-<body class="dark-theme arena-theme">
+<body class="dark-theme custom-theme">
   <div class="app-layout">
     <!-- 1. LEFT ACTIVITY BAR -->
     <aside class="activity-bar">
@@ -124,7 +124,6 @@
       <div class="activity-bottom">
         <div class="rail-status-dot-wrap" id="connectionStatus" title="System Status: Connected">
           <span class="status-pulse-dot"></span>
-          <span class="status-label" id="statusLabel" style="display:none;">Online</span>
         </div>
       </div>
     </aside>
@@ -142,8 +141,6 @@
           </button>
           <div class="top-title-area">
             <h2 class="view-title" id="viewTitle">Chat</h2>
-            <span class="view-tagline" id="viewTagline" style="display:none;">Reasoning, local tool execution, and
-              persistent memory</span>
           </div>
           <span class="topbar-session-badge" id="topbarSessionTag" title="Active conversation session"
             style="display: none;">session_1</span>

@@ -1,7 +1,5 @@
 import type http from 'node:http';
-import { OMSelfImprover } from '../../selfImprove.js';
-import { OMTrainingPipeline } from '../../training.js';
-import { readDistillState } from '../../memory/distiller.js';
+import { distillMemory, readDistillState } from '../../memory/distiller.js';
 import { readJsonBody, sendJson } from '../httpUtils.js';
 
 export interface MemoryRouteContext {
@@ -63,16 +61,8 @@ export async function handleMemoryRoutes(ctx: MemoryRouteContext): Promise<boole
   if (pathname === '/api/memory/distill' && req.method === 'POST') {
     const data = await readJsonBody(req, res);
     if (!data) return true;
-    const distilled = await OMSelfImprover.distill(agent, data);
+    const distilled = await distillMemory(agent.memory, data, agent);
     sendJson(res, 200, distilled, true);
-    return true;
-  }
-
-  if (pathname === '/api/training/export' && req.method === 'POST') {
-    const data: Record<string, any> | null = await readJsonBody(req, res);
-    if (!data) return true;
-    const exported = OMTrainingPipeline.exportDataset(agent.config.memoryDir, data.outputDir);
-    sendJson(res, 200, exported, true);
     return true;
   }
 

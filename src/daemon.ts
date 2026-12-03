@@ -5,7 +5,7 @@ import { promisify } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { OMAgent } from './agent.js';
 import { OMGitManager } from './git.js';
-import { OMSelfImprover } from './selfImprove.js';
+import { distillMemory } from './memory/distiller.js';
 import { createLogger } from './utils/logger.js';
 import { buildSafeChildEnv } from './utils/redact.js';
 import { validateShellCommandPolicy } from './skills/shell.js';
@@ -276,13 +276,13 @@ export class OMDaemon extends EventEmitter {
       runOnStart: Boolean(options.runOnStart),
       enabled: true,
       handler: async (_payload: Record<string, unknown>, activeAgent: OMAgent) => {
-        const result = await OMSelfImprover.distill(activeAgent, {
+        const result = await distillMemory(activeAgent.memory, {
           useLLM: false,
           prune: options.prune ?? true,
           retainDailyDays: options.retainDailyDays,
           maxRetainedTurns: options.maxRetainedTurns,
           maxVectorDocs: options.maxVectorDocs
-        });
+        }, activeAgent);
         this.emit('distillation', result);
         return result;
       }

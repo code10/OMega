@@ -1,5 +1,13 @@
         <section class="tab-pane" id="paneDevice">
           <div class="pane-content-padded">
+            <div class="section-intro section-intro-with-action">
+              <div>
+                <h3>Device &amp; Core Engine</h3>
+                <p>Detected local CPU, GPU, NPU, memory capacity, and native runtime engine status.</p>
+              </div>
+              <button type="button" class="btn-xs ghost-xs" id="refreshDeviceSpecsBtn">Refresh</button>
+            </div>
+
             <div class="telemetry-grid">
               <div class="stat-card">
                 <span class="stat-label">CPU</span>
@@ -23,20 +31,17 @@
               </div>
             </div>
 
-            <div class="specs-card" style="margin-top: 1.5rem;">
+            <div class="specs-card specs-card-stack">
               <div class="specs-card-header">
                 <h4>Core Engine</h4>
-                <div style="display: flex; align-items: center; gap: 0.75rem;">
-                  <span class="status-chip-online" id="devLayaBadge">● Checking...</span>
-                  <button type="button" class="btn-xs ghost-xs" id="refreshDeviceSpecsBtn">Refresh</button>
-                </div>
+                <span class="status-chip-online" id="devLayaBadge">● Checking...</span>
               </div>
               <div class="config-table" id="devCoreEngineTable">
                 <!-- Dynamically populated via /api/device-specs -->
               </div>
             </div>
 
-            <div class="specs-card" style="margin-top: 1.5rem;">
+            <div class="specs-card specs-card-stack">
               <h4>Hardware</h4>
               <div class="config-table" id="devHardwareTable">
                 <!-- Dynamically populated via /api/device-specs -->

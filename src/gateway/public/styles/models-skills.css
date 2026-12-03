@@ -152,7 +152,7 @@
 .param-mini-btn:hover {
   background: var(--accent-primary);
   border-color: var(--accent-primary);
-  color: #141518;
+  color: var(--surface-rail);
 }
 
 .param-textarea {
@@ -243,7 +243,7 @@
 .param-apply-btn:hover {
   background: var(--accent-primary);
   border-color: var(--accent-primary);
-  color: #141518;
+  color: var(--surface-rail);
   font-weight: 600;
 }
 
@@ -1012,7 +1012,7 @@
 .btn-load-model:hover {
   background: var(--accent-primary);
   border-color: var(--accent-primary);
-  color: #141518;
+  color: var(--surface-rail);
   font-weight: 600;
 }
 
@@ -1210,7 +1210,7 @@
 }
 
 .mcp-status-dot.connected {
-  background: #22c55e;
+  background: var(--status-success);
   box-shadow: 0 0 6px rgba(34, 197, 94, 0.55);
 }
 
@@ -1269,7 +1269,7 @@
 
 .skill-tag.workflow-tag {
   background: rgba(168, 85, 247, 0.18);
-  color: #c084fc;
+  color: var(--status-purple);
   border: 1px solid rgba(168, 85, 247, 0.3);
 }
 
@@ -1281,7 +1281,7 @@
 
 .skill-tag.mcp-tag {
   background: rgba(56, 189, 248, 0.16);
-  color: #38bdf8;
+  color: var(--status-info);
   border: 1px solid rgba(56, 189, 248, 0.32);
 }
 
@@ -1378,7 +1378,7 @@
 
 .primary-sm {
   background: var(--accent-primary);
-  color: #141518;
+  color: var(--surface-rail);
   font-weight: 600;
 }
 
@@ -1602,7 +1602,7 @@
 /* Red Stop button state while chat model is running */
 .send-circle-btn.is-stopping {
   background: var(--accent-red) !important;
-  color: #ffffff !important;
+  color: var(--text-inverse) !important;
   border-color: var(--accent-red) !important;
   opacity: 1 !important;
   cursor: pointer !important;

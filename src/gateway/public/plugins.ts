@@ -90,7 +90,6 @@ export function initPlugins(deps: PluginsDeps) {
   const pluginModalTitle = document.getElementById('pluginModalTitle');
   const pluginModalSubtitle = document.getElementById('pluginModalSubtitle');
   const closePluginModalBtn = document.getElementById('closePluginModalBtn');
-  const cancelPluginModalBtn = document.getElementById('cancelPluginModalBtn');
   const pluginConnectForm = document.getElementById('pluginConnectForm') as HTMLFormElement | null;
   const pluginIdInput = document.getElementById('pluginIdInput') as HTMLInputElement | null;
   const pluginNameInput = document.getElementById('pluginNameInput') as HTMLInputElement | null;
@@ -163,7 +162,7 @@ export function initPlugins(deps: PluginsDeps) {
 
     const isCustom = !entry;
     if (pluginModalTitle) {
-      pluginModalTitle.textContent = isCustom ? 'Connect Custom MCP Server' : `Connect ${entry.name}`;
+      pluginModalTitle.textContent = isCustom ? 'Custom MCP Server' : entry.name;
     }
     if (pluginModalSubtitle) {
       pluginModalSubtitle.textContent = isCustom
@@ -421,7 +420,6 @@ export function initPlugins(deps: PluginsDeps) {
   }
 
   closePluginModalBtn?.addEventListener('click', closePluginConnectModal);
-  cancelPluginModalBtn?.addEventListener('click', closePluginConnectModal);
   pluginConnectModal?.addEventListener('click', (e) => {
     if (e.target === pluginConnectModal) closePluginConnectModal();
   });

@@ -23,9 +23,6 @@ export interface ModelsDeps {
   modelQuickList: HTMLElement;
   inputModelTag: HTMLElement;
   inputModelSelectorBtn: HTMLButtonElement | null;
-  chatModeCloudBtn: HTMLButtonElement | null;
-  chatModeLocalBtn: HTMLButtonElement | null;
-  inputModelTargetPill: HTMLElement | null;
   dropdownScopeTabs: HTMLElement | null;
   modelUsageBar: HTMLElement | null;
   usageModelLabel: HTMLElement | null;
@@ -55,9 +52,6 @@ export function initModels(deps: ModelsDeps) {
     modelQuickList,
     inputModelTag,
     inputModelSelectorBtn,
-    chatModeCloudBtn,
-    chatModeLocalBtn,
-    inputModelTargetPill,
     dropdownScopeTabs,
     modelUsageBar,
     usageModelLabel,
@@ -181,10 +175,7 @@ export function initModels(deps: ModelsDeps) {
       item.className = `dropdown-model-item ${isCurrent ? 'current' : ''}`;
       item.innerHTML = `
         <div class="dropdown-item-info">
-          <div style="display: flex; align-items: center; gap: 6px;">
-            <span class="dropdown-item-title">${escapeHtml(m.id)}</span>
-            <span class="model-item-target ${target}">${target.toUpperCase()}</span>
-          </div>
+          <span class="dropdown-item-title">${escapeHtml(m.id)}</span>
           <span class="dropdown-item-sub">${escapeHtml(subText)}</span>
         </div>
         ${isCurrent ? '<span class="dropdown-item-pill">ACTIVE</span>' : ''}
@@ -548,41 +539,6 @@ export function initModels(deps: ModelsDeps) {
   }
 
   // Event listeners
-  if (chatModeCloudBtn) {
-    chatModeCloudBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      setDropdownScope('cloud');
-      const currentTarget = inputModelTargetPill?.dataset.target || 'local';
-      if (currentTarget !== 'cloud') {
-        const cloudModels = cachedModels.filter((m) => m.target === 'cloud');
-        const targetModel = cloudModels[0] || { provider: 'gemini', id: 'gemini-3.5-flash' };
-        await switchActiveModel(targetModel.provider, targetModel.id);
-      }
-      toggleModelDropdown();
-    });
-  }
-
-  if (chatModeLocalBtn) {
-    chatModeLocalBtn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      setDropdownScope('local');
-      const currentTarget = inputModelTargetPill?.dataset.target || 'local';
-      if (currentTarget !== 'local') {
-        const localModels = cachedModels.filter((m) => m.target === 'local');
-        let lastLocal: { provider: string; id: string } | null = null;
-        try {
-          const saved = JSON.parse(localStorage.getItem('omega.lastLocalModel') || 'null');
-          if (saved && saved.id && localModels.some((m) => m.id.toLowerCase() === String(saved.id).toLowerCase())) {
-            lastLocal = saved;
-          }
-        } catch (_) { }
-        const targetModel = lastLocal || localModels[0] || { provider: 'local', id: 'auto' };
-        await switchActiveModel(targetModel.provider, targetModel.id);
-      }
-      toggleModelDropdown();
-    });
-  }
-
   if (dropdownScopeTabs) {
     dropdownScopeTabs.querySelectorAll<HTMLElement>('.dropdown-scope-btn').forEach((btn) => {
       btn.addEventListener('click', (e) => {

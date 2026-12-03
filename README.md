@@ -7,7 +7,7 @@
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D20.19.0-brightgreen.svg)](https://nodejs.org/)
 [![Downloads](https://img.shields.io/npm/dt/omega-harness.svg?label=downloads&color=brightgreen)](https://www.npmjs.com/package/omega-harness)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![Tests](https://img.shields.io/badge/tests-219%20passed-success.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-218%20passed-success.svg)](tests/)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](README.md)
 
 **OMega** is a lightweight, local-first agent harness you fully control | Runs offline on your hardware or routed across cloud models, with human-in-the-loop approvals, isolated git worktrees, rollback snapshots, and Git-inspectable memory built in.
@@ -101,7 +101,7 @@ For gated models (such as Gemma or Llama), accept the model license on Hugging F
 - **Coding-Agent Toolset**: Sandboxed `exec_command`, persistent interactive terminals (`terminal_start`, `terminal_write`, `terminal_read`, `terminal_list`, `terminal_close`), file tools (`read_file`, `write_file`, `patch_file`, `move_file`, `delete_file`, `list_dir`, `search_files`), Git tools, TypeScript AST/LSP tools (`file_outline`, `go_to_definition`, `find_references`, `get_diagnostics`, `get_workspace_diagnostics`), web search/fetch, and Streamable HTTP MCP servers.
 - **Desktop GUI, Clipboard & Documents**: Native OS controls (`screen_capture`, `list_windows`, approval-gated `desktop_click` / `desktop_type` / `desktop_hotkey`), `clipboard_read` / `clipboard_write`, `notify_user`, pure Node.js `pdf_read`, and Playwright `markdown_to_pdf`.
 - **Git-Inspectable Memory & Vector Search**: Markdown memory (`memory/MEMORY.md`, `memory/daily/YYYY-MM-DD.md`), session trajectories (`memory/sessions/`), local JSON vector search, and zero-token memory distillation.
-- **Opt-In Self-Healing & Swarms**: Run `om heal "<error>"` explicitly (or opt in via `selfHeal.enabled: true`; `autoCommit` is `false` by default) to diagnose failures, apply minimal patches, verify with `testCommand`, and roll back on failure; `spawn_subagent` and `DetachedSwarmManager` support worktree-isolated and process-detached execution with checkpoints. (`OMSelfImprover` and `OMTrainingPipeline` JSONL dataset export are experimental.)
+- **Opt-In Self-Healing & Swarms**: Run `om heal "<error>"` explicitly (or opt in via `selfHeal.enabled: true`; `autoCommit` is `false` by default) to diagnose failures, apply minimal patches, verify with `testCommand`, and roll back on failure; `spawn_subagent` and `DetachedSwarmManager` support worktree-isolated and process-detached execution with checkpoints.
 - **Security & Multi-User Gateway**: Native OS sandboxing (`bwrap` on Linux, `sandbox-exec` on macOS, and `win-job` on Windows with race-free suspended Job Objects, `CreateRestrictedToken` privilege dropping, and `JOBOBJECT_BASIC_UI_RESTRICTIONS`), HITL approvals, SSRF redirect/IPv6 protection, secret redaction, workspace snapshots/rollback, and `local` / `multiuser` JWT + RBAC (`viewer < operator < admin`) with per-tenant isolation.
 - **Async `RunEventBus`, Tamper-Evident Audit Log & Cost Ledger**: A non-blocking `RunEventBus` (`src/eventBus.ts`) streams `llm_call`, `tool_result`, `approval_decision`, and `self_heal` events to `OMAuditLedger` (`src/audit.ts`) off the ReAct critical path—recording into an append-only, SHA-256 hash-chained `audit-ledger.jsonl` with automatic secret redaction, USD cost attribution (`estimateCostUsd`), `verifyChain()` tamper detection, `GET /api/audit` & `GET /api/audit/costs` endpoints, and a live **Audit Ledger & Cost Telemetry** panel in the Web UI Developer tab.
 - **Deterministic Replay & Eval Harness**: Export recorded runs to portable `SessionTape` files (`SessionReplay.exportTape`), replay them 100% offline through `ModelRouter` via `ReplayProvider` with zero network calls, and run `OMEvalRunner.compareBaseline()` to catch pass-rate drops, tool-sequence regressions, step bloat, and cost spikes automatically.
@@ -247,7 +247,7 @@ npm run benchmark:swebench                   # Live-only SWE-bench Lite runner (
 node scripts/security-audit.js               # Dependency, secret & eval() audit
 ```
 
-All 219 unit & integration tests pass using Node's built-in `node:test` runner across Linux, macOS, and Windows CI (`.github/workflows/ci.yml`), covering core agent loops, routing resilience & hedging, security hardening, Windows/OS sandboxing, audit chain integrity, deterministic replay evals, and monorepo/LLM-failover battle tests (Playwright is used for `test:e2e`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the benchmark scorecard.
+All 218 unit & integration tests pass using Node's built-in `node:test` runner across Linux, macOS, and Windows CI (`.github/workflows/ci.yml`), covering core agent loops, routing resilience & hedging, security hardening, Windows/OS sandboxing, audit chain integrity, deterministic replay evals, and monorepo/LLM-failover battle tests (Playwright is used for `test:e2e`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the benchmark scorecard.
 
 ---
 

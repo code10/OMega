@@ -70,9 +70,7 @@ export type { EvalRegressionThresholds, EvalBaselineComparison } from './eval.js
 export { OMSystemOne } from './systemOne.js';
 export { collectDeviceSpecs, classifyHardwareProfile, detectSystemHardware } from './deviceSpecs.js';
 export type { DeviceSpecsSnapshot, GpuInfo, NpuInfo, HardwareProfile, HardwareTier, HardwareAccelerator } from './deviceSpecs.js';
-export { OMSelfImprover } from './selfImprove.js';
 export { OMSelfHealer } from './selfHeal.js';
-export { OMTrainingPipeline } from './training.js';
 export { AgentManager } from './gateway/agentManager.js';
 export { LocalExecutionBackend, defaultLocalExecutionBackend, getExecutionBackend } from './execution/backend.js';
 export { DockerExecutionBackend, SSHExecutionBackend, RemoteShellExecutionBackend, createExecutionBackend } from './execution/remote.js';

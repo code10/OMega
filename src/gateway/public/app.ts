@@ -68,8 +68,8 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 document.addEventListener('DOMContentLoaded', () => {
   const { appendActivityLogEntry, loadActivityHistory, loadAuditLedger, loadMemory } = initTelemetry();
   const { openRefViewer, closeRefViewer, closeSkillCreator } = initModals({ loadSkills: () => loadSkills() });
-  initBugReportModal();
-  const { refreshRouting } = initRoutingModal();
+  const { closeBugReportModal } = initBugReportModal();
+  const { refreshRouting, closeRoutingModal } = initRoutingModal();
   const { loadAgents, handleAgentUpdate } = initAgents();
   const { loadAutomations, handleDaemonUpdate } = initAutomations();
   const { loadDeviceSpecs } = initDeviceSpecs();
@@ -125,9 +125,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const inputModelTag = byId('inputModelTag');
   const inputModelSelectorBtn = byId<HTMLButtonElement>('inputModelSelectorBtn');
 
-  // Cloud / Local Mode Toggle in input bar
-  const chatModeCloudBtn = byId<HTMLButtonElement>('chatModeCloudBtn');
-  const chatModeLocalBtn = byId<HTMLButtonElement>('chatModeLocalBtn');
   const inputModelTargetPill = byId('inputModelTargetPill');
   const dropdownScopeTabs = byId('dropdownScopeTabs');
 
@@ -281,9 +278,24 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  function syncRunState(fallbackState?: 'idle' | 'streaming' | 'awaiting_approval' | 'error' | 'rollback') {
+    const container = document.getElementById('omApprovalContainer');
+    if (container && container.children.length > 0) {
+      document.body.dataset.runState = 'awaiting_approval';
+      return;
+    }
+    if (fallbackState) {
+      document.body.dataset.runState = fallbackState;
+      return;
+    }
+    document.body.dataset.runState = activeStreams.has(getCurrentSessionId()) ? 'streaming' : 'idle';
+  }
+  syncRunState('idle');
+
   function setSendBtnStopMode(stopping: boolean) {
     if (!sendBtn) return;
     sendBtn.classList.toggle('is-stopping', stopping);
+    syncRunState(stopping ? 'streaming' : 'idle');
     if (stopping) {
       sendBtn.disabled = false;
       sendBtn.classList.add('active');
@@ -413,9 +425,6 @@ document.addEventListener('DOMContentLoaded', () => {
     modelQuickList,
     inputModelTag,
     inputModelSelectorBtn,
-    chatModeCloudBtn,
-    chatModeLocalBtn,
-    inputModelTargetPill,
     dropdownScopeTabs,
     modelUsageBar,
     usageModelLabel,
@@ -513,15 +522,6 @@ document.addEventListener('DOMContentLoaded', () => {
       statusChipLive.textContent = `● Live on ${window.location.origin}`;
     }
 
-    if (chatModeCloudBtn && chatModeLocalBtn) {
-      if (target === 'cloud') {
-        chatModeCloudBtn.classList.add('active');
-        chatModeLocalBtn.classList.remove('active');
-      } else {
-        chatModeLocalBtn.classList.add('active');
-        chatModeCloudBtn.classList.remove('active');
-      }
-    }
     if (inputModelTargetPill) {
       inputModelTargetPill.textContent = target.toUpperCase();
       inputModelTargetPill.className = `input-model-target-pill ${target}`;
@@ -604,18 +604,29 @@ document.addEventListener('DOMContentLoaded', () => {
           ) {
             scheduleLiveRoutingRefresh();
           }
+          if (
+            entry?.type === 'tool_end' ||
+            entry?.type === 'done' ||
+            entry?.type === 'subagent_tool_end' ||
+            entry?.type === 'worktree_merged' ||
+            entry?.type === 'rollback'
+          ) {
+            scheduleDiffBadgeRefresh(150);
+          }
         } catch (_) { }
       });
       es.addEventListener('agent_update', (ev) => {
         try {
           const payload = JSON.parse(ev.data);
           handleAgentUpdate(payload);
+          scheduleDiffBadgeRefresh(250);
         } catch (_) { }
       });
       es.addEventListener('daemon_update', (ev) => {
         try {
           const payload = JSON.parse(ev.data);
           handleDaemonUpdate(payload);
+          scheduleDiffBadgeRefresh(250);
         } catch (_) { }
       });
       es.addEventListener('approval_required', (ev) => {
@@ -629,6 +640,7 @@ document.addEventListener('DOMContentLoaded', () => {
           const { id } = JSON.parse(ev.data);
           const el = document.getElementById(`approval-${id}`);
           if (el) el.remove();
+          syncRunState();
         } catch (_) { }
       });
     } catch (_) { }
@@ -639,25 +651,36 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!container) {
       container = document.createElement('div');
       container.id = 'omApprovalContainer';
-      container.style.cssText = 'position:fixed;bottom:20px;right:20px;z-index:9999;display:flex;flex-direction:column;gap:10px;max-width:420px;';
+      container.className = 'om-hitl-slot om-hitl-slot-floating';
       document.body.appendChild(container);
     }
-    const card = document.createElement('div');
+    const card = document.createElement('section');
     card.id = `approval-${reqData.id}`;
-    card.style.cssText = 'background:#18181b;border:1px solid #f59e0b;border-radius:10px;padding:14px;color:#f4f4f5;box-shadow:0 10px 25px rgba(0,0,0,0.45);font-size:13px;';
-    const detail = reqData.command ? reqData.command : JSON.stringify(reqData.args || {});
+    card.className = 'om-hitl-card';
+    card.setAttribute('role', 'alertdialog');
+    card.setAttribute('aria-label', `Approval required for ${String(reqData.tool || 'tool')}`);
+    const detail = reqData.command ? reqData.command : JSON.stringify(reqData.args || {}, null, 2);
     const suggestedPrefix = reqData.tool === 'exec_command' && reqData.suggestedPrefix ? String(reqData.suggestedPrefix) : '';
     const alwaysLabel = suggestedPrefix ? `Always Allow "${suggestedPrefix}"` : 'Always Allow';
     const alwaysTitle = suggestedPrefix
       ? `Grant permanent permission for commands starting with "${suggestedPrefix}"`
       : 'Grant permanent permission for this tool';
+    const undoNotice = reqData.tool === 'exec_command'
+      ? '<span class="om-hitl-note">Shell changes are not covered by <code>/undo</code></span>'
+      : '';
     card.innerHTML = `
-      <div style="font-weight:600;color:#fbbf24;margin-bottom:6px;">Approval Required: ${escapeHtml(reqData.tool)}</div>
-      <pre style="background:#09090b;padding:8px;border-radius:6px;overflow:auto;max-height:120px;font-size:12px;margin:0 0 10px 0;">${escapeHtml(detail)}</pre>
-      <div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;">
-        <button data-act="deny" style="padding:6px 12px;border-radius:6px;border:1px solid #3f3f46;background:#27272a;color:#f4f4f5;cursor:pointer;">Deny</button>
-        <button data-act="approve-once" style="padding:6px 12px;border-radius:6px;border:none;background:#10b981;color:#09090b;font-weight:600;cursor:pointer;">Allow Once</button>
-        <button data-act="approve-always" style="padding:6px 12px;border-radius:6px;border:1px solid rgba(59,130,246,0.45);background:rgba(59,130,246,0.18);color:#93c5fd;font-weight:600;cursor:pointer;" title="${escapeHtml(alwaysTitle)}">${escapeHtml(alwaysLabel)}</button>
+      <div class="om-hitl-head">
+        <div class="om-hitl-title-row">
+          <span class="om-hitl-badge">APPROVAL REQUIRED</span>
+          <code class="om-hitl-tool">${escapeHtml(reqData.tool)}</code>
+        </div>
+        ${undoNotice}
+      </div>
+      <pre class="om-hitl-code">${escapeHtml(detail)}</pre>
+      <div class="om-hitl-actions">
+        <button type="button" class="om-hitl-btn om-hitl-btn-deny" data-act="deny">Deny <kbd>Esc</kbd></button>
+        <button type="button" class="om-hitl-btn om-hitl-btn-always" data-act="approve-always" title="${escapeHtml(alwaysTitle)}">${escapeHtml(alwaysLabel)}</button>
+        <button type="button" class="om-hitl-btn om-hitl-btn-approve" data-act="approve-once">Allow Once <kbd>⌘↵</kbd></button>
       </div>
     `;
     const respond = async (approved: boolean, scope: 'once' | 'always' = 'once') => {
@@ -671,12 +694,85 @@ document.addEventListener('DOMContentLoaded', () => {
         body: JSON.stringify(bodyPayload)
       });
       card.remove();
+      syncRunState();
     };
-    card.querySelector('[data-act="approve-once"]')?.addEventListener('click', () => respond(true, 'once'));
-    card.querySelector('[data-act="approve-always"]')?.addEventListener('click', () => respond(true, 'always'));
-    card.querySelector('[data-act="deny"]')?.addEventListener('click', () => respond(false, 'once'));
+    card.querySelector('[data-act="approve-once"]')?.addEventListener('click', () => void respond(true, 'once'));
+    card.querySelector('[data-act="approve-always"]')?.addEventListener('click', () => void respond(true, 'always'));
+    card.querySelector('[data-act="deny"]')?.addEventListener('click', () => void respond(false, 'once'));
     container.appendChild(card);
+    syncRunState('awaiting_approval');
   }
+
+  // Unified global keyboard workflow (modals -> drawer -> popovers -> HITL -> stream abort -> rails)
+  document.addEventListener('keydown', (e: KeyboardEvent) => {
+    const approvalSlot = document.getElementById('omApprovalContainer');
+    const pendingCard = approvalSlot?.querySelector('.om-hitl-card') as HTMLElement | null;
+
+    if (pendingCard && (e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      (pendingCard.querySelector('[data-act="approve-once"]') as HTMLButtonElement | null)?.click();
+      return;
+    }
+
+    if (e.key === 'Escape') {
+      const hasOpenModal = Array.from(document.querySelectorAll<HTMLElement>('.modal-backdrop')).some(
+        (el) => window.getComputedStyle(el).display !== 'none'
+      );
+      if (hasOpenModal) {
+        e.preventDefault();
+        closeRefViewer();
+        closeSkillCreator();
+        closePluginConnectModal();
+        closeRoutingModal();
+        closeBugReportModal();
+        return;
+      }
+
+      if (diffReviewDrawer && !diffReviewDrawer.classList.contains('hidden')) {
+        e.preventDefault();
+        diffReviewDrawer.classList.add('hidden');
+        return;
+      }
+
+      const openPopover = document.querySelector<HTMLElement>(
+        '.plugins-popover.show, .model-dropdown-menu.show, .plus-popover-menu.show'
+      );
+      if (openPopover) {
+        e.preventDefault();
+        closePluginsMenu();
+        modelDropdownMenu?.classList.remove('show');
+        plusPopoverMenu?.classList.remove('show');
+        inlineSuggestionsPopover?.classList.remove('show');
+        return;
+      }
+
+      if (pendingCard) {
+        e.preventDefault();
+        (pendingCard.querySelector('[data-act="deny"]') as HTMLButtonElement | null)?.click();
+        return;
+      }
+
+      if (activeStreams.has(getCurrentSessionId())) {
+        e.preventDefault();
+        void stopActiveGeneration();
+        return;
+      }
+      return;
+    }
+
+    if (!e.metaKey && !e.ctrlKey && !e.altKey && activeTab === 'chat') {
+      const tag = (e.target as HTMLElement | null)?.tagName || '';
+      const isEditable =
+        tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean((e.target as HTMLElement | null)?.isContentEditable);
+      if (!isEditable && e.key === '[') {
+        e.preventDefault();
+        sessionsSidebar?.classList.toggle('collapsed');
+      } else if (!isEditable && e.key === ']') {
+        e.preventDefault();
+        openDiffDrawerBtn?.click();
+      }
+    }
+  });
 
   // --------------------------------------------------------------------------
   // 4. TRACE RENDERER & CHAT SESSIONS MANAGEMENT
@@ -759,17 +855,8 @@ document.addEventListener('DOMContentLoaded', () => {
       closePlusMenu();
       closeModelDropdown();
     }
-    const modeSwitchEl = chatModeCloudBtn?.parentElement || chatModeLocalBtn?.parentElement || null;
-    if (modeSwitchEl) {
-      modeSwitchEl.classList.toggle('is-locked', locked);
-      modeSwitchEl.setAttribute('aria-disabled', locked ? 'true' : 'false');
-      if (locked) modeSwitchEl.setAttribute('title', lockTitle);
-      else modeSwitchEl.removeAttribute('title');
-    }
     for (const [btn, defaultTitle] of [
       [inputPlusBtn, 'Attach files or folders'],
-      [chatModeCloudBtn, 'Switch to Cloud models'],
-      [chatModeLocalBtn, 'Switch to Local models'],
       [inputModelSelectorBtn, 'Select model']
     ] as Array<[HTMLButtonElement | null, string]>) {
       if (!btn) continue;
@@ -876,8 +963,17 @@ document.addEventListener('DOMContentLoaded', () => {
   setPlanModeActive(currentPlanMode);
   planModeToggleBtn?.addEventListener('click', () => setPlanModeActive(!currentPlanMode));
 
+  let diffBadgeRefreshTimer: number | null = null;
+  function scheduleDiffBadgeRefresh(delayMs = 150) {
+    if (diffBadgeRefreshTimer !== null) return;
+    diffBadgeRefreshTimer = window.setTimeout(() => {
+      diffBadgeRefreshTimer = null;
+      void refreshDiffDrawer();
+    }, delayMs);
+  }
+
   async function refreshDiffDrawer() {
-    if (!diffDrawerFilesList || !diffDrawerCodeView) return;
+    if (!diffFilesCountBadge && (!diffDrawerFilesList || !diffDrawerCodeView)) return;
     try {
       const res = await fetch('/api/git/status');
       const data = await res.json();
@@ -897,6 +993,10 @@ document.addEventListener('DOMContentLoaded', () => {
           diffFilesCountBadge.hidden = true;
         }
       }
+
+      if (!diffDrawerFilesList || !diffDrawerCodeView) return;
+      if (diffReviewDrawer?.classList.contains('hidden')) return;
+      void refreshSnapshotsList();
 
       if (!data?.isGitRepo) {
         diffDrawerFilesList.innerHTML = `<div class="activity-empty">Workspace is not a Git repository.</div>`;
@@ -955,6 +1055,56 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
+  async function refreshSnapshotsList() {
+    const listEl = byId('diffDrawerSnapshotsList');
+    if (!listEl || diffReviewDrawer?.classList.contains('hidden')) return;
+    try {
+      const sRes = await fetch('/api/snapshots');
+      if (!sRes.ok) return;
+      const sData = await sRes.json();
+      const runs = Array.isArray(sData?.snapshots) ? sData.snapshots.slice(0, 10) : [];
+      if (runs.length === 0) {
+        listEl.innerHTML = '<div class="activity-empty">No rollback snapshots recorded yet.</div>';
+        return;
+      }
+      listEl.innerHTML = '';
+      for (const snap of runs) {
+        const runId = String(snap.runId || snap.id || '');
+        const fileCount = Number(snap.fileCount ?? snap.files?.length ?? 0);
+        const item = document.createElement('div');
+        item.className = 'om-snapshot-item';
+        item.innerHTML = `
+          <div class="om-snapshot-meta">
+            <code class="om-snapshot-id" title="${escapeHtml(runId)}">${escapeHtml(runId)}</code>
+            <span class="om-telemetry">${fileCount} file${fileCount === 1 ? '' : 's'}</span>
+          </div>
+          <button type="button" class="btn-xs ghost-xs" data-rollback-run="${escapeHtml(runId)}">Rollback</button>
+        `;
+        item.querySelector('[data-rollback-run]')?.addEventListener('click', async (ev) => {
+          const btn = ev.currentTarget as HTMLButtonElement;
+          btn.disabled = true;
+          btn.textContent = 'Rolling back…';
+          try {
+            const rbRes = await fetch(`/api/snapshots/${encodeURIComponent(runId)}/rollback`, { method: 'POST' });
+            const rbData = await rbRes.json().catch(() => ({}));
+            if (rbRes.ok && rbData.success) {
+              syncRunState('rollback');
+              btn.textContent = 'Restored';
+              scheduleDiffBadgeRefresh(150);
+            } else {
+              btn.textContent = 'Failed';
+            }
+          } catch {
+            btn.textContent = 'Error';
+          }
+        });
+        listEl.appendChild(item);
+      }
+    } catch {
+      // ignore if offline
+    }
+  }
+
   openDiffDrawerBtn?.addEventListener('click', () => {
     if (!diffReviewDrawer) return;
     const willOpen = diffReviewDrawer.classList.contains('hidden');
@@ -963,6 +1113,16 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   closeDiffDrawerBtn?.addEventListener('click', () => diffReviewDrawer?.classList.add('hidden'));
   refreshDiffDrawerBtn?.addEventListener('click', () => void refreshDiffDrawer());
+
+  // Keep the changed-files badge live on load, tab focus, and background external edits
+  void refreshDiffDrawer();
+  window.addEventListener('focus', () => scheduleDiffBadgeRefresh(100));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') scheduleDiffBadgeRefresh(100);
+  });
+  window.setInterval(() => {
+    if (document.visibilityState === 'visible') void refreshDiffDrawer();
+  }, 4000);
 
   const { loadParameters } = initParametersPanel({
     systemPromptInput,
@@ -1817,9 +1977,10 @@ document.addEventListener('DOMContentLoaded', () => {
               });
               if (res.ok) {
                 wtCard.innerHTML = `<span>Merged <code>${escapeHtml(wt.branch || '')}</code> into workspace and cleaned up worktree.</span>`;
+                scheduleDiffBadgeRefresh(150);
               } else {
                 const err = await res.json().catch(() => ({}));
-                wtCard.insertAdjacentHTML('beforeend', `<div style="color:#f87171;">Merge failed: ${escapeHtml(err.error || res.statusText)}</div>`);
+                wtCard.insertAdjacentHTML('beforeend', `<div style="color:var(--status-danger);">Merge failed: ${escapeHtml(err.error || res.statusText)}</div>`);
               }
             });
             wtCard.querySelector('[data-wt-act="discard"]')?.addEventListener('click', async () => {
@@ -1830,6 +1991,7 @@ document.addEventListener('DOMContentLoaded', () => {
               });
               if (res.ok) {
                 wtCard.innerHTML = `<span>Discarded isolated worktree <code>${escapeHtml(wt.branch || '')}</code>.</span>`;
+                scheduleDiffBadgeRefresh(150);
               }
             });
             bubble.appendChild(wtCard);
@@ -2275,16 +2437,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!skillsList) return;
     await Promise.all([fetchSkillsOnly(), loadPlugins(), syncMcpResourcesAndPrompts()]);
   }
-
-  // Global keybindings (Escape closes open modals)
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') {
-      closeRefViewer();
-      closeSkillCreator();
-      closePluginConnectModal();
-      closePluginsMenu();
-    }
-  });
 
   // --------------------------------------------------------------------------
   // 10. INITIALIZATION

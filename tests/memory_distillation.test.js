@@ -7,7 +7,6 @@ import {
   OMAgent,
   OMDaemon,
   OMMemory,
-  OMSelfImprover,
   distillMemory,
   readDistillState
 } from '../dist/index.js';
@@ -190,7 +189,7 @@ test('Zero-Token Semantic Memory & Autonomous Distillation', async (t) => {
     }
   });
 
-  await t.test('5. OMSelfImprover.registerNightlyTrigger registers zero-token handler trigger', async () => {
+  await t.test('5. OMDaemon.enableAutonomousDistillation registers zero-token handler trigger', async () => {
     const tmpDir = makeTempDir('omega-nightly-');
     const memDir = path.join(tmpDir, 'memory');
     try {
@@ -205,7 +204,7 @@ test('Zero-Token Semantic Memory & Autonomous Distillation', async (t) => {
       agent.memory.logDaily('Resolved root cause of context bloat by capping prompt memory lines');
 
       const daemon = new OMDaemon(agent);
-      OMSelfImprover.registerNightlyTrigger(daemon, agent, '0 2 * * *');
+      daemon.enableAutonomousDistillation({ id: 'nightly_memory_distillation', cron: '0 2 * * *' });
 
       const record = await daemon.fireTrigger('nightly_memory_distillation');
       assert.equal(record.success, true);

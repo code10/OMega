@@ -170,7 +170,6 @@ export function initSessions(deps: SessionsDeps) {
         if (reqModel && actualModel && reqModel !== actualModel) {
           const attrEl = document.createElement('div');
           attrEl.className = 'agent-model-attribution';
-          attrEl.style.cssText = 'margin-top: 8px; font-size: 0.72rem; color: var(--text-muted, #8b949e); font-family: var(--font-mono, monospace); opacity: 0.85;';
           attrEl.textContent = `Requested: ${reqModel} → Answered by: ${actualModel}`;
           bubble.appendChild(attrEl);
         }
@@ -242,7 +241,6 @@ export function initSessions(deps: SessionsDeps) {
         if (reqModel && actualModel && reqModel !== actualModel) {
           const attrEl = document.createElement('div');
           attrEl.className = 'agent-model-attribution';
-          attrEl.style.cssText = 'margin-top: 8px; font-size: 0.72rem; color: var(--text-muted, #8b949e); font-family: var(--font-mono, monospace); opacity: 0.85;';
           attrEl.textContent = `Requested: ${reqModel} → Answered by: ${actualModel}`;
           bubble.appendChild(attrEl);
         }

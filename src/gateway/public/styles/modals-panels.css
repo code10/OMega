@@ -4,9 +4,7 @@
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(10, 11, 14, 0.78);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background: rgba(10, 11, 14, 0.72);
   z-index: 2000;
   display: flex;
   align-items: center;
@@ -16,14 +14,14 @@
 
 .modal-dialog {
   background: var(--bg-surface);
-  border: 1px solid var(--border-medium);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-lg);
-  box-shadow: var(--shadow-lg);
+  box-shadow: var(--elev-modal);
   display: flex;
   flex-direction: column;
   max-height: 88vh;
   overflow: hidden;
-  animation: modalFadeIn 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+  animation: modalFadeIn var(--dur-fast) var(--ease-standard);
 }
 
 @keyframes modalFadeIn {
@@ -67,9 +65,9 @@
 
 .bug-report-title {
   margin: 0;
-  font-family: var(--font-serif);
-  font-size: 1.35rem;
-  font-weight: 500;
+  font-family: var(--font-sans);
+  font-size: 1.05rem;
+  font-weight: 600;
   letter-spacing: -0.01em;
   color: var(--text-primary);
 }
@@ -179,7 +177,7 @@
 
 .bug-report-submit-btn {
   background: var(--accent-primary);
-  color: #141518;
+  color: var(--surface-rail);
   border: none;
   border-radius: var(--radius-sm);
   padding: 9px 22px;
@@ -225,6 +223,16 @@
   display: flex;
   align-items: center;
   gap: 10px;
+}
+
+.skill-creator-dialog .modal-header-left {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+
+.routing-modal-footer:has(.modal-footer-msg:empty) {
+  display: none;
 }
 
 .modal-title {
@@ -836,3 +844,134 @@
 }
 
 
+
+/* ==========================================================================
+   PLUGIN CONNECT MODAL — CLEAN CENTERED HEADER, HINT CALLOUT & FOOTER
+   ========================================================================== */
+.plugin-connect-dialog .modal-header {
+  position: relative;
+  padding: 20px 20px 16px;
+}
+
+.plugin-connect-dialog .modal-header-left {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  width: 100%;
+}
+
+.plugin-connect-dialog .modal-title {
+  font-size: 1.08rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-align: center;
+  padding: 0 28px;
+}
+
+.plugin-connect-dialog .modal-subtitle {
+  display: block;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+  text-align: left;
+  margin-top: 0;
+}
+
+.plugin-connect-dialog .modal-close-btn {
+  position: absolute;
+  top: 14px;
+  right: 14px;
+}
+
+.plugin-connect-dialog .form-help {
+  margin: 2px 20px 16px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-rail);
+  border: 1px solid var(--border-subtle);
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--text-muted);
+}
+
+.plugin-connect-dialog .modal-footer {
+  padding: 14px 20px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.plugin-connect-dialog .modal-footer-msg:empty {
+  display: none;
+}
+
+.plugin-connect-dialog .modal-footer-actions {
+  margin-left: 0;
+  justify-content: center;
+}
+
+/* ==========================================================================
+   UNIFIED COMPONENT PRIMITIVES (INPUTS, TOOLBARS, ATTRIBUTION, CARDS)
+   ========================================================================== */
+.agent-model-attribution {
+  margin-top: 6px;
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  font-family: var(--font-mono);
+  opacity: 0.88;
+}
+
+.specs-card-stack {
+  margin-top: var(--space-5);
+}
+
+.arena-compare-bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  margin: var(--space-3) 0;
+}
+
+.arena-compare-prompt {
+  flex: 2 1 260px;
+  min-width: 0;
+}
+
+.arena-compare-target {
+  flex: 1 1 160px;
+  max-width: 220px;
+  font-family: var(--font-mono);
+}
+
+.pane-toolbar-select {
+  width: auto;
+  min-width: 128px;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 0.72rem;
+}
+
+.form-input,
+.form-textarea,
+.param-input,
+.param-select,
+.param-textarea,
+.routing-select,
+.routing-key-input,
+.skills-search-input {
+  transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
+}
+
+.form-input:focus,
+.form-textarea:focus,
+.param-input:focus,
+.param-select:focus,
+.param-textarea:focus,
+.routing-select:focus,
+.routing-key-input:focus,
+.skills-search-input:focus {
+  outline: none;
+  border-color: var(--border-focus);
+}

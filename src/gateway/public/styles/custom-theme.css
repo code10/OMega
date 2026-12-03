@@ -1,5 +1,5 @@
 /* ========================================================
-   MINIMALIST REFINEMENT LAYER
+   MINIMALIST SURFACE & ROUTING MODAL LAYER
    ======================================================== */
 .app-layout {
   background: var(--bg-base);
@@ -7,88 +7,66 @@
 
 .activity-bar {
   background: var(--bg-activity);
-  border-right: 1px solid rgba(255, 255, 255, 0.055);
+  border-right: 1px solid var(--border-subtle);
 }
 
 .rail-item {
-  border-radius: 8px;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  border-radius: var(--radius-md);
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .rail-item.active {
-  background: rgba(255, 255, 255, 0.065);
+  background: var(--bg-surface-hover);
   box-shadow: none;
-}
-
-.topbar {
-  background: rgba(15, 16, 19, 0.85);
-  backdrop-filter: blur(12px);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.055);
 }
 
 .topbar-icon-btn {
-  border-radius: 7px;
+  border-radius: var(--radius-sm);
   box-shadow: none;
-  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease;
-}
-
-.sessions-sidebar,
-.params-sidebar {
-  background: var(--bg-activity);
-  border-color: rgba(255, 255, 255, 0.055);
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
 }
 
 .session-item {
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   border: 1px solid transparent;
-  transition: background-color 0.14s ease, border-color 0.14s ease;
+  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
 }
 
 .session-item:hover {
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--bg-surface-hover);
 }
 
 .session-item.active {
-  background: rgba(255, 255, 255, 0.055);
-  border-color: rgba(255, 255, 255, 0.1);
+  background: var(--bg-surface-hover);
+  border-color: var(--border-default);
   box-shadow: none;
 }
 
 .user-msg .msg-bubble {
-  border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
   box-shadow: none;
 }
 
-.thought-box,
-.tool-trace-card {
-  border-radius: 10px;
-  border-color: rgba(255, 255, 255, 0.06);
+.thought-box {
+  border-radius: var(--radius-lg);
+  border-color: var(--border-subtle);
   box-shadow: none;
 }
 
 .model-card-lm,
 .skill-card {
-  border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
   box-shadow: none;
-  transition: border-color 0.15s ease, background-color 0.15s ease;
+  transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
 }
 
 .model-card-lm:hover,
 .skill-card:hover {
-  border-color: rgba(255, 255, 255, 0.16);
+  border-color: var(--border-default);
   background: var(--bg-surface-elevated);
-}
-
-.send-btn:not(:disabled) {
-  box-shadow: none;
-  transition: opacity 0.14s ease, background-color 0.14s ease;
-}
-
-.send-btn:not(:disabled):hover {
-  opacity: 0.9;
 }
 
 /* ==========================================================================
@@ -104,18 +82,15 @@
   height: 7px;
   border-radius: 50%;
   flex-shrink: 0;
-  background: var(--accent-emerald, #22c55e);
-  box-shadow: 0 0 6px rgba(34, 197, 94, 0.5);
+  background: var(--status-success);
 }
 
 .routing-pill-dot.warn {
-  background: var(--accent-primary, #f59e0b);
-  box-shadow: 0 0 6px rgba(245, 158, 11, 0.5);
+  background: var(--status-warning);
 }
 
 .routing-pill-dot.off {
-  background: var(--text-muted, #6b7280);
-  box-shadow: none;
+  background: var(--text-muted);
 }
 
 .routing-pill-label {
@@ -281,17 +256,17 @@
 
 .routing-badge.ready {
   background: rgba(34, 197, 94, 0.14);
-  color: #4ade80;
+  color: var(--status-success);
 }
 
 .routing-badge.missing {
   background: rgba(245, 158, 11, 0.14);
-  color: #fbbf24;
+  color: var(--status-warning);
 }
 
 .routing-badge.local {
   background: rgba(59, 130, 246, 0.14);
-  color: #60a5fa;
+  color: var(--status-info);
 }
 
 .routing-provider-meta {

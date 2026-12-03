@@ -14,8 +14,7 @@ import { SessionReplay } from '../dist/replay.js';
 import { OMDaemon } from '../dist/daemon.js';
 import { AgentManager } from '../dist/gateway/agentManager.js';
 import { OMEvalRunner } from '../dist/eval.js';
-import { OMSelfImprover } from '../dist/selfImprove.js';
-import { OMTrainingPipeline } from '../dist/training.js';
+import { distillMemory } from '../dist/memory/distiller.js';
 import { OMSelfHealer } from '../dist/selfHeal.js';
 import { installService, uninstallService, getServiceStatus } from '../dist/service.js';
 import { fileURLToPath } from 'node:url';
@@ -606,8 +605,7 @@ Usage:
   om models [provider]                  List available models (e.g. local, huggingface, all, gemini)
   om gateway                            Start OM Web UI Gateway dashboard
   om heal "<error>" [--test "<cmd>"]    Run explicit self-heal diagnosis & patch (--auto-commit optional)
-  om distill                            [Experimental] Distill session memory into MEMORY.md
-  om export-training [outDir]           [Experimental] Export SFT/DPO JSONL datasets from session logs
+  om distill                            Distill session memory into MEMORY.md
   om service <action>                   Manage 24/7 native OS service (install|uninstall|status)
   om --help                             Show this help
 `);
@@ -689,17 +687,9 @@ Usage:
   if (args[0] === 'distill') {
     const distillAgent = new OMAgent(overrides);
     await distillAgent.init();
-    const res = await OMSelfImprover.distill(distillAgent);
+    const res = await distillMemory(distillAgent.memory, {}, distillAgent);
     console.log(JSON.stringify(res, null, 2));
     await distillAgent.close();
-    return;
-  }
-
-  if (args[0] === 'export-training') {
-    const tmpAgent = new OMAgent(overrides);
-    const outDir = args[1];
-    const res = OMTrainingPipeline.exportDataset(tmpAgent.config.memoryDir, outDir);
-    console.log(JSON.stringify(res, null, 2));
     return;
   }
 
@@ -948,7 +938,7 @@ Usage:
       }
 
       if (trimmed === '/distill') {
-        const dRes = await OMSelfImprover.distill(agent);
+        const dRes = await distillMemory(agent.memory, {}, agent);
         console.log(`\n${C.green}Distilled ${dRes.sessionsScanned} session(s), added ${dRes.factsAdded} fact(s) to MEMORY.md.${C.reset}\n`);
         continue;
       }

@@ -13,6 +13,45 @@ export interface StreamState {
   fallbacks: any[];
 }
 
+const UI_READ_ONLY_TOOLS = new Set([
+  'read_file', 'list_dir', 'search_files', 'file_outline', 'go_to_definition',
+  'find_references', 'get_diagnostics', 'get_workspace_diagnostics', 'repo_map',
+  'git_status', 'git_diff', 'read_memory', 'search_memory', 'get_system_info',
+  'get_current_time', 'list_models', 'search_web', 'fetch_page', 'clipboard_read',
+  'pdf_read', 'screen_capture', 'list_windows', 'browser_inspect', 'terminal_read', 'terminal_list'
+]);
+const UI_WRITE_PATH_TOOLS = new Set(['write_file', 'patch_file', 'delete_file', 'move_file', 'markdown_to_pdf']);
+
+function classifyToolUi(name: string, args?: Record<string, any>): { cls: 'read_only' | 'write_path' | 'side_effecting'; label: string; badgeClass: string } {
+  if (name === 'http_request') {
+    const method = String(args?.method || 'GET').toUpperCase().trim();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+      return { cls: 'read_only', label: 'READ', badgeClass: 'om-badge-read' };
+    }
+    return { cls: 'side_effecting', label: 'SIDE-EFFECT', badgeClass: 'om-badge-effect' };
+  }
+  if (UI_READ_ONLY_TOOLS.has(name)) return { cls: 'read_only', label: 'READ', badgeClass: 'om-badge-read' };
+  if (UI_WRITE_PATH_TOOLS.has(name)) return { cls: 'write_path', label: 'WRITE', badgeClass: 'om-badge-write' };
+  return { cls: 'side_effecting', label: 'SIDE-EFFECT', badgeClass: 'om-badge-effect' };
+}
+
+function summarizeToolTarget(args?: Record<string, any>): string {
+  if (!args || typeof args !== 'object') return '';
+  const candidate = args.path || args.from || args.command || args.query || args.url || args.sessionId || args.task || '';
+  if (!candidate) return '';
+  const str = String(candidate).replace(/\s+/g, ' ').trim();
+  return str.length > 72 ? `${str.slice(0, 72)}…` : str;
+}
+
+function formatCompactJson(val: unknown): string {
+  try {
+    const raw = typeof val === 'string' ? val : JSON.stringify(val ?? {}, null, 2);
+    return raw.length > 6000 ? `${raw.slice(0, 6000)}\n… [truncated ${raw.length - 6000} chars]` : raw;
+  } catch {
+    return String(val ?? '');
+  }
+}
+
 export function initTraceRenderer(deps: TraceRendererDeps) {
   const { messagesContainer, topLoadedModel, inputModelTag, updateModelUsageBar } = deps;
 
@@ -143,7 +182,7 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
     if (!streamState.fallbacks) streamState.fallbacks = [];
 
     let liveTraceWrap = container.querySelector('.live-trace-wrap');
-    if (!liveTraceWrap && event === 'fallback') {
+    if (!liveTraceWrap && (event === 'fallback' || event === 'tool_start')) {
       liveTraceWrap = document.createElement('div');
       liveTraceWrap.className = 'live-trace-wrap';
       if (runningBadge && runningBadge.parentNode === container) {
@@ -192,6 +231,53 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
       streamState.tools.push(toolEntry);
       const badgeText = runningBadge ? runningBadge.querySelector('.running-status-text') : null;
       if (badgeText) badgeText.textContent = `Executing tool: ${data.name}...`;
+      if (liveTraceWrap) {
+        const effect = classifyToolUi(String(data.name || ''), data.args);
+        const targetText = summarizeToolTarget(data.args);
+        const inputStr = formatCompactJson(data.args || {});
+        const card = document.createElement('details');
+        card.className = 'om-tool-card';
+        card.dataset.toolId = String(data.id || '');
+        card.dataset.status = 'running';
+        card.dataset.effect = effect.cls;
+        card.innerHTML = `
+          <summary class="om-tool-summary">
+            <span class="om-status-dot" aria-label="Running"></span>
+            <code class="om-tool-name">${escapeHtml(String(data.name || 'tool'))}</code>
+            <span class="om-tool-target" title="${escapeHtml(targetText)}">${escapeHtml(targetText)}</span>
+            <span class="om-tool-meta">
+              <span class="om-badge ${effect.badgeClass}">${effect.label}</span>
+              <span class="om-telemetry om-tool-duration">…</span>
+              <span class="om-chevron" aria-hidden="true">▸</span>
+            </span>
+          </summary>
+          <div class="om-tool-body">
+            <div class="om-tool-section">
+              <div class="om-tool-section-head">
+                <span>INPUT PAYLOAD</span>
+                <button type="button" class="om-btn-ghost om-btn-xs" data-copy-tool-input>Copy JSON</button>
+              </div>
+              <pre class="om-code-block"><code>${escapeHtml(inputStr)}</code></pre>
+            </div>
+            <div class="om-tool-section om-tool-output-section" hidden>
+              <div class="om-tool-section-head">
+                <span>OUTPUT</span>
+                <span class="om-telemetry om-tool-output-meta"></span>
+              </div>
+              <pre class="om-code-block om-tool-output-code"><code></code></pre>
+            </div>
+          </div>
+        `;
+        card.querySelector('[data-copy-tool-input]')?.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          void navigator.clipboard?.writeText(inputStr);
+          const btn = ev.currentTarget as HTMLButtonElement;
+          btn.textContent = 'Copied';
+          window.setTimeout(() => { btn.textContent = 'Copy JSON'; }, 1200);
+        });
+        liveTraceWrap.appendChild(card);
+        scrollToBottom();
+      }
       return;
     }
 
@@ -202,6 +288,27 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
         tool.result = data.result;
         tool.status = data.result?.success === false ? 'failed' : 'done';
       }
+      if (liveTraceWrap) {
+        const cards = Array.from(liveTraceWrap.querySelectorAll('.om-tool-card')) as HTMLElement[];
+        const card = cards.find((el) => el.dataset.toolId === String(data.id || '')) || cards[cards.length - 1];
+        if (card) {
+          const failed = data.result?.success === false;
+          card.dataset.status = failed ? 'error' : 'success';
+          const dot = card.querySelector('.om-status-dot');
+          if (dot) dot.setAttribute('aria-label', failed ? 'Failed' : 'Succeeded');
+          const durEl = card.querySelector('.om-tool-duration');
+          if (durEl) durEl.textContent = typeof data.durationMs === 'number' ? `${data.durationMs}ms` : 'done';
+          const outSection = card.querySelector('.om-tool-output-section') as HTMLElement | null;
+          const outCode = card.querySelector('.om-tool-output-code code');
+          const outMeta = card.querySelector('.om-tool-output-meta');
+          if (outSection && outCode) {
+            const outStr = formatCompactJson(data.result);
+            outCode.textContent = outStr;
+            outSection.hidden = false;
+            if (outMeta) outMeta.textContent = `${outStr.length} chars`;
+          }
+        }
+      }
       return;
     }
 
@@ -209,7 +316,7 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
       if (runningBadge && runningBadge.parentNode) runningBadge.remove();
       const errBox = document.createElement('div');
       errBox.className = 'error-box';
-      errBox.style.cssText = 'color: var(--accent-red); margin-top: 8px; padding: 10px; background: rgba(239, 68, 68, 0.1); border-radius: 8px; border: 1px solid rgba(239, 68, 68, 0.2); font-size: 0.9rem;';
+      errBox.style.cssText = 'color: var(--status-danger); margin-top: 8px; padding: 10px; background: var(--tint-danger); border-radius: var(--radius-md); border: 1px solid var(--status-danger); font-size: 0.9rem;';
       errBox.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:6px;"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg><strong>Error:</strong> ${escapeHtml(data.error || 'Agent encountered an error')}`;
       container.appendChild(errBox);
       scrollToBottom();
@@ -256,7 +363,7 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
       if (usedModel && firstFallback && firstFallback.fromModel && firstFallback.fromModel !== usedModel) {
         const attrEl = document.createElement('div');
         attrEl.className = 'agent-model-attribution';
-        attrEl.style.cssText = 'margin-top: 8px; font-size: 0.72rem; color: var(--text-muted, #8b949e); font-family: var(--font-mono, monospace); opacity: 0.85;';
+        attrEl.style.cssText = 'margin-top: 8px; font-size: 0.72rem; color: var(--text-muted); font-family: var(--font-mono); opacity: 0.85;';
         attrEl.textContent = `Requested: ${firstFallback.fromModel} → Answered by: ${usedModel}`;
         container.appendChild(attrEl);
       }

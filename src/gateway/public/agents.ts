@@ -629,7 +629,7 @@ export function initAgents() {
                 </div>
                 <p class="agent-card-desc">${escapeHtml(run.prompt.slice(0, 140))}${run.prompt.length > 140 ? '...' : ''}</p>
                 <div class="agent-card-preview">${formatMinimalAnswer(previewText)}</div>
-                ${run.requestedModel && run.model && run.requestedModel !== run.model ? `<div class="agent-model-attribution" style="margin-top:6px;font-size:0.72rem;color:var(--text-muted,#8b949e);font-family:var(--font-mono,monospace);opacity:0.85;">Requested: ${escapeHtml(run.requestedModel)} → Answered by: ${escapeHtml(run.model)}</div>` : ''}
+                ${run.requestedModel && run.model && run.requestedModel !== run.model ? `<div class="agent-model-attribution">Requested: ${escapeHtml(run.requestedModel)} → Answered by: ${escapeHtml(run.model)}</div>` : ''}
                 <div class="agent-card-meta">
                   <span class="agent-stat-item">Steps <strong>${run.stepsCount}</strong></span>
                   <span class="agent-stat-item">Time <strong>${escapeHtml(formatTime(run.startedAt))}</strong></span>
@@ -736,7 +736,7 @@ export function initAgents() {
                   <div class="agent-run-title-group">
                     <span class="agent-card-name">${escapeHtml(run.name)}</span>
                     <span class="agent-status-badge ${statusClass}">${escapeHtml(run.status)}</span>
-                    <span class="agent-meta-pill" style="border-color: rgba(248, 81, 73, 0.55); color: #f85149; background: rgba(248, 81, 73, 0.12);">${escapeHtml(run.model || run.provider)}</span>
+                    <span class="agent-meta-pill">${escapeHtml(run.model || run.provider)}</span>
                     ${run.status === 'running' && run.liveStatus ? `<span class="agent-live-pill">${escapeHtml(run.liveStatus)}</span>` : ''}
                   </div>
                   <div class="agent-run-metrics">
@@ -757,7 +757,7 @@ export function initAgents() {
                 ${toolsSummary.length > 0 ? `<div class="agent-run-tools">Tools: ${toolsSummary.map((t) => `<code class="${t.errors > 0 ? 'tool-has-err' : ''}">${escapeHtml(t.name)}${t.count > 1 ? ` &times;${t.count}` : ''}${t.errors > 0 ? ` (${t.errors} err)` : ''}</code>`).join(' ')}</div>` : ''}
                 ${diffText ? `<pre class="agent-run-diff">${escapeHtml(diffText)}</pre>` : ''}
                 <div class="agent-run-output">${formatMinimalAnswer(outputText)}</div>
-                ${run.requestedModel && run.model && run.requestedModel !== run.model ? `<div class="agent-model-attribution" style="margin-top:8px;font-size:0.72rem;color:var(--text-muted,#8b949e);font-family:var(--font-mono,monospace);opacity:0.85;">Requested: ${escapeHtml(run.requestedModel)} → Answered by: ${escapeHtml(run.model)}</div>` : ''}
+                ${run.requestedModel && run.model && run.requestedModel !== run.model ? `<div class="agent-model-attribution">Requested: ${escapeHtml(run.requestedModel)} → Answered by: ${escapeHtml(run.model)}</div>` : ''}
               </div>
             `;
           })

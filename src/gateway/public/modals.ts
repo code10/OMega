@@ -33,7 +33,6 @@ export function initModals({ loadSkills }: { loadSkills: () => Promise<void> }) 
   const openCreateSkillModalBtn = byId<HTMLButtonElement>('openCreateSkillModalBtn');
   const skillCreatorModal = byId('skillCreatorModal');
   const closeSkillCreatorBtn = byId<HTMLButtonElement>('closeSkillCreatorBtn');
-  const cancelSkillCreatorBtn = byId<HTMLButtonElement>('cancelSkillCreatorBtn');
   const createSkillForm = byId<HTMLFormElement>('createSkillForm');
   const selectTypeWorkflow = byId<HTMLButtonElement>('selectTypeWorkflow');
   const selectTypeTool = byId<HTMLButtonElement>('selectTypeTool');
@@ -123,7 +122,6 @@ export function initModals({ loadSkills }: { loadSkills: () => Promise<void> }) 
 
   if (openCreateSkillModalBtn) openCreateSkillModalBtn.addEventListener('click', openSkillCreator);
   if (closeSkillCreatorBtn) closeSkillCreatorBtn.addEventListener('click', closeSkillCreator);
-  if (cancelSkillCreatorBtn) cancelSkillCreatorBtn.addEventListener('click', closeSkillCreator);
   if (skillCreatorModal) {
     skillCreatorModal.addEventListener('click', (e) => {
       if (e.target === skillCreatorModal) closeSkillCreator();
@@ -237,7 +235,6 @@ export function initRoutingModal() {
   const modal = byId('routingConfigModal');
   const modalDot = byId('routingModalDot');
   const closeBtn = byId<HTMLButtonElement>('closeRoutingModalBtn');
-  const doneBtn = byId<HTMLButtonElement>('doneRoutingModalBtn');
   const enabledToggle = byId<HTMLInputElement>('routingEnabledToggle');
   const autoHandoffToggle = byId<HTMLInputElement>('routingAutoHandoffToggle');
   const maxRetriesSelect = byId<HTMLSelectElement>('routingMaxRetriesSelect');
@@ -408,7 +405,6 @@ export function initRoutingModal() {
 
   if (pillBtn) pillBtn.addEventListener('click', openModal);
   if (closeBtn) closeBtn.addEventListener('click', closeModal);
-  if (doneBtn) doneBtn.addEventListener('click', closeModal);
   if (modal) {
     modal.addEventListener('click', (e) => {
       if (e.target === modal) closeModal();
@@ -507,7 +503,7 @@ export function initBugReportModal() {
       statusMsg.textContent = '';
       statusMsg.className = 'modal-footer-msg';
     }
-    if (submitBtn) submitBtn.textContent = 'Send report';
+    if (submitBtn) submitBtn.textContent = 'Send';
     updateFormState();
     modal.style.display = 'flex';
     categorySelect?.focus();
@@ -524,11 +520,6 @@ export function initBugReportModal() {
       if (e.target === modal) closeBugReportModal();
     });
   }
-  document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && modal && modal.style.display === 'flex') {
-      closeBugReportModal();
-    }
-  });
 
   if (categorySelect) categorySelect.addEventListener('change', updateFormState);
   if (descInput) descInput.addEventListener('input', updateFormState);
@@ -572,7 +563,7 @@ export function initBugReportModal() {
           }
           if (submitBtn) {
             submitBtn.disabled = false;
-            submitBtn.textContent = 'Send report';
+            submitBtn.textContent = 'Send';
           }
         }
       } catch (err: any) {
@@ -582,7 +573,7 @@ export function initBugReportModal() {
         }
         if (submitBtn) {
           submitBtn.disabled = false;
-          submitBtn.textContent = 'Send report';
+          submitBtn.textContent = 'Send';
         }
       }
     });
