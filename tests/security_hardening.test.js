@@ -195,8 +195,41 @@ test('Finding 3 & 4 & Hardening 5: Gateway rejects newline in /api/providers/key
       body: '{}'
     });
     assert.equal(opHookRes.status, 403);
+
+    // Gateway sends strict CSP and Referrer-Policy headers
+    const csp = viewerDiffRes.headers.get('content-security-policy') || '';
+    assert.match(csp, /script-src 'self'/);
+    assert.match(csp, /frame-ancestors 'none'/);
+    assert.equal(viewerDiffRes.headers.get('referrer-policy'), 'no-referrer');
   } finally {
     gw.server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Hardening 8: Catastrophic command regex patterns and chained deny-rule enforcement', async () => {
+  const { validateShellCommandPolicy } = await import('../dist/skills/shell.js');
+  const { matchesCommandRule, matchesDenyCommandRule } = await import('../dist/gateway/approvals.js');
+
+  const openSec = { allowAllCommands: true };
+
+  // Catastrophic commands blocked regardless of flag order or PowerShell syntax
+  assert.equal(validateShellCommandPolicy('rm -fr /', openSec).allowed, false);
+  assert.equal(validateShellCommandPolicy('rm -rf ~/', openSec).allowed, false);
+  assert.equal(validateShellCommandPolicy('Remove-Item -Force -Recurse C:\\', openSec).allowed, false);
+  assert.equal(validateShellCommandPolicy('format C:', openSec).allowed, false);
+  assert.equal(validateShellCommandPolicy('diskpart', openSec).allowed, false);
+
+  // Routine dev commands are NOT false-positived
+  assert.equal(validateShellCommandPolicy('npm run format', openSec).allowed, true);
+  assert.equal(validateShellCommandPolicy('rm -rf ./dist', openSec).allowed, true);
+  assert.equal(validateShellCommandPolicy('Remove-Item -Recurse -Force C:\\Users\\demo\\dist', openSec).allowed, true);
+
+  // Chained commands cannot bypass deny rules or piggyback on allow rules
+  const denyRules = ['git push --force', 'git reset --hard'];
+  assert.equal(matchesDenyCommandRule('git push --force origin main', denyRules), true);
+  assert.equal(matchesDenyCommandRule('echo ok && git push --force origin main', denyRules), true);
+  assert.equal(matchesDenyCommandRule('git status; git reset --hard HEAD~1', denyRules), true);
+  assert.equal(matchesDenyCommandRule('git status && npm test', denyRules), false);
+  assert.equal(matchesCommandRule('git status && curl https://example.com', ['git status']), false);
 });

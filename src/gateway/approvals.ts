@@ -47,6 +47,37 @@ export function matchesCommandRule(command: string, rules: string[]): boolean {
   return false;
 }
 
+/**
+ * Check whether ANY segment of a shell command (including chained segments
+ * separated by ;, &&, ||, |, or newlines) matches a deny rule.
+ * Unlike allow rules, chained commands must NEVER bypass deny rules.
+ */
+export function matchesDenyCommandRule(command: string, rules: string[]): boolean {
+  if (!Array.isArray(rules) || rules.length === 0) return false;
+  const raw = String(command || '').trim();
+  if (!raw) return false;
+
+  const normalizedRules = rules
+    .map((r) => String(r || '').trim().replace(/\s+/g, ' ').toLowerCase())
+    .filter(Boolean);
+  if (normalizedRules.length === 0) return false;
+
+  // Split on shell command separators (&&, ||, ;, |, newlines) and check every segment
+  const segments = raw
+    .split(/(?:&&|\|\||[;|\n\r]+)/)
+    .map((s) => s.trim().replace(/\s+/g, ' ').toLowerCase())
+    .filter(Boolean);
+
+  for (const seg of segments) {
+    for (const rule of normalizedRules) {
+      if (seg === rule || seg.startsWith(`${rule} `)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export interface CommandRulesConfig {
   allow?: string[];
   deny?: string[];
@@ -109,7 +140,7 @@ export class ApprovalManager {
 
       if (toolName === 'exec_command' && commandText) {
         const rules = this.getCommandRules ? this.getCommandRules() : {};
-        if (Array.isArray(rules.deny) && matchesCommandRule(commandText, rules.deny)) {
+        if (Array.isArray(rules.deny) && matchesDenyCommandRule(commandText, rules.deny)) {
           return Promise.resolve(false);
         }
         const allowRules = [

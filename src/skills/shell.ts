@@ -56,6 +56,37 @@ export interface ShellPolicyCheckResult {
   directArgs: string[];
 }
 
+const CATASTROPHIC_COMMAND_PATTERNS: Array<{ label: string; pattern: RegExp }> = [
+  {
+    label: 'recursive root/home deletion (rm)',
+    pattern: /\brm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|--recursive\s+--force|--force\s+--recursive)\s+(?:--no-preserve-root\s+)?(?:\/(?:\*|\s|$|;|&|\|)|~(?:\/\*|\/|\s|$|;|&|\|))/i
+  },
+  {
+    label: 'recursive Windows drive root deletion',
+    pattern: /\b(?:remove-item|ri|del|erase|rd|rmdir)\b(?=.*(?:-recurse\b|\/s\b))(?=.*(?:-force\b|\/q\b|\/f\b)).*\b[a-z]:\\(?:\*|\s|$|;|&|\||['"])/i
+  },
+  {
+    label: 'disk formatting (format)',
+    pattern: /\bformat(?:\.com)?\s+[a-z]:/i
+  },
+  {
+    label: 'disk partitioning/wiping (diskpart/Clear-Disk)',
+    pattern: /\b(?:diskpart|clear-disk)\b/i
+  },
+  {
+    label: 'filesystem creation (mkfs)',
+    pattern: /\bmkfs(?:\.[a-z0-9]+)?\b/i
+  },
+  {
+    label: 'raw disk overwrite (dd)',
+    pattern: /\bdd\b(?=.*\bif=\/dev\/(?:zero|urandom|random)\b)(?=.*\bof=\/dev\/)/i
+  },
+  {
+    label: 'fork bomb',
+    pattern: /:\s*\(\s*\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:/
+  }
+];
+
 /**
  * Shared command security policy validator for exec_command and terminal_start.
  */
@@ -65,6 +96,18 @@ export function validateShellCommandPolicy(
   executable?: string,
   args?: unknown[]
 ): ShellPolicyCheckResult {
+  const normalizedCommand = String(commandText || '').replace(/\s+/g, ' ').trim();
+  for (const rule of CATASTROPHIC_COMMAND_PATTERNS) {
+    if (rule.pattern.test(normalizedCommand)) {
+      return {
+        allowed: false,
+        error: `Security violation: Command matches blocked catastrophic pattern (${rule.label})`,
+        directExecutable: null,
+        directArgs: []
+      };
+    }
+  }
+
   const defaultDenied = [':(){ :|:& };:', 'rm -rf /', 'mkfs.', 'dd if=/dev/zero'];
   const denied = [...defaultDenied, ...(security.deniedCommands || [])];
   for (const d of denied) {
