@@ -1599,17 +1599,32 @@
   cursor: not-allowed;
 }
 
-/* Red Stop button state while chat model is running */
+/* Stop button state while chat model is running: neutral circle with red square icon only */
 .send-circle-btn.is-stopping {
-  background: var(--accent-red) !important;
-  color: var(--text-inverse) !important;
-  border-color: var(--accent-red) !important;
+  background: rgba(242, 236, 224, 0.08) !important;
+  color: var(--accent-red) !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
   opacity: 1 !important;
   cursor: pointer !important;
 }
 
 .send-circle-btn.is-stopping:hover {
-  filter: brightness(1.1);
+  background: rgba(242, 236, 224, 0.14) !important;
+  color: var(--accent-red) !important;
+  transform: scale(1.06);
+}
+
+body.light-theme .send-circle-btn.is-stopping,
+[data-theme='light'] .send-circle-btn.is-stopping {
+  background: rgba(28, 26, 23, 0.08) !important;
+  color: var(--accent-red) !important;
+}
+
+body.light-theme .send-circle-btn.is-stopping:hover,
+[data-theme='light'] .send-circle-btn.is-stopping:hover {
+  background: rgba(28, 26, 23, 0.14) !important;
+  color: var(--accent-red) !important;
 }
 
 .endpoint-cards-list {
