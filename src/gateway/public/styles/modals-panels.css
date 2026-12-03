@@ -210,6 +210,55 @@
   color: var(--accent-primary-hover);
 }
 
+.confirm-modal-dialog {
+  width: 440px;
+  max-width: 94vw;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-medium);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+
+.confirm-modal-body {
+  padding: 20px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.confirm-modal-lead {
+  margin: 0;
+  font-size: 0.9rem;
+  font-weight: 500;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.confirm-modal-body code {
+  font-family: var(--font-mono);
+  font-size: 0.8em;
+  color: var(--accent-primary);
+  background: var(--surface-code);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  padding: 1px 6px;
+}
+
+.confirm-modal-footer {
+  padding: 14px 24px;
+  background: var(--bg-surface-elevated);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.confirm-modal-status:empty {
+  display: none;
+}
+
 .modal-header {
   padding: 16px 20px;
   border-bottom: 1px solid var(--border-subtle);

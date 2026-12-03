@@ -581,3 +581,118 @@ export function initBugReportModal() {
 
   return { openBugReportModal, closeBugReportModal };
 }
+
+export interface ConfirmModalOptions {
+  title: string;
+  lead: string;
+  description?: string;
+  descriptionHtml?: string;
+  confirmLabel?: string;
+  pendingLabel?: string;
+  onConfirm: () => Promise<string | void>;
+}
+
+let confirmModalBound = false;
+let confirmModalPending = false;
+let activeConfirmOptions: ConfirmModalOptions | null = null;
+
+function ensureConfirmModalBound() {
+  if (confirmModalBound) return;
+  confirmModalBound = true;
+
+  const modal = byId('confirmActionModal');
+  const closeBtn = byId<HTMLButtonElement>('closeConfirmActionModalBtn');
+  const submitBtn = byId<HTMLButtonElement>('confirmActionSubmitBtn');
+  const statusMsg = byId('confirmActionStatusMsg');
+
+  if (closeBtn) closeBtn.addEventListener('click', closeConfirmModal);
+  if (modal) {
+    modal.addEventListener('click', (e) => {
+      if (e.target === modal) closeConfirmModal();
+    });
+  }
+
+  if (submitBtn) {
+    submitBtn.addEventListener('click', async () => {
+      if (confirmModalPending || !activeConfirmOptions) return;
+      const opts = activeConfirmOptions;
+      confirmModalPending = true;
+      submitBtn.disabled = true;
+      submitBtn.textContent = opts.pendingLabel || 'Working...';
+      if (statusMsg) {
+        statusMsg.textContent = '';
+        statusMsg.className = 'modal-footer-msg confirm-modal-status';
+      }
+
+      try {
+        const errMsg = await opts.onConfirm();
+        if (errMsg) {
+          if (statusMsg) {
+            statusMsg.textContent = errMsg;
+            statusMsg.className = 'modal-footer-msg confirm-modal-status error';
+          }
+          return;
+        }
+        confirmModalPending = false;
+        closeConfirmModal();
+      } catch (err: any) {
+        if (statusMsg) {
+          statusMsg.textContent = err?.message || String(err);
+          statusMsg.className = 'modal-footer-msg confirm-modal-status error';
+        }
+      } finally {
+        confirmModalPending = false;
+        submitBtn.disabled = false;
+        submitBtn.textContent = opts.confirmLabel || 'Confirm';
+      }
+    });
+  }
+}
+
+export function closeConfirmModal() {
+  if (confirmModalPending) return;
+  const modal = byId('confirmActionModal');
+  if (modal) modal.style.display = 'none';
+  activeConfirmOptions = null;
+}
+
+export function openConfirmModal(options: ConfirmModalOptions) {
+  ensureConfirmModalBound();
+  const modal = byId('confirmActionModal');
+  if (!modal) return;
+
+  const titleEl = byId('confirmActionModalTitle');
+  const leadEl = byId('confirmActionModalLead');
+  const subdescEl = byId('confirmActionModalSubdesc');
+  const statusMsg = byId('confirmActionStatusMsg');
+  const submitBtn = byId<HTMLButtonElement>('confirmActionSubmitBtn');
+
+  activeConfirmOptions = options;
+  confirmModalPending = false;
+
+  if (titleEl) titleEl.textContent = options.title;
+  if (leadEl) leadEl.textContent = options.lead;
+  if (subdescEl) {
+    if (options.descriptionHtml) {
+      subdescEl.innerHTML = options.descriptionHtml;
+      subdescEl.style.display = '';
+    } else if (options.description) {
+      subdescEl.textContent = options.description;
+      subdescEl.style.display = '';
+    } else {
+      subdescEl.textContent = '';
+      subdescEl.style.display = 'none';
+    }
+  }
+  if (statusMsg) {
+    statusMsg.textContent = '';
+    statusMsg.className = 'modal-footer-msg confirm-modal-status';
+  }
+  if (submitBtn) {
+    submitBtn.disabled = false;
+    submitBtn.textContent = options.confirmLabel || 'Confirm';
+  }
+
+  modal.style.display = 'flex';
+  submitBtn?.focus();
+}

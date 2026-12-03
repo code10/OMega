@@ -1,3 +1,4 @@
+import { openConfirmModal } from './modals.js';
 import { byId, escapeHtml } from './utils.js';
 import { renderVectorHitHtml, renderStatusNotice, renderErrorMessage, type VectorHitViewModel } from './components.js';
 
@@ -296,17 +297,26 @@ export function initTelemetry() {
     });
   }
   if (clearAuditBtn) {
-    clearAuditBtn.addEventListener('click', async () => {
-      if (!confirm('Clear all audit ledger entries and reset cost telemetry?')) return;
-      clearAuditBtn.disabled = true;
-      try {
-        const res = await fetch('/api/audit', { method: 'DELETE' });
-        if (res.ok) {
-          await loadAuditLedger();
+    clearAuditBtn.addEventListener('click', () => {
+      openConfirmModal({
+        title: 'Clear audit ledger',
+        lead: 'Clear all audit ledger entries and reset cost telemetry?',
+        description: 'This will permanently remove recorded audit events and reset accumulated cost counters.',
+        confirmLabel: 'Clear ledger',
+        pendingLabel: 'Clearing...',
+        onConfirm: async () => {
+          clearAuditBtn.disabled = true;
+          try {
+            const res = await fetch('/api/audit', { method: 'DELETE' });
+            if (!res.ok) {
+              return `Failed to clear audit ledger (${res.status})`;
+            }
+            await loadAuditLedger();
+          } finally {
+            clearAuditBtn.disabled = false;
+          }
         }
-      } finally {
-        clearAuditBtn.disabled = false;
-      }
+      });
     });
   }
   if (auditTypeFilter) {

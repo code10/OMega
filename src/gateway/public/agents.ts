@@ -1,3 +1,4 @@
+import { openConfirmModal } from './modals.js';
 import { byId, escapeHtml } from './utils.js';
 import { renderStatusBadge, renderChip, renderActionBtn } from './components.js';
 
@@ -839,25 +840,28 @@ export function initAgents() {
   }
 
   if (sidebarRefreshBtn) {
-    sidebarRefreshBtn.addEventListener('click', async (e) => {
+    sidebarRefreshBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const confirmed = confirm('Clear all persistent agents and run history?\n\nThis will stop any active agents and remove all saved agent runs.');
-      if (!confirmed) return;
-
-      showError(null);
-      try {
-        const res = await fetch('/api/agents/reset', { method: 'POST' });
-        if (!res.ok) {
-          showError(await readErrorMessage(res, 'Failed to clear agents'));
-          return;
+      openConfirmModal({
+        title: 'Clear all agents',
+        lead: 'Clear all persistent agents and run history?',
+        description: 'This will stop any active agents and remove all saved agent runs.',
+        confirmLabel: 'Clear all',
+        pendingLabel: 'Clearing...',
+        onConfirm: async () => {
+          showError(null);
+          const res = await fetch('/api/agents/reset', { method: 'POST' });
+          if (!res.ok) {
+            const msg = await readErrorMessage(res, 'Failed to clear agents');
+            showError(msg);
+            return msg;
+          }
+          selectedSidebarAgentId = null;
+          openDiffs.clear();
+          expandedPrompts.clear();
+          await loadAgents();
         }
-        selectedSidebarAgentId = null;
-        openDiffs.clear();
-        expandedPrompts.clear();
-        await loadAgents();
-      } catch (err: any) {
-        showError(err?.message || 'Failed to clear agents');
-      }
+      });
     });
   }
 

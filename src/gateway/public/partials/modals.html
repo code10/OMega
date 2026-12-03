@@ -297,3 +297,26 @@
     </form>
   </div>
 </div>
+
+<!-- SHARED CONFIRM ACTION MODAL -->
+<div class="modal-backdrop" id="confirmActionModal" style="display: none;">
+  <div class="modal-dialog confirm-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="confirmActionModalTitle" aria-describedby="confirmActionModalDesc">
+    <div class="bug-report-header">
+      <h3 class="bug-report-title" id="confirmActionModalTitle">Confirm action</h3>
+      <button type="button" class="modal-close-btn" id="closeConfirmActionModalBtn" title="Close" aria-label="Close modal">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="6" x2="6" y2="18"></line>
+          <line x1="6" y1="6" x2="18" y2="18"></line>
+        </svg>
+      </button>
+    </div>
+    <div class="confirm-modal-body" id="confirmActionModalDesc">
+      <p class="confirm-modal-lead" id="confirmActionModalLead"></p>
+      <p class="bug-report-desc" id="confirmActionModalSubdesc" style="display: none;"></p>
+    </div>
+    <div class="confirm-modal-footer">
+      <button type="button" class="bug-report-submit-btn" id="confirmActionSubmitBtn">Confirm</button>
+      <div class="modal-footer-msg confirm-modal-status" id="confirmActionStatusMsg"></div>
+    </div>
+  </div>
+</div>

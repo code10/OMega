@@ -5,7 +5,7 @@ import {
   formatBytes,
   isLocalProviderName
 } from './utils.js';
-import { initBugReportModal, initModals, initRoutingModal } from './modals.js';
+import { closeConfirmModal, initBugReportModal, initModals, initRoutingModal } from './modals.js';
 import { initTelemetry } from './telemetry.js';
 import { initParametersPanel } from './parameters.js';
 import { initModels } from './models.js';
@@ -725,6 +725,7 @@ document.addEventListener('DOMContentLoaded', () => {
         closePluginConnectModal();
         closeRoutingModal();
         closeBugReportModal();
+        closeConfirmModal();
         return;
       }
 

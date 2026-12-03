@@ -1,3 +1,4 @@
+import { openConfirmModal } from './modals.js';
 import { bindCollapsibleToggle, escapeHtml, formatMarkdown } from './utils.js';
 
 export interface SessionsDeps {
@@ -317,45 +318,41 @@ export function initSessions(deps: SessionsDeps) {
   }
 
   if (resetSessionsCounterBtn) {
-    resetSessionsCounterBtn.addEventListener('click', async (e) => {
+    resetSessionsCounterBtn.addEventListener('click', (e) => {
       e.stopPropagation();
-      const confirmed = confirm('Delete all conversation sessions and restart session counter from 1?\n\nThis will clear all saved session logs and start fresh at session_1.');
-      if (!confirmed) return;
-
-      try {
-        const res = await fetch('/api/sessions/reset-counter', { method: 'POST' });
-        if (!res.ok) {
-          const errText = await res.text();
-          let errMsg = errText;
-          try {
-            const errObj = JSON.parse(errText);
-            errMsg = errObj.error || errText;
-          } catch (_) {}
-          alert(`Failed to reset sessions: ${errMsg}`);
-          return;
-        }
-        const data = await res.json();
-        if (data.success) {
+      openConfirmModal({
+        title: 'Reset all sessions',
+        lead: 'Delete all conversation sessions?',
+        description: 'This will clear all saved session logs and start fresh.',
+        confirmLabel: 'Reset all',
+        pendingLabel: 'Resetting...',
+        onConfirm: async () => {
+          const res = await fetch('/api/sessions/reset-counter', { method: 'POST' });
+          if (!res.ok) {
+            const errText = await res.text();
+            let errMsg = errText;
+            try {
+              const errObj = JSON.parse(errText);
+              errMsg = errObj.error || errText;
+            } catch (_) {}
+            return `Failed to reset sessions: ${errMsg}`;
+          }
+          const data = await res.json();
+          if (!data.success) {
+            return data.error || 'Failed to reset sessions';
+          }
           if (topbarSessionTag) topbarSessionTag.textContent = data.sessionId || 'session_1';
           messagesContainer.innerHTML = `
             <div class="welcome-card">
               ${OMEGA_WORDMARK_HTML}
-              <p>A local-first framework for building and running AI agents.</p>
-              <div class="welcome-submeta">
-                <span>Zero-friction deployment</span>
-                <span class="welcome-version">v1.1.0</span>
-              </div>
+              <p>Local-first AI agent harness. <span class="welcome-version">v1.1.0</span></p>
             </div>
           `;
           onSessionChanged?.(data.sessionId || 'session_1');
           await loadSessions();
           syncContextUsage(data.contextUsage ?? null);
-        } else {
-          alert(data.error || 'Failed to reset sessions');
         }
-      } catch (err: any) {
-        alert(`Error resetting sessions: ${err?.message || err}`);
-      }
+      });
     });
   }
 
