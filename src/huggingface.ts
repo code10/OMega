@@ -4,6 +4,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { ModelService } from './modelService.js';
+import { PACKAGE_VERSION } from './config.js';
 
 export interface HuggingFaceModelRef {
   repoId: string;
@@ -201,7 +202,7 @@ async function fetchRepoTree(
 ): Promise<HfTreeItem[]> {
   const suffix = subdir ? `/${subdir.split('/').map(encodeURIComponent).join('/')}` : '';
   const url = `https://huggingface.co/api/models/${repoId}/tree/${encodeURIComponent(revision)}${suffix}`;
-  const headers: Record<string, string> = { 'User-Agent': 'omega-harness/1.0.0' };
+  const headers: Record<string, string> = { 'User-Agent': `omega-harness/${PACKAGE_VERSION}` };
   if (token) headers.Authorization = `Bearer ${token}`;
 
   const res = await fetch(url, { headers });
@@ -285,7 +286,7 @@ export async function pullHuggingFaceModel(
 
   const downloadedFiles: string[] = [];
   const skippedFiles: string[] = [];
-  const headers: Record<string, string> = { 'User-Agent': 'omega-harness/1.0.0' };
+  const headers: Record<string, string> = { 'User-Agent': `omega-harness/${PACKAGE_VERSION}` };
   if (token) headers.Authorization = `Bearer ${token}`;
 
   for (let idx = 0; idx < selected.length; idx++) {

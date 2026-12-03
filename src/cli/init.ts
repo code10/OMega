@@ -89,8 +89,6 @@ OM_GATEWAY_PORT=3000
 
   // 4. om.config.json
   const defaultConfig = {
-    name: 'OMega Agent',
-    version: '1.0.0',
     provider: 'auto',
     model: 'auto',
     systemPrompt: 'You are OM, a fast, proactive, and capable local-first AI agent. Use your tools proactively to inspect files, execute commands, remember facts, and accomplish tasks step-by-step.',

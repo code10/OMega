@@ -7,6 +7,19 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 
+function readPackageVersion(): string {
+  try {
+    const pkgPath = path.join(ROOT_DIR, 'package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+    if (typeof pkg.version === 'string' && pkg.version.trim()) {
+      return pkg.version.trim();
+    }
+  } catch (_) {}
+  return '0.0.0';
+}
+
+export const PACKAGE_VERSION: string = readPackageVersion();
+
 /**
  * Lightweight .env parser (zero external dependencies)
  * @param {string} [customPath] - Optional path to .env file

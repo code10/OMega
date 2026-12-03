@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createLogger } from '../utils/logger.js';
 import { fetchWithTimeout } from '../utils/http.js';
 import { buildSafeChildEnv } from '../utils/redact.js';
+import { PACKAGE_VERSION } from '../config.js';
 
 const log = createLogger('MCPClient');
 
@@ -62,7 +63,7 @@ export class MCPClient {
       await this.request('initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'OMega', version: '1.1.0' }
+        clientInfo: { name: 'OMega', version: PACKAGE_VERSION }
       });
       await this.notify('notifications/initialized', {});
       this._connected = true;
@@ -97,7 +98,7 @@ export class MCPClient {
     await this.request('initialize', {
       protocolVersion: '2024-11-05',
       capabilities: {},
-      clientInfo: { name: 'OMega', version: '1.1.0' }
+      clientInfo: { name: 'OMega', version: PACKAGE_VERSION }
     });
     this.notify('notifications/initialized', {});
     this._connected = true;
