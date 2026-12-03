@@ -244,7 +244,6 @@ npm run test:e2e                             # Playwright UI E2E tests
 npm run benchmark                            # Autonomous evaluation & benchmark suite
 npm run benchmark:eval                       # Coding-task scorecard runner (--live for real APIs)
 npm run benchmark:swebench                   # Live-only SWE-bench Lite runner (outputs predictions.jsonl)
-node scripts/security-audit.js               # Dependency, secret & eval() audit
 ```
 
 All 218 unit & integration tests pass using Node's built-in `node:test` runner across Linux, macOS, and Windows CI (`.github/workflows/ci.yml`), covering core agent loops, routing resilience & hedging, security hardening, Windows/OS sandboxing, audit chain integrity, deterministic replay evals, and monorepo/LLM-failover battle tests (Playwright is used for `test:e2e`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the benchmark scorecard.
