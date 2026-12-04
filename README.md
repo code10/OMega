@@ -16,6 +16,7 @@
 
 - [Quick Start](#quick-start)
 - [Use with Hugging Face](#use-with-hugging-face)
+- [Use with Ollama, Zed (ACP), OpenRouter & LM Studio](#use-with-ollama-zed-acp-openrouter--lm-studio)
 - [Architecture](#architecture)
 - [Core Capabilities](#core-capabilities)
 - [Configuration](#configuration)
@@ -82,6 +83,50 @@ npx omega-harness pull hf:google/gemma-4-26B-A4B-it
 ```
 
 For gated models (such as Gemma or Llama), accept the model license on Hugging Face and set `HF_TOKEN=hf_...` in your environment or `.env` (OMega also reads `~/.cache/huggingface/token` automatically).
+
+---
+
+## Use with Ollama, Zed (ACP), OpenRouter & LM Studio
+
+OMega is launcher-friendly out of the box—supporting native Ollama `/api/chat`, the Agent Client Protocol (`--acp`), OpenRouter, LM Studio, and any OpenAI-compatible server via CLI flags, env vars, or `~/.omega/config.json`:
+
+### Ollama (Native `/api/chat` + 64k+ Context)
+```bash
+# Run interactively with any local Ollama model (auto-configures num_ctx)
+npx omega-harness --provider ollama --model qwen3:8b
+
+# Custom Ollama host or context window
+npx omega-harness --provider ollama --model qwen3:8b --base-url http://127.0.0.1:11434 --context-length 65536
+
+# One-shot JSON output for scripts and launchers
+npx omega-harness --provider ollama --model qwen3:8b --json "Summarize this repo"
+```
+
+### Zed / JetBrains (Agent Client Protocol — `--acp`)
+Run OMega natively inside any ACP-compatible editor over `stdio` (e.g. Zed `settings.json`):
+```json
+{
+  "agent_servers": {
+    "OMega": {
+      "command": "npx",
+      "args": ["-y", "omega-harness@1.2.0", "--acp"]
+    }
+  }
+}
+```
+*(You can pass `--provider ollama --model qwen3:8b` in `args` or configure your default provider once in `~/.omega/config.json`.)*
+
+### OpenRouter & LM Studio / OpenAI-Compatible
+```bash
+# OpenRouter (sends HTTP-Referer & X-Title headers automatically)
+OPENROUTER_API_KEY=sk-or-... npx omega-harness --provider openrouter --model anthropic/claude-3.5-sonnet
+
+# LM Studio (keyless localhost)
+npx omega-harness --provider lmstudio --model local-model
+
+# Any OpenAI-compatible endpoint
+npx omega-harness --provider openai-compatible --base-url http://127.0.0.1:8080/v1 --model my-model
+```
 
 ---
 
