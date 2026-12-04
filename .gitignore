@@ -39,7 +39,9 @@ coverage/
 # Editor & OS Artifacts
 .vscode/
 .idea/
+.zed/
 .DS_Store
 Thumbs.db
 *.log
 npm-debug.log*
+*.tgz

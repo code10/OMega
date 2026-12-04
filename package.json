@@ -6,6 +6,7 @@
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
+    "omega-harness": "bin/om.js",
     "OMega": "bin/om.js",
     "omega": "bin/om.js",
     "om": "bin/om.js"
