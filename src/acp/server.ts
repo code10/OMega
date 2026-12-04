@@ -191,7 +191,7 @@ export class OMACPServer {
               version: PACKAGE_VERSION
             },
             agentCapabilities: {
-              loadSession: false,
+              loadSession: true,
               promptCapabilities: {
                 image: true,
                 audio: false,
@@ -243,6 +243,75 @@ export class OMACPServer {
 
           if (id !== null) {
             this.sendResult(id, { sessionId });
+          }
+          return;
+        }
+
+        case 'session/load': {
+          const sessionId = typeof params.sessionId === 'string' ? params.sessionId.trim() : '';
+          if (!sessionId) {
+            if (id !== null) this.sendError(id, -32602, 'sessionId is required for session/load');
+            return;
+          }
+
+          let session = this.sessions.get(sessionId);
+          if (!session) {
+            const cwd = typeof params.cwd === 'string' && params.cwd.trim() ? params.cwd.trim() : process.cwd();
+            const mcpServers: Record<string, { url: string; enabled: boolean }> = {};
+            if (Array.isArray(params.mcpServers)) {
+              for (const srv of params.mcpServers) {
+                if (srv && typeof srv === 'object' && typeof srv.name === 'string' && typeof srv.url === 'string') {
+                  mcpServers[srv.name] = { url: srv.url, enabled: true };
+                }
+              }
+            }
+
+            const agent = this.agentFactory({
+              ...this.agentOverrides,
+              workspaceDir: cwd,
+              sessionId,
+              confirmCommand: null,
+              ...(Object.keys(mcpServers).length > 0
+                ? { mcpServers: { ...this.agentOverrides.mcpServers, ...mcpServers } }
+                : {})
+            });
+            await agent.init();
+
+            try {
+              agent.resumeSession(sessionId);
+            } catch {
+              // Session may not have persisted turns yet; start cleanly with the requested sessionId
+              agent.sessionId = sessionId;
+            }
+
+            session = {
+              sessionId,
+              cwd,
+              agent,
+              activeAbort: null
+            };
+            this.sessions.set(sessionId, session);
+          }
+
+          // Replay prior conversation turns to the ACP client per ACP session/load spec
+          for (const msg of session.agent.history || []) {
+            const text = typeof msg.content === 'string' ? msg.content : '';
+            if (!text) continue;
+            if (msg.role === 'user') {
+              this.emitSessionUpdate(sessionId, {
+                sessionUpdate: 'user_message_chunk',
+                content: { type: 'text', text }
+              });
+            } else if (msg.role === 'assistant') {
+              this.emitSessionUpdate(sessionId, {
+                sessionUpdate: 'agent_message_chunk',
+                content: { type: 'text', text }
+              });
+            }
+          }
+
+          if (id !== null) {
+            this.sendResult(id, {});
           }
           return;
         }

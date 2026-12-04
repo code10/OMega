@@ -88,6 +88,7 @@ describe('Agent Client Protocol (ACP) Server & Registry Assets', () => {
     const initRes = await collector.waitFor((m) => m.id === 1);
     assert.equal(initRes.result.protocolVersion, ACP_PROTOCOL_VERSION);
     assert.equal(initRes.result.agentInfo.name, 'omega-harness');
+    assert.equal(initRes.result.agentCapabilities.loadSession, true);
     assert.equal(initRes.result.agentCapabilities.promptCapabilities.image, true);
 
     // 2. authenticate
@@ -147,6 +148,20 @@ describe('Agent Client Protocol (ACP) Server & Registry Assets', () => {
     }) + '\n');
     const badSessRes = await collector.waitFor((m) => m.id === 7);
     assert.equal(badSessRes.error.code, -32602);
+
+    // 8. session/load resumes an existing session and replays history chunks
+    input.write(JSON.stringify({
+      jsonrpc: '2.0',
+      id: 8,
+      method: 'session/load',
+      params: { sessionId, cwd: process.cwd(), mcpServers: [] }
+    }) + '\n');
+    const loadRes = await collector.waitFor((m) => m.id === 8);
+    assert.deepEqual(loadRes.result, {});
+    const userChunks = collector.messages.filter(
+      (m) => m.method === 'session/update' && m.params?.update?.sessionUpdate === 'user_message_chunk'
+    );
+    assert.ok(userChunks.length > 0, 'Expected user_message_chunk replay during session/load');
 
     input.end();
     await runPromise;
