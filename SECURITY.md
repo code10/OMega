@@ -6,7 +6,7 @@ We currently support the following versions of OMega:
 
 |Version|Supported|
 |-|-|
-|1.1.x|:white\_check\_mark:|
+|1.2.x|:white\_check\_mark:|
 
 ## Reporting a Vulnerability
 
