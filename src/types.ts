@@ -236,6 +236,7 @@ export interface ProviderEndpointConfig {
   apiKey?: string;
   model?: string;
   baseUrl?: string;
+  contextLength?: number;
   timeoutMs?: number;
   headers?: Record<string, string>;
   [key: string]: unknown;
@@ -371,8 +372,12 @@ export interface LspConfig {
 
 export interface OMConfig {
   rootDir: string;
+  configPath?: string;
   provider: string;
   model: string;
+  baseUrl?: string;
+  apiKey?: string;
+  contextLength?: number;
   memoryDir: string;
   skillsDir: string;
   workspaceDir: string;

@@ -8,7 +8,12 @@ const log = createLogger('OMAgent:Compaction');
  */
 function findCompactionSplit(agent: any): { older: any[]; recent: any[]; totalTokens: number } | null {
   const maxMsgs = agent.config.maxHistoryMessages || 80;
-  const modelLimit = getModelContextLimit(agent.config.provider, agent.config.model);
+  const configuredLimit =
+    Number(agent.config.contextLength || 0) ||
+    Number(agent.config.providers?.[agent.config.provider]?.contextLength || 0) ||
+    Number(agent.config.routing?.contextLimitTokens || 0) ||
+    undefined;
+  const modelLimit = getModelContextLimit(agent.config.provider, agent.config.model, configuredLimit);
   // Scale compaction threshold with the active model's real context window instead of capping at 32K
   const defaultTokenThreshold = Math.min(Math.max(Math.floor(modelLimit * 0.72), 16000), 180000);
   const thresholdTokens = agent.config.compactionThresholdTokens

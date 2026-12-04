@@ -599,9 +599,12 @@ export class OMAgent extends EventEmitter {
   getContextUsage() {
     const model = this.config.model || '';
     const provider = this.config.provider || '';
-    const contextLimit =
+    const configuredLimit =
+      Number(this.config.contextLength || 0) ||
+      Number(this.config.providers?.[provider]?.contextLength || 0) ||
       Number(this.config.routing?.contextLimitTokens || 0) ||
-      getModelContextLimit(provider, model);
+      undefined;
+    const contextLimit = getModelContextLimit(provider, model, configuredLimit);
 
     const history = Array.isArray(this.history) ? this.history : [];
     const { estimatedTokens: historyTokens } = estimateMessagesTokens(history, '', model);

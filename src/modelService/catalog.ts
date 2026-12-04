@@ -30,6 +30,7 @@ export interface ModelCatalogEntry {
   provider: string;
   target: 'cloud' | 'local';
   localPath?: string;
+  capabilities?: string[];
   hardwareFit?: ModelHardwareFit;
   recommended?: boolean;
   installed?: boolean;
@@ -223,17 +224,19 @@ export async function listOpenAIModels({
   baseUrl = 'https://api.openai.com/v1',
   onlyGenerative = false,
   provider = 'openai',
-  apiKeyEnv = 'OPENAI_API_KEY'
+  apiKeyEnv = 'OPENAI_API_KEY',
+  allowEmptyApiKey = false
 }: Record<string, any>): Promise<ModelCatalogEntry[]> {
-  if (!apiKey) {
+  const cleanBase = String(baseUrl).trim().replace(/\/+$/, '');
+  const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(cleanBase);
+  if (!apiKey && !allowEmptyApiKey && !isLocal) {
     throw new Error(`${apiKeyEnv} is required to list ${provider} models`);
   }
-  const cleanBase = baseUrl.replace(/\/+$/, '');
+  const headers: Record<string, string> = {};
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
   let res: Response;
   try {
-    res = await fetch(`${cleanBase}/models`, {
-      headers: { Authorization: `Bearer ${apiKey}` }
-    });
+    res = await fetch(`${cleanBase}/models`, { headers });
   } catch (err: any) {
     throw new Error(`Failed to connect to ${provider} API (${cleanBase}): ${err.message}`);
   }
@@ -346,6 +349,97 @@ export async function listLMStudioModels({ baseUrl = 'http://127.0.0.1:1234/v1' 
 
 export async function listVLLMModels({ baseUrl = 'http://127.0.0.1:8000/v1' } = {}) {
   return listLocalOpenAICompatModels('vllm', baseUrl, 'Local vLLM server model');
+}
+
+export async function listOllamaModels({
+  baseUrl = process.env.OLLAMA_BASE_URL || process.env.OLLAMA_HOST || 'http://127.0.0.1:11434',
+  apiKey = process.env.OLLAMA_API_KEY,
+  onlyGenerative = false,
+  inspectDetails = true
+}: {
+  baseUrl?: string;
+  apiKey?: string;
+  onlyGenerative?: boolean;
+  inspectDetails?: boolean;
+} = {}): Promise<ModelCatalogEntry[]> {
+  const raw = String(baseUrl || 'http://127.0.0.1:11434').trim();
+  const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
+  const cleanBase = withScheme.replace(/\/+$/, '').replace(/\/v1$/i, '');
+  const headers: Record<string, string> = {};
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+  let tagsData: any;
+  try {
+    const res = await fetch(`${cleanBase}/api/tags`, {
+      headers,
+      signal: AbortSignal.timeout(1500)
+    });
+    if (!res.ok) return [];
+    tagsData = await res.json();
+  } catch {
+    return [];
+  }
+
+  const rawModels: any[] = Array.isArray(tagsData?.models) ? tagsData.models : [];
+  const entries = await Promise.all(
+    rawModels.map(async (m: any): Promise<ModelCatalogEntry> => {
+      const id = String(m.name || m.model || '').trim();
+      let inputTokenLimit: number | undefined;
+      let capabilities: string[] | undefined;
+
+      if (inspectDetails && id) {
+        try {
+          const showRes = await fetch(`${cleanBase}/api/show`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...headers },
+            body: JSON.stringify({ model: id }),
+            signal: AbortSignal.timeout(800)
+          });
+          if (showRes.ok) {
+            const showData: any = await showRes.json();
+            if (Array.isArray(showData?.capabilities)) {
+              capabilities = showData.capabilities.map(String);
+            }
+            if (showData?.model_info && typeof showData.model_info === 'object') {
+              for (const [k, v] of Object.entries(showData.model_info)) {
+                if (k.endsWith('.context_length') && typeof v === 'number' && v > 0) {
+                  inputTokenLimit = v;
+                  break;
+                }
+              }
+            }
+          }
+        } catch {
+          // Best-effort metadata lookup
+        }
+      }
+
+      const isEmbedOnly =
+        (Array.isArray(capabilities) && capabilities.length > 0 && !capabilities.includes('completion') && capabilities.includes('embedding')) ||
+        /embed|bge-|e5-|nomic-embed|mxbai-embed/i.test(id);
+      const paramSize = m.details?.parameter_size ? `${m.details.parameter_size}` : '';
+      const quant = m.details?.quantization_level ? ` ${m.details.quantization_level}` : '';
+      const capSuffix = capabilities?.length ? ` [${capabilities.join(', ')}]` : '';
+
+      return {
+        id,
+        name: id,
+        displayName: id,
+        description: `Ollama model${paramSize ? ` (${paramSize}${quant})` : ''}${capSuffix}`,
+        supportedGenerationMethods: isEmbedOnly ? ['embed'] : ['generateContent', 'chat'],
+        canGenerate: !isEmbedOnly,
+        ...(inputTokenLimit ? { inputTokenLimit } : {}),
+        ...(capabilities ? { capabilities } : {}),
+        provider: 'ollama',
+        target: 'local',
+        installed: true
+      };
+    })
+  );
+
+  return entries
+    .filter((m) => Boolean(m.id) && (!onlyGenerative || m.canGenerate))
+    .sort((a, b) => a.id.localeCompare(b.id));
 }
 
 function normalizeLocalModelId(folderName: string): string {

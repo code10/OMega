@@ -7,26 +7,36 @@ export class OpenAIProvider extends BaseProvider {
   apiKeyEnv: string;
   timeoutMs: number;
   idleTimeoutMs: number;
+  headers: Record<string, string>;
+  allowEmptyApiKey: boolean;
 
   constructor(options: Record<string, any> = {}) {
     const providerName = options.name || 'openai';
     const apiKeyEnv = options.apiKeyEnv || 'OPENAI_API_KEY';
+    const rawBaseUrl =
+      options.baseUrl ||
+      (apiKeyEnv === 'OPENAI_API_KEY' ? process.env.OPENAI_BASE_URL : undefined) ||
+      'https://api.openai.com/v1';
+    const cleanBaseUrl = String(rawBaseUrl).trim().replace(/\/+$/, '');
     super({
       name: providerName,
       model: options.model || process.env.OM_MODEL || 'gpt-4o',
-      baseUrl: options.baseUrl || 'https://api.openai.com/v1'
+      baseUrl: cleanBaseUrl
     });
     this.apiKeyEnv = apiKeyEnv;
     this.apiKey = options.apiKey || process.env[apiKeyEnv] || (apiKeyEnv === 'OPENAI_API_KEY' ? process.env.OPENAI_API_KEY : undefined);
     this.timeoutMs = options.timeoutMs || 30000;
     this.idleTimeoutMs = options.idleTimeoutMs || 25000;
-    if (!this.apiKey) {
+    this.headers = { ...options.headers };
+    const isLocalEndpoint = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(cleanBaseUrl);
+    this.allowEmptyApiKey = Boolean(options.allowEmptyApiKey || isLocalEndpoint);
+    if (!this.apiKey && !this.allowEmptyApiKey) {
       console.warn(`[${providerName}] Warning: ${apiKeyEnv} not set.`);
     }
   }
 
   async chat({ messages, tools, systemPrompt, dynamicContext, temperature = 0.2, effort, maxTokens, responseFormat, onToken, signal }: Record<string, any>) {
-    if (!this.apiKey) {
+    if (!this.apiKey && !this.allowEmptyApiKey) {
       throw new Error(`${this.apiKeyEnv} environment variable is required for ${this.name} provider`);
     }
 
@@ -102,14 +112,19 @@ export class OpenAIProvider extends BaseProvider {
       ...(tools && tools.length > 0 ? { tools, tool_choice: 'auto' } : {})
     };
 
+    const reqHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...this.headers
+    };
+    if (this.apiKey) {
+      reqHeaders.Authorization = `Bearer ${this.apiKey}`;
+    }
+
     const res = await fetchWithTimeout(
       `${this.baseUrl}/chat/completions`,
       {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`
-        },
+        headers: reqHeaders,
         body: JSON.stringify(payload),
         ...(signal ? { signal } : {})
       },

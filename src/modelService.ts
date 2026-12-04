@@ -9,6 +9,7 @@ import {
   listLMStudioModels as listLMStudioCatalog,
   listLocalSafetensorsModels as listLocalSafetensorsCatalog,
   listMockModels as listMockCatalog,
+  listOllamaModels as listOllamaCatalog,
   listOpenAIModels as listOpenAICatalog,
   listVLLMModels as listVLLMCatalog,
   type ModelCatalogEntry,
@@ -61,7 +62,11 @@ export class ModelService {
 
     const safetensorsModels = ModelService.listLocalSafetensorsModels({ ...options, config }).map((m) => annotate(m, true));
 
-    const [lmStudioRes, vllmRes] = await Promise.allSettled([
+    const [ollamaRes, lmStudioRes, vllmRes] = await Promise.allSettled([
+      (async () => {
+        const ollamaUrl = options.ollamaBaseUrl || config.providers?.ollama?.baseUrl || process.env.OLLAMA_BASE_URL || process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
+        return (await ModelService.listOllamaModels({ baseUrl: ollamaUrl, onlyGenerative: true })).map((m) => annotate(m, true));
+      })(),
       (async () => {
         const lmUrl = options.lmStudioBaseUrl || config.providers?.lmstudio?.baseUrl || process.env.LMSTUDIO_BASE_URL || 'http://127.0.0.1:1234/v1';
         return (await ModelService.listLMStudioModels({ baseUrl: lmUrl })).map((m) => annotate(m, true));
@@ -73,6 +78,7 @@ export class ModelService {
     ]);
 
     const discovered: ModelCatalogEntry[] = [
+      ...(ollamaRes.status === 'fulfilled' ? ollamaRes.value : []),
       ...(lmStudioRes.status === 'fulfilled' ? lmStudioRes.value : []),
       ...(vllmRes.status === 'fulfilled' ? vllmRes.value : []),
       ...safetensorsModels
@@ -183,6 +189,33 @@ export class ModelService {
       case 'hf':
         return ModelService.listCompatCloudModels('huggingface', { ...options, config });
 
+      case 'ollama':
+        return ModelService.listOllamaModels({
+          baseUrl: options.baseUrl || config.baseUrl || config.providers?.ollama?.baseUrl || process.env.OLLAMA_BASE_URL || process.env.OLLAMA_HOST || 'http://127.0.0.1:11434',
+          apiKey: options.apiKey || config.apiKey || config.providers?.ollama?.apiKey || process.env.OLLAMA_API_KEY,
+          onlyGenerative: options.onlyGenerative
+        });
+
+      case 'openrouter':
+        return ModelService.listOpenAIModels({
+          provider: 'openrouter',
+          apiKeyEnv: 'OPENROUTER_API_KEY',
+          apiKey: options.apiKey || config.apiKey || config.providers?.openrouter?.apiKey || process.env.OPENROUTER_API_KEY,
+          baseUrl: options.baseUrl || config.baseUrl || config.providers?.openrouter?.baseUrl || process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1',
+          onlyGenerative: options.onlyGenerative
+        });
+
+      case 'openai-compatible':
+      case 'custom':
+        return ModelService.listOpenAIModels({
+          provider: 'openai-compatible',
+          apiKeyEnv: 'OM_API_KEY',
+          apiKey: options.apiKey || config.apiKey || config.providers?.['openai-compatible']?.apiKey || process.env.OM_API_KEY || process.env.OPENAI_API_KEY,
+          baseUrl: options.baseUrl || config.baseUrl || config.providers?.['openai-compatible']?.baseUrl || process.env.OM_BASE_URL || process.env.OPENAI_BASE_URL || 'http://127.0.0.1:11434/v1',
+          onlyGenerative: options.onlyGenerative,
+          allowEmptyApiKey: true
+        });
+
       case 'lmstudio':
         return ModelService.listLMStudioModels({
           baseUrl: options.baseUrl || config.providers?.lmstudio?.baseUrl || process.env.LMSTUDIO_BASE_URL || 'http://127.0.0.1:1234/v1'
@@ -239,6 +272,10 @@ export class ModelService {
 
   static async listVLLMModels(options: { baseUrl?: string } = {}) {
     return listVLLMCatalog(options);
+  }
+
+  static async listOllamaModels(options: { baseUrl?: string; apiKey?: string; onlyGenerative?: boolean; inspectDetails?: boolean } = {}) {
+    return listOllamaCatalog(options);
   }
 
   static listLocalSafetensorsModels(options: Record<string, any> = {}) {

@@ -3,6 +3,7 @@ import { OpenAIProvider } from './openai.js';
 import { AnthropicProvider } from './anthropic.js';
 import { GeminiProvider } from './gemini.js';
 import { LocalDirectProvider } from './localDirect.js';
+import { OllamaProvider } from './ollama.js';
 import { ModelRouter } from './router.js';
 
 interface OpenAICompatSpec {
@@ -12,6 +13,8 @@ interface OpenAICompatSpec {
   apiKeyEnvs: string[];
   baseUrlEnvs: string[];
   fallbackApiKey?: string;
+  allowEmptyApiKey?: boolean;
+  defaultHeaders?: Record<string, string>;
 }
 
 const KIMI_SPEC: OpenAICompatSpec = {
@@ -76,7 +79,35 @@ const OPENAI_COMPAT_PROVIDERS: Record<string, OpenAICompatSpec> = {
     defaultBaseUrl: 'http://127.0.0.1:8000/v1',
     apiKeyEnvs: ['VLLM_API_KEY'],
     baseUrlEnvs: ['VLLM_BASE_URL'],
-    fallbackApiKey: 'vllm'
+    fallbackApiKey: 'vllm',
+    allowEmptyApiKey: true
+  },
+  openrouter: {
+    canonical: 'openrouter',
+    defaultModel: 'openai/gpt-4o-mini',
+    defaultBaseUrl: 'https://openrouter.ai/api/v1',
+    apiKeyEnvs: ['OPENROUTER_API_KEY'],
+    baseUrlEnvs: ['OPENROUTER_BASE_URL'],
+    defaultHeaders: {
+      'HTTP-Referer': 'https://github.com/code10/OMega',
+      'X-Title': 'OMega'
+    }
+  },
+  'openai-compatible': {
+    canonical: 'openai-compatible',
+    defaultModel: 'default',
+    defaultBaseUrl: 'http://127.0.0.1:11434/v1',
+    apiKeyEnvs: ['OM_API_KEY', 'OPENAI_API_KEY'],
+    baseUrlEnvs: ['OM_BASE_URL', 'OPENAI_BASE_URL'],
+    allowEmptyApiKey: true
+  },
+  custom: {
+    canonical: 'openai-compatible',
+    defaultModel: 'default',
+    defaultBaseUrl: 'http://127.0.0.1:11434/v1',
+    apiKeyEnvs: ['OM_API_KEY', 'OPENAI_API_KEY'],
+    baseUrlEnvs: ['OM_BASE_URL', 'OPENAI_BASE_URL'],
+    allowEmptyApiKey: true
   }
 };
 
@@ -90,11 +121,17 @@ function firstEnv(keys: string[]): string | undefined {
 export function createProvider(config: Record<string, any> = {}) {
   const providerName = String(config.provider || '').toLowerCase();
 
-  const getOptions = (key: string) => ({
-    ...config.providers?.[key],
-    ...config,
-    ...(config.model ? { model: config.model } : {})
-  });
+  const getOptions = (key: string) => {
+    const provCfg = config.providers?.[key] || {};
+    return {
+      ...provCfg,
+      ...config,
+      ...(config.model ? { model: config.model } : {}),
+      ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+      ...(config.apiKey ? { apiKey: config.apiKey } : {}),
+      ...(config.contextLength ? { contextLength: config.contextLength } : {})
+    };
+  };
 
   if (providerName in OPENAI_COMPAT_PROVIDERS) {
     const spec = OPENAI_COMPAT_PROVIDERS[providerName];
@@ -104,13 +141,21 @@ export function createProvider(config: Record<string, any> = {}) {
       ...getOptions(spec.canonical),
       name: spec.canonical,
       apiKeyEnv,
-      baseUrl: provCfg.baseUrl || firstEnv(spec.baseUrlEnvs) || spec.defaultBaseUrl,
-      apiKey: provCfg.apiKey || firstEnv(spec.apiKeyEnvs) || spec.fallbackApiKey,
-      model: config.model || provCfg.model || spec.defaultModel
+      baseUrl: config.baseUrl || provCfg.baseUrl || firstEnv(spec.baseUrlEnvs) || spec.defaultBaseUrl,
+      apiKey: config.apiKey || provCfg.apiKey || firstEnv(spec.apiKeyEnvs) || spec.fallbackApiKey,
+      model: config.model || provCfg.model || spec.defaultModel,
+      allowEmptyApiKey: spec.allowEmptyApiKey ?? provCfg.allowEmptyApiKey,
+      headers: {
+        ...spec.defaultHeaders,
+        ...provCfg.headers,
+        ...config.headers
+      }
     });
   }
 
   switch (providerName) {
+    case 'ollama':
+      return new OllamaProvider(getOptions('ollama'));
     case 'openai':
     case 'gpt':
     case 'chatgpt':
@@ -140,5 +185,6 @@ export {
   AnthropicProvider,
   GeminiProvider,
   LocalDirectProvider,
+  OllamaProvider,
   ModelRouter
 };

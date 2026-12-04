@@ -30,10 +30,35 @@ const MODEL_CONTEXT_LIMITS: Record<string, number> = {
   'gemini-3-flash': 1000000,
   'gemini-4-hydrogen': 1000000,
   'gemini-': 1000000,
-  'qwen': 32768,
+  'qwen3': 131072,
+  'qwen2.5-coder': 131072,
+  'qwen2.5': 131072,
+  'qwen': 65536,
+  'gemma-4': 131072,
+  'gemma4': 131072,
+  'gemma-3': 131072,
+  'gemma3': 131072,
+  'llama-4': 131072,
+  'llama4': 131072,
+  'llama-3.3': 131072,
+  'llama3.3': 131072,
+  'llama-3.2': 131072,
+  'llama3.2': 131072,
+  'llama-3.1': 131072,
+  'llama3.1': 131072,
   'llama': 32768,
+  'devstral': 131072,
+  'codestral': 131072,
+  'mistral-large': 131072,
   'mistral': 32768,
+  'deepseek-r1': 131072,
+  'deepseek-v3': 131072,
   'deepseek': 65536,
+  'glm-4': 131072,
+  'kimi': 131072,
+  'gpt-oss': 131072,
+  'phi-4': 32768,
+  'phi4': 32768,
   'mock-v1': 128000,
   'mock-turbo': 32768,
   'mock-reasoning': 65536
@@ -220,15 +245,21 @@ export class BPETokenizer {
 const defaultTokenizer = new BPETokenizer();
 
 /**
- * Look up the default context window (in tokens) for a provider/model pair.
+ * Look up the context window (in tokens) for a provider/model pair.
+ * Respects an explicit `overrideLimit` (e.g. from `--context-length`, `OM_CONTEXT_LENGTH`, or `OLLAMA_NUM_CTX`).
  */
-export function getModelContextLimit(provider = '', model = ''): number {
+export function getModelContextLimit(provider = '', model = '', overrideLimit?: number): number {
+  if (typeof overrideLimit === 'number' && Number.isFinite(overrideLimit) && overrideLimit > 0) {
+    return Math.floor(overrideLimit);
+  }
   const m = String(model || '').toLowerCase();
   for (const [prefix, limit] of Object.entries(MODEL_CONTEXT_LIMITS)) {
     if (m.includes(prefix)) return limit;
   }
   const p = String(provider || '').toLowerCase();
-  if (['lmstudio', 'vllm', 'mock'].includes(p)) return 16384;
+  if (p === 'ollama') return 65536;
+  if (['lmstudio', 'vllm', 'openai-compatible'].includes(p)) return 32768;
+  if (p === 'mock') return 16384;
   return 128000;
 }
 

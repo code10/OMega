@@ -17,13 +17,14 @@ import { OMEvalRunner } from '../dist/eval.js';
 import { distillMemory } from '../dist/memory/distiller.js';
 import { OMSelfHealer } from '../dist/selfHeal.js';
 import { installService, uninstallService, getServiceStatus } from '../dist/service.js';
+import { startACPServer } from '../dist/acp/server.js';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 
 const __cliFilename = fileURLToPath(import.meta.url);
 const __cliDirname = path.dirname(__cliFilename);
-let PKG_VERSION = '1.1.0';
+let PKG_VERSION = '1.2.0';
 try {
   const pkgRaw = fs.readFileSync(path.resolve(__cliDirname, '..', 'package.json'), 'utf8');
   PKG_VERSION = JSON.parse(pkgRaw).version || PKG_VERSION;
@@ -380,7 +381,7 @@ function printHelp() {
     ['/help', 'Show this help message'],
     ['/cloud [model]', 'Switch inference to cloud models (Gemini, GPT, Claude)'],
     ['/local [model]', 'Switch inference to local models (direct zero-port, vLLM, LM Studio)'],
-    ['/provider [name] [model]', 'View or switch active provider (local, gemini, openai, anthropic, vllm, lmstudio)'],
+    ['/provider [name] [model]', 'View or switch active provider (ollama, local, openai, anthropic, gemini, openrouter, lmstudio, vllm)'],
     ['/models [provider]', 'List available models (e.g. local, all, gemini, gpt)'],
     ['/model <name>', 'Switch the active model for the current provider'],
     ['/skills', 'List all registered skills and signatures'],
@@ -463,6 +464,114 @@ async function handleListModels(agent, providerName) {
 
 async function main() {
   const args = process.argv.slice(2);
+
+  // Version flag (standard check used by external launchers like `ollama launch`)
+  if (args.includes('--version') || args.includes('-v')) {
+    console.log(PKG_VERSION);
+    return;
+  }
+
+  // Help flag
+  if (args.includes('--help') || args.includes('-h')) {
+    console.log(`
+OMEGA (omega-harness) v${PKG_VERSION} — Local-First Agent Harness CLI
+Usage:
+  npx omega-harness init [dir]          Scaffold a new OMega project, template skills, and secure .env
+  omega run hf:<org>/<model>            Auto-pull & run a Hugging Face model locally (zero-port)
+  omega run hf:<org>/<model> --cloud    Run via Hugging Face Inference Router (requires HF_TOKEN)
+  omega run hf:<org>/<model> --ui       Pull/select model and launch OMega Web UI Gateway
+  omega pull hf:<org>/<model>           Download a Hugging Face model into OMega's local cache
+  om [options]                          Start interactive agent REPL
+  om [options] "<instruction>"          Run single task and exit
+  om models [provider]                  List available models (e.g. ollama, local, huggingface, all, openai)
+  om gateway                            Start OM Web UI Gateway dashboard
+  om heal "<error>" [--test "<cmd>"]    Run explicit self-heal diagnosis & patch (--auto-commit optional)
+  om distill                            Distill session memory into MEMORY.md
+  om service <action>                   Manage 24/7 native OS service (install|uninstall|status)
+
+Launcher & Provider Options:
+  --provider <name>                     Provider (ollama, openai, anthropic, gemini, openrouter, lmstudio, vllm, openai-compatible, local)
+  --model <name>                        Model identifier (e.g. qwen3:8b, gpt-4o, claude-3-5-sonnet-20241022)
+  --base-url <url>                      Override provider API base URL (env: OM_BASE_URL)
+  --api-key <key>                       Override provider API key (env: OM_API_KEY)
+  --config <path>                       Load config JSON file (default layers: ~/.omega/config.json -> ./om.config.json; env: OM_CONFIG_PATH)
+  --context-length, --num-ctx <tokens>  Override model context window size (env: OM_CONTEXT_LENGTH / OLLAMA_NUM_CTX)
+  --workspace, --cwd <dir>              Override workspace directory (env: OM_WORKSPACE_DIR)
+  --acp                                 Run as an Agent Client Protocol (ACP) JSON-RPC server over stdio (Zed, JetBrains)
+  --json                                Emit structured JSON output in single-prompt mode
+  -v, --version                         Print version and exit
+  -h, --help                            Show this help
+`);
+    return;
+  }
+
+  // Extract global launcher flags anywhere in argv (supports both `--flag val` and `--flag=val`)
+  const cliOverrides = {};
+  let jsonOutput = false;
+  let acpMode = false;
+  const consumeOption = (idx, flagName, inlineVal) => {
+    if (inlineVal !== undefined) {
+      args.splice(idx, 1);
+      return inlineVal;
+    }
+    if (args[idx + 1] !== undefined) {
+      const val = args[idx + 1];
+      args.splice(idx, 2);
+      return val;
+    }
+    return undefined;
+  };
+  for (let i = 0; i < args.length; i++) {
+    const raw = args[i];
+    if (raw === '--') break;
+    if (raw === '--acp') {
+      acpMode = true;
+      args.splice(i, 1);
+      i--;
+      continue;
+    }
+    if (raw === '--json') {
+      jsonOutput = true;
+      args.splice(i, 1);
+      i--;
+      continue;
+    }
+    const eqIdx = raw.indexOf('=');
+    const flag = eqIdx !== -1 ? raw.slice(0, eqIdx) : raw;
+    const inlineVal = eqIdx !== -1 ? raw.slice(eqIdx + 1) : undefined;
+    if (flag === '--provider') {
+      const val = consumeOption(i, flag, inlineVal);
+      if (val !== undefined) { cliOverrides.provider = val; i--; }
+    } else if (flag === '--model') {
+      const val = consumeOption(i, flag, inlineVal);
+      if (val !== undefined) { cliOverrides.model = val; i--; }
+    } else if (flag === '--base-url') {
+      const val = consumeOption(i, flag, inlineVal);
+      if (val !== undefined) { cliOverrides.baseUrl = val; i--; }
+    } else if (flag === '--api-key') {
+      const val = consumeOption(i, flag, inlineVal);
+      if (val !== undefined) { cliOverrides.apiKey = val; i--; }
+    } else if (flag === '--config') {
+      const val = consumeOption(i, flag, inlineVal);
+      if (val !== undefined) { cliOverrides.configPath = val; i--; }
+    } else if (flag === '--context-length' || flag === '--num-ctx') {
+      const val = consumeOption(i, flag, inlineVal);
+      if (val !== undefined) {
+        const parsed = Number(val);
+        if (Number.isFinite(parsed) && parsed > 0) cliOverrides.contextLength = Math.floor(parsed);
+        i--;
+      }
+    } else if (flag === '--workspace' || flag === '--cwd') {
+      const val = consumeOption(i, flag, inlineVal);
+      if (val !== undefined) { cliOverrides.workspaceDir = val; i--; }
+    }
+  }
+
+  // Subcommand / flag: ACP stdio server (`omega --acp` or `omega acp`)
+  if (acpMode || args[0] === 'acp') {
+    await startACPServer({ agentOverrides: cliOverrides });
+    return;
+  }
 
   // Subcommand: init (npx omega-harness init [dir] [--force])
   if (args[0] === 'init' || args.includes('--init')) {
@@ -578,53 +687,19 @@ async function main() {
 
   // Subcommand: gateway
   if (args[0] === 'gateway' || args.includes('--gateway')) {
-    await startGateway();
+    await startGateway(cliOverrides);
     return;
   }
 
   // Subcommand: models / list-models
   if (args[0] === 'models' || args[0] === 'list-models' || args[0] === 'listmodels' || args.includes('--models')) {
     const providerArg = args[1] && !args[1].startsWith('-') ? args[1] : undefined;
-    const agent = new OMAgent();
+    const agent = new OMAgent(cliOverrides);
     await handleListModels(agent, providerArg);
     return;
   }
 
-  // Help flag
-  if (args.includes('--help') || args.includes('-h')) {
-    console.log(`
-OMEGA (omega-harness) — Local-First Agent Harness CLI
-Usage:
-  npx omega-harness init [dir]          Scaffold a new OMega project, template skills, and secure .env
-  omega run hf:<org>/<model>            Auto-pull & run a Hugging Face model locally (zero-port)
-  omega run hf:<org>/<model> --cloud    Run via Hugging Face Inference Router (requires HF_TOKEN)
-  omega run hf:<org>/<model> --ui       Pull/select model and launch OMega Web UI Gateway
-  omega pull hf:<org>/<model>           Download a Hugging Face model into OMega's local cache
-  om                                    Start interactive agent REPL
-  om "<instruction>"                    Run single task and exit
-  om models [provider]                  List available models (e.g. local, huggingface, all, gemini)
-  om gateway                            Start OM Web UI Gateway dashboard
-  om heal "<error>" [--test "<cmd>"]    Run explicit self-heal diagnosis & patch (--auto-commit optional)
-  om distill                            Distill session memory into MEMORY.md
-  om service <action>                   Manage 24/7 native OS service (install|uninstall|status)
-  om --help                             Show this help
-`);
-    return;
-  }
-
-  // Parse inline flags (e.g. --provider openai)
-  const overrides = { ...runOverrides };
-  for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--provider' && args[i + 1]) {
-      overrides.provider = args[i + 1];
-      args.splice(i, 2);
-      i--;
-    } else if (args[i] === '--model' && args[i + 1]) {
-      overrides.model = args[i + 1];
-      args.splice(i, 2);
-      i--;
-    }
-  }
+  const overrides = { ...runOverrides, ...cliOverrides };
 
   if (args[0] === 'heal') {
     const healArgs = args.slice(1);
@@ -750,40 +825,59 @@ Usage:
   const agent = new OMAgent(overrides);
   await agent.init();
 
-  // Setup streaming event listeners for CLI
-  agent.on('thought', ({ step, content }) => {
-    console.log(`\n${C.magenta}[Step ${step} Thought]:${C.reset} ${C.dim}${content}${C.reset}`);
-  });
+  // Setup streaming event listeners for CLI (suppressed in --json mode so stdout stays valid JSON)
+  if (!jsonOutput) {
+    agent.on('thought', ({ step, content }) => {
+      console.log(`\n${C.magenta}[Step ${step} Thought]:${C.reset} ${C.dim}${content}${C.reset}`);
+    });
 
-  agent.on('tool_start', ({ name, args: tArgs }) => {
-    console.log(`\n${C.skyBlue}[Tool Call]: ${C.bold}${name}${C.reset}(${C.dim}${JSON.stringify(tArgs)}${C.reset})`);
-  });
+    agent.on('tool_start', ({ name, args: tArgs }) => {
+      console.log(`\n${C.skyBlue}[Tool Call]: ${C.bold}${name}${C.reset}(${C.dim}${JSON.stringify(tArgs)}${C.reset})`);
+    });
 
-  agent.on('tool_end', ({ name, durationMs, result }) => {
-    const status = result?.success !== false ? `${C.skyBlue}+ Success${C.reset}` : `${C.red}x Failed${C.reset}`;
-    console.log(`${C.gray}   └─ ${status} (${durationMs}ms)`);
-  });
+    agent.on('tool_end', ({ name, durationMs, result }) => {
+      const status = result?.success !== false ? `${C.skyBlue}+ Success${C.reset}` : `${C.red}x Failed${C.reset}`;
+      console.log(`${C.gray}   └─ ${status} (${durationMs}ms)`);
+    });
 
-  agent.on('fallback', ({ fromProvider, fromModel, toProvider, toModel, reasonType }) => {
-    console.log(`\n${C.yellow}[Model Failover]:${C.reset} Handed off from ${C.bold}${fromProvider}/${fromModel}${C.reset} → ${C.skyBlue}${C.bold}${toProvider}/${toModel}${C.reset} (${reasonType})`);
-  });
+    agent.on('fallback', ({ fromProvider, fromModel, toProvider, toModel, reasonType }) => {
+      console.log(`\n${C.yellow}[Model Failover]:${C.reset} Handed off from ${C.bold}${fromProvider}/${fromModel}${C.reset} → ${C.skyBlue}${C.bold}${toProvider}/${toModel}${C.reset} (${reasonType})`);
+    });
 
-  agent.on('all_providers_failed', ({ primaryProvider, primaryModel, errors }) => {
-    console.error(`\n${C.red}[Model Failover Failed]:${C.reset} All providers failed (primary: ${C.bold}${primaryProvider}/${primaryModel}${C.reset}).`);
-    if (Array.isArray(errors) && errors.length > 0) {
-      for (const e of errors) console.error(`${C.red}  - ${e}${C.reset}`);
-    }
-  });
+    agent.on('all_providers_failed', ({ primaryProvider, primaryModel, errors }) => {
+      console.error(`\n${C.red}[Model Failover Failed]:${C.reset} All providers failed (primary: ${C.bold}${primaryProvider}/${primaryModel}${C.reset}).`);
+      if (Array.isArray(errors) && errors.length > 0) {
+        for (const e of errors) console.error(`${C.red}  - ${e}${C.reset}`);
+      }
+    });
+  }
 
   // If a prompt was provided directly via command line: `om "inspect disk"`
   const directPrompt = args.join(' ').trim();
   if (directPrompt) {
-    console.log(`${C.skyBlue}> Executing task:${C.reset} ${directPrompt}`);
+    if (!jsonOutput) {
+      console.log(`${C.skyBlue}> Executing task:${C.reset} ${directPrompt}`);
+    }
     try {
       const res = await agent.run(directPrompt);
-      console.log(`\n${C.bold}${C.skyBlue}> Final Answer:${C.reset}\n${res.content}\n`);
+      if (jsonOutput) {
+        origConsoleLog(JSON.stringify({
+          success: res.success !== false,
+          content: res.content,
+          provider: res.provider || agent.config.provider,
+          model: res.model || agent.config.model,
+          usage: res.usage,
+          totalSteps: res.totalSteps ?? res.steps?.length ?? 0
+        }, null, 2));
+      } else {
+        console.log(`\n${C.bold}${C.skyBlue}> Final Answer:${C.reset}\n${res.content}\n`);
+      }
     } catch (err) {
-      console.error(`${C.red}Error:${C.reset} ${err.message}`);
+      if (jsonOutput) {
+        origConsoleLog(JSON.stringify({ success: false, error: err.message }, null, 2));
+      } else {
+        console.error(`${C.red}Error:${C.reset} ${err.message}`);
+      }
       process.exitCode = 1;
     } finally {
       await agent.close();

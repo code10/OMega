@@ -7,17 +7,21 @@ export class AnthropicProvider extends BaseProvider {
   timeoutMs: number;
   idleTimeoutMs: number;
   maxTokens: number;
+  headers: Record<string, string>;
 
   constructor(options: Record<string, any> = {}) {
+    const rawBaseUrl = options.baseUrl || process.env.ANTHROPIC_BASE_URL || 'https://api.anthropic.com/v1';
+    const cleanBaseUrl = String(rawBaseUrl).trim().replace(/\/+$/, '');
     super({
       name: 'anthropic',
       model: options.model || process.env.OM_MODEL || 'claude-3-5-sonnet-20241022',
-      baseUrl: options.baseUrl || 'https://api.anthropic.com/v1'
+      baseUrl: cleanBaseUrl
     });
     this.apiKey = options.apiKey || process.env.ANTHROPIC_API_KEY;
     this.timeoutMs = options.timeoutMs || 30000;
     this.idleTimeoutMs = options.idleTimeoutMs || 25000;
     this.maxTokens = options.maxTokens || 4096;
+    this.headers = { ...options.headers };
     if (!this.apiKey) {
       console.warn('[AnthropicProvider] Warning: ANTHROPIC_API_KEY not set.');
     }
@@ -137,7 +141,8 @@ export class AnthropicProvider extends BaseProvider {
         headers: {
           'Content-Type': 'application/json',
           'x-api-key': this.apiKey,
-          'anthropic-version': '2023-06-01'
+          'anthropic-version': '2023-06-01',
+          ...this.headers
         },
         body: JSON.stringify(payload),
         ...(signal ? { signal } : {})

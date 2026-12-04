@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { OMAgentOptions, OMConfig } from './types.js';
@@ -6,6 +7,62 @@ import type { OMAgentOptions, OMConfig } from './types.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
+
+/**
+ * Canonical global user config path (`~/.omega/config.json`, overridable via `OM_CONFIG_PATH`).
+ * External launchers (e.g. `ollama launch`, `ori`, IDE plugins) can write provider/model settings here.
+ */
+export function getGlobalConfigPath(): string {
+  if (process.env.OM_CONFIG_PATH && process.env.OM_CONFIG_PATH.trim()) {
+    return path.resolve(process.env.OM_CONFIG_PATH.trim());
+  }
+  return path.join(os.homedir(), '.omega', 'config.json');
+}
+
+function parsePositiveInt(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === '') return undefined;
+  const n = Number(val);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : undefined;
+}
+
+function readJsonConfig(filePath: string, label: string): Record<string, any> | null {
+  if (!fs.existsSync(filePath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (err: any) {
+    console.warn(`[OM Config] Warning: Could not parse ${label} (${filePath}): ${err.message}`);
+    return null;
+  }
+}
+
+function mergeProviderMaps(
+  base?: Record<string, any>,
+  overlay?: Record<string, any>
+): Record<string, any> | undefined {
+  if (!base && !overlay) return undefined;
+  const merged: Record<string, any> = { ...base };
+  for (const [k, v] of Object.entries(overlay || {})) {
+    if (v && typeof v === 'object' && !Array.isArray(v) && merged[k] && typeof merged[k] === 'object') {
+      merged[k] = { ...merged[k], ...v };
+    } else {
+      merged[k] = v;
+    }
+  }
+  return merged;
+}
+
+function mergeConfigLayers(base: Record<string, any>, overlay: Record<string, any>): Record<string, any> {
+  const merged: Record<string, any> = { ...base, ...overlay };
+  const providers = mergeProviderMaps(base.providers, overlay.providers);
+  if (providers) merged.providers = providers;
+  if (base.routing || overlay.routing) merged.routing = { ...base.routing, ...overlay.routing };
+  if (base.security || overlay.security) merged.security = { ...base.security, ...overlay.security };
+  if (base.gateway || overlay.gateway) merged.gateway = { ...base.gateway, ...overlay.gateway };
+  if (base.systemOne || overlay.systemOne) merged.systemOne = { ...base.systemOne, ...overlay.systemOne };
+  if (base.embedding || overlay.embedding) merged.embedding = { ...base.embedding, ...overlay.embedding };
+  return merged;
+}
 
 function readPackageVersion(): string {
   try {
@@ -47,30 +104,84 @@ export function loadEnv(customPath?: string, override = false) {
 }
 
 /**
- * Load and merge config from om.config.json and environment.
+ * Load and merge config deterministically across layers (lowest -> highest precedence):
+ *   1. Package defaults (`<ROOT_DIR>/om.config.json`)
+ *   2. Global user config (`~/.omega/config.json` or `OM_CONFIG_PATH`)
+ *   3. Project-local config (`<cwd>/om.config.json`)
+ *   4. Explicit config file (`overrides.configPath`)
+ *   5. Environment variables (`OM_PROVIDER`, `OM_MODEL`, `OM_BASE_URL`, `OM_API_KEY`, `OM_CONTEXT_LENGTH`, ...)
+ *   6. CLI flags / programmatic `overrides`
  */
 export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
-  loadEnv(undefined, Boolean(overrides.reloadEnv));
+  const envFilePath = overrides.rootDir
+    ? path.join(path.resolve(overrides.rootDir), '.env')
+    : undefined;
+  loadEnv(envFilePath, Boolean(overrides.reloadEnv));
 
   const cwdConfigPath = path.join(process.cwd(), 'om.config.json');
   const rootConfigPath = path.join(ROOT_DIR, 'om.config.json');
   const explicitRootConfigPath = overrides.rootDir ? path.join(path.resolve(overrides.rootDir), 'om.config.json') : null;
-  const configPath = explicitRootConfigPath
-    ? explicitRootConfigPath
-    : fs.existsSync(cwdConfigPath)
-      ? cwdConfigPath
-      : rootConfigPath;
-  const configBaseDir = path.dirname(configPath);
+  const explicitConfigPath = overrides.configPath ? path.resolve(overrides.configPath) : null;
+  const envConfigPath = process.env.OM_CONFIG_PATH ? path.resolve(process.env.OM_CONFIG_PATH) : null;
+  const globalConfigPath = getGlobalConfigPath();
+
   let fileConfig: Record<string, any> = {};
-  if (fs.existsSync(configPath)) {
-    try {
-      fileConfig = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-    } catch (err: any) {
-      console.warn(`[OM Config] Warning: Could not parse om.config.json: ${err.message}`);
+  let activeConfigPath = rootConfigPath;
+
+  if (explicitRootConfigPath) {
+    // Isolated rootDir mode (used by tests & multi-workspace callers)
+    const parsed = readJsonConfig(explicitRootConfigPath, 'om.config.json');
+    if (parsed) fileConfig = parsed;
+    activeConfigPath = explicitRootConfigPath;
+    if (explicitConfigPath) {
+      const explicitParsed = readJsonConfig(explicitConfigPath, path.basename(explicitConfigPath));
+      if (explicitParsed) fileConfig = mergeConfigLayers(fileConfig, explicitParsed);
+      activeConfigPath = explicitConfigPath;
+    } else if (envConfigPath) {
+      const envParsed = readJsonConfig(envConfigPath, path.basename(envConfigPath));
+      if (envParsed) fileConfig = mergeConfigLayers(fileConfig, envParsed);
+      activeConfigPath = envConfigPath;
+    }
+  } else {
+    // Layer 1: Package defaults
+    const rootParsed = readJsonConfig(rootConfigPath, 'om.config.json');
+    if (rootParsed) fileConfig = mergeConfigLayers(fileConfig, rootParsed);
+
+    // Layer 2: Global user config (~/.omega/config.json or OM_CONFIG_PATH)
+    if (path.resolve(globalConfigPath) !== path.resolve(rootConfigPath)) {
+      const globalParsed = readJsonConfig(globalConfigPath, path.basename(globalConfigPath));
+      if (globalParsed) {
+        fileConfig = mergeConfigLayers(fileConfig, globalParsed);
+        activeConfigPath = globalConfigPath;
+      }
+    }
+
+    // Layer 3: Project-local om.config.json (if distinct from root defaults)
+    if (path.resolve(cwdConfigPath) !== path.resolve(rootConfigPath) && fs.existsSync(cwdConfigPath)) {
+      const cwdParsed = readJsonConfig(cwdConfigPath, 'om.config.json');
+      if (cwdParsed) {
+        fileConfig = mergeConfigLayers(fileConfig, cwdParsed);
+        activeConfigPath = cwdConfigPath;
+      }
+    } else if (fs.existsSync(cwdConfigPath)) {
+      activeConfigPath = cwdConfigPath;
+    }
+
+    // Layer 4: Explicit --config <path>
+    if (explicitConfigPath) {
+      const explicitParsed = readJsonConfig(explicitConfigPath, path.basename(explicitConfigPath));
+      if (explicitParsed) {
+        fileConfig = mergeConfigLayers(fileConfig, explicitParsed);
+        activeConfigPath = explicitConfigPath;
+      }
     }
   }
 
-  // Resolve directory paths relative to active config directory
+  const configBaseDir = path.dirname(
+    explicitRootConfigPath || (fs.existsSync(cwdConfigPath) ? cwdConfigPath : rootConfigPath)
+  );
+
+  // Resolve directory paths relative to active workspace/config directory
   const resolvePath = (p: string) => (path.isAbsolute(p) ? p : path.resolve(configBaseDir, p));
 
   let provider = (overrides.provider || process.env.OM_PROVIDER || fileConfig.provider || 'auto').toLowerCase();
@@ -78,7 +189,8 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
     moonshot: 'kimi',
     dashscope: 'qwen',
     zhipu: 'glm',
-    hf: 'huggingface'
+    hf: 'huggingface',
+    custom: 'openai-compatible'
   };
   if (providerAliases[provider]) {
     provider = providerAliases[provider];
@@ -92,6 +204,8 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
       provider = 'openai';
     } else if (process.env.ANTHROPIC_API_KEY) {
       provider = 'anthropic';
+    } else if (process.env.OPENROUTER_API_KEY) {
+      provider = 'openrouter';
     } else if (process.env.DEEPSEEK_API_KEY) {
       provider = 'deepseek';
     } else if (process.env.KIMI_API_KEY || process.env.MOONSHOT_API_KEY) {
@@ -102,11 +216,15 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
       provider = 'glm';
     } else if (process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || process.env.HUGGINGFACEHUB_API_TOKEN) {
       provider = 'huggingface';
+    } else if (process.env.OLLAMA_HOST || process.env.OLLAMA_BASE_URL || process.env.OLLAMA_API_KEY) {
+      provider = 'ollama';
+    } else if (process.env.OM_BASE_URL) {
+      provider = 'openai-compatible';
     } else {
       throw new Error(
         '[OM Config] No model provider configured: provider is "auto" and no API key was found ' +
-        '(GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, DEEPSEEK_API_KEY, KIMI_API_KEY, QWEN_API_KEY, GLM_API_KEY, HF_TOKEN). ' +
-        'Set an API key, set provider to "local", "lmstudio" or "vllm", or explicitly choose provider "mock" for testing.'
+        '(GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY, OPENROUTER_API_KEY, DEEPSEEK_API_KEY, KIMI_API_KEY, QWEN_API_KEY, GLM_API_KEY, HF_TOKEN, OLLAMA_HOST). ' +
+        'Set an API key, set provider to "ollama", "local", "lmstudio", "vllm", or "openai-compatible", or explicitly choose provider "mock" for testing.'
       );
     }
   }
@@ -115,11 +233,14 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
     gemini: fileConfig.providers?.gemini?.model || 'gemini-3-flash-preview',
     openai: fileConfig.providers?.openai?.model || 'gpt-4o',
     anthropic: fileConfig.providers?.anthropic?.model || 'claude-3-5-sonnet-20241022',
+    openrouter: process.env.OPENROUTER_MODEL || fileConfig.providers?.openrouter?.model || 'openai/gpt-4o-mini',
     deepseek: fileConfig.providers?.deepseek?.model || 'deepseek-chat',
     kimi: fileConfig.providers?.kimi?.model || 'kimi-k2-0711-preview',
     qwen: fileConfig.providers?.qwen?.model || 'qwen-plus',
     glm: fileConfig.providers?.glm?.model || 'glm-4.5-flash',
     huggingface: fileConfig.providers?.huggingface?.model || 'google/gemma-3-4b-it',
+    ollama: process.env.OLLAMA_MODEL || fileConfig.providers?.ollama?.model || 'qwen3:8b',
+    'openai-compatible': fileConfig.providers?.['openai-compatible']?.model || 'default',
     local: fileConfig.providers?.local?.model || 'auto',
     vllm: process.env.VLLM_MODEL || fileConfig.providers?.vllm?.model || 'default',
     lmstudio: process.env.LMSTUDIO_MODEL || fileConfig.providers?.lmstudio?.model || 'local-model',
@@ -129,7 +250,29 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
   const envModel = process.env.OM_MODEL && process.env.OM_MODEL.toLowerCase() !== 'auto'
     ? process.env.OM_MODEL
     : undefined;
-  const model = overrides.model || envModel || fileConfig.model || defaultModels[provider] || 'default';
+  // When the user explicitly switched provider via override or env (different from fileConfig.provider),
+  // avoid leaking fileConfig's default model for a different provider unless model was also explicitly set.
+  const providerSwitched =
+    Boolean(overrides.provider || process.env.OM_PROVIDER) &&
+    fileConfig.provider &&
+    provider !== String(fileConfig.provider).toLowerCase();
+  const model =
+    overrides.model ||
+    envModel ||
+    (providerSwitched ? defaultModels[provider] : fileConfig.model) ||
+    defaultModels[provider] ||
+    'default';
+
+  const baseUrl = overrides.baseUrl || process.env.OM_BASE_URL || fileConfig.baseUrl;
+  const apiKey = overrides.apiKey || process.env.OM_API_KEY || fileConfig.apiKey;
+  const contextLength =
+    parsePositiveInt(overrides.contextLength) ||
+    parsePositiveInt(process.env.OM_CONTEXT_LENGTH) ||
+    (provider === 'ollama' ? parsePositiveInt(process.env.OLLAMA_NUM_CTX) : undefined) ||
+    parsePositiveInt(fileConfig.providers?.[provider]?.contextLength) ||
+    parsePositiveInt(fileConfig.contextLength);
+
+  const mergedProviders = mergeProviderMaps(fileConfig.providers, overrides.providers);
 
   const resolvedMemoryDir = resolvePath(
     overrides.memoryDir || process.env.OM_MEMORY_DIR || fileConfig.memoryDir || './memory'
@@ -141,9 +284,14 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
   return {
     ...fileConfig,
     ...overrides,
+    ...(mergedProviders ? { providers: mergedProviders } : {}),
     rootDir: overrides.rootDir ? path.resolve(overrides.rootDir) : ROOT_DIR,
+    configPath: activeConfigPath,
     provider,
     model,
+    ...(baseUrl ? { baseUrl } : {}),
+    ...(apiKey ? { apiKey } : {}),
+    ...(contextLength ? { contextLength } : {}),
     memoryDir: resolvedMemoryDir,
     skillsDir: resolvePath(overrides.skillsDir || fileConfig.skillsDir || './skills'),
     workspaceDir: resolvedWorkspaceDir,

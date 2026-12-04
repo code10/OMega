@@ -36,10 +36,12 @@ export { OMMemory } from './memory.js';
 export { distillMemory, readDistillState } from './memory/distiller.js';
 export { VectorStore, createHttpEmbedder, embedText, cosineSimilarity } from './vectorStore.js';
 export { OMGitManager } from './git.js';
-export { loadConfig, loadEnv } from './config.js';
-export { createProvider, ModelRouter } from './providers/index.js';
+export { loadConfig, loadEnv, getGlobalConfigPath } from './config.js';
+export { createProvider, ModelRouter, OllamaProvider } from './providers/index.js';
 export { BaseProvider } from './providers/base.js';
 export { startGateway } from './gateway/server.js';
+export { OMACPServer, startACPServer, extractACPPrompt, ACP_PROTOCOL_VERSION } from './acp/server.js';
+export type { OMACPServerOptions } from './acp/server.js';
 export { ModelService } from './modelService.js';
 export {
   parseHuggingFaceModelRef,
