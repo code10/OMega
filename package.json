@@ -1,6 +1,6 @@
 {
   "name": "omega-harness",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "A local-first framework for building and running AI agents.",
   "type": "module",
   "main": "dist/index.js",

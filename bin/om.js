@@ -24,7 +24,7 @@ import path from 'node:path';
 
 const __cliFilename = fileURLToPath(import.meta.url);
 const __cliDirname = path.dirname(__cliFilename);
-let PKG_VERSION = '1.2.0';
+let PKG_VERSION = '1.2.1';
 try {
   const pkgRaw = fs.readFileSync(path.resolve(__cliDirname, '..', 'package.json'), 'utf8');
   PKG_VERSION = JSON.parse(pkgRaw).version || PKG_VERSION;

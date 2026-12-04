@@ -66,7 +66,7 @@ Add OMega to your editor's ACP config (e.g. Zed `settings.json`):
   "agent_servers": {
     "OMega": {
       "command": "npx",
-      "args": ["-y", "omega-harness@1.2.0", "--acp"]
+      "args": ["-y", "omega-harness@1.2.1", "--acp"]
     }
   }
 }
