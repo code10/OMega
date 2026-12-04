@@ -137,6 +137,14 @@ test('Persistent interactive terminal skills support start, write, read, list, a
     assert.equal(startRes.alive, true);
     sessionId = startRes.sessionId;
 
+    // Wait for `node -i` REPL banner/prompt on slower CI runners (especially Windows PowerShell startup)
+    let readyOut = startRes.output || '';
+    for (let i = 0; i < 20 && !/(Welcome to Node\.js|>)/i.test(readyOut); i++) {
+      await new Promise((r) => setTimeout(r, 300));
+      const probe = await agent.skills.execute('terminal_read', { sessionId, tailLines: 20 }, ctx);
+      readyOut = probe.output || '';
+    }
+
     const listRes = await agent.skills.execute('terminal_list', {}, ctx);
     assert.equal(listRes.success, true);
     assert.ok(listRes.sessions.some((s) => s.sessionId === sessionId && s.label === 'node-repl'));
@@ -152,6 +160,13 @@ test('Persistent interactive terminal skills support start, write, read, list, a
     if (!/TERM_OK_42/.test(combinedOut)) {
       for (let attempt = 0; attempt < 15; attempt++) {
         await new Promise((r) => setTimeout(r, 400));
+        if (attempt === 4 && !/TERM_OK_42/.test(combinedOut)) {
+          await agent.skills.execute('terminal_write', {
+            sessionId,
+            input: 'console.log("TERM_OK_" + (21 * 2))',
+            waitMs: 600
+          }, ctx);
+        }
         const poll = await agent.skills.execute('terminal_read', { sessionId, tailLines: 20 }, ctx);
         combinedOut = poll.output || '';
         if (/TERM_OK_42/.test(combinedOut)) break;

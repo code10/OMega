@@ -87,7 +87,7 @@ export class TerminalSessionManager {
     const childEnv = buildSafeChildEnv(process.env, {}, Boolean(security.inheritSensitiveEnv), allowedEnvVars);
 
     const shellArgs = os.platform() === 'win32'
-      ? (commandText ? ['-NoLogo', '-NoExit', '-Command', commandText] : ['-NoLogo', '-NoExit'])
+      ? (commandText ? ['-NoLogo', '-NoProfile', '-NoExit', '-Command', commandText] : ['-NoLogo', '-NoProfile', '-NoExit'])
       : (commandText ? ['-lc', `${commandText}; exec ${defaultShell}`] : ['-l']);
 
     const proc = backend.spawnInteractive
