@@ -24,6 +24,20 @@
 
             <div class="models-hardware-banner" id="modelsHardwareBanner" hidden></div>
 
+            <div class="hf-advisor-bar" id="hfAdvisorBar">
+              <div class="hf-advisor-row">
+                <div class="hf-advisor-label">
+                  <strong>Check Hugging Face Model Fit</strong>
+                  <span>Inspect any repo (GGUF, MLX, NVFP4, Safetensors) to pick the best file for your hardware</span>
+                </div>
+                <div class="hf-advisor-controls">
+                  <input type="text" id="hfAdvisorInput" placeholder="e.g. unsloth/Qwen3-8B-GGUF or mlx-community/Qwen3-8B-4bit" aria-label="Hugging Face repository" />
+                  <button type="button" class="btn-xs primary-xs" id="hfAdvisorBtn">Check Fit</button>
+                </div>
+              </div>
+              <div class="hf-advisor-results" id="hfAdvisorResults" hidden></div>
+            </div>
+
             <div class="models-grid" id="fullModelsGrid">
               <!-- Dynamically populated from /api/models -->
             </div>

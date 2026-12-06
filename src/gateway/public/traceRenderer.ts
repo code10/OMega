@@ -1,4 +1,4 @@
-import { bindCollapsibleToggle, escapeHtml, formatMarkdown } from './utils.js';
+import { bindCollapsibleToggle, escapeHtml, formatMarkdown, formatRelativeDateTime } from './utils.js';
 
 export interface TraceRendererDeps {
   messagesContainer: HTMLElement;
@@ -69,7 +69,7 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
     const timeLabel = document.createElement('span');
     timeLabel.className = 'msg-time-label';
     const timeDate = new Date(resolvedTs);
-    timeLabel.textContent = timeDate.toLocaleTimeString();
+    timeLabel.textContent = formatRelativeDateTime(timeDate);
     timeLabel.title = timeDate.toLocaleString();
 
     const copyBtn = document.createElement('button');

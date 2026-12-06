@@ -62,6 +62,40 @@ export function formatBytes(bytes: number): string {
   return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
 }
 
+/**
+ * Format a timestamp with a clear relative day label ("Today", "Yesterday", or short date)
+ * followed by the local clock time, e.g. "Today, 03:48 PM" or "Yesterday, 05:26 PM".
+ */
+export function formatRelativeDateTime(
+  input: number | string | Date,
+  options: { includeSeconds?: boolean; now?: Date } = {}
+): string {
+  const date = input instanceof Date ? input : new Date(input);
+  if (!Number.isFinite(date.getTime())) return '';
+
+  const now = options.now instanceof Date ? options.now : new Date();
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const dayDiff = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+
+  const timeOpts: Intl.DateTimeFormatOptions = options.includeSeconds
+    ? { hour: '2-digit', minute: '2-digit', second: '2-digit' }
+    : { hour: '2-digit', minute: '2-digit' };
+  const timeStr = date.toLocaleTimeString([], timeOpts);
+
+  if (dayDiff === 0) {
+    return `Today, ${timeStr}`;
+  }
+  if (dayDiff === 1) {
+    return `Yesterday, ${timeStr}`;
+  }
+
+  const dateOpts: Intl.DateTimeFormatOptions =
+    date.getFullYear() === now.getFullYear()
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' };
+  return `${date.toLocaleDateString([], dateOpts)}, ${timeStr}`;
+}
+
 export function escapeHtml(str: unknown): string {
   const s = typeof str === 'string' ? str : String(str ?? '');
   return s

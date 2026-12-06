@@ -28,7 +28,7 @@ export async function executeAgentRun(
   const steps: Array<Record<string, unknown>> = Array.isArray(resumeCp?.steps) ? [...resumeCp.steps] : [];
   const trimmedPrompt = (prompt || resumeCp?.prompt || '').trim();
 
-  const controlResponse = agent._handleSlashControl(trimmedPrompt);
+  const controlResponse = await agent._handleSlashControl(trimmedPrompt);
   if (controlResponse) return controlResponse;
 
   // Deterministic FastPathRouter (0 LLM tokens for unambiguous high-confidence routes)

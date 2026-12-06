@@ -71,7 +71,32 @@ export { OMEvalRunner } from './eval.js';
 export type { EvalRegressionThresholds, EvalBaselineComparison } from './eval.js';
 export { OMSystemOne } from './systemOne.js';
 export { collectDeviceSpecs, classifyHardwareProfile, detectSystemHardware } from './deviceSpecs.js';
-export type { DeviceSpecsSnapshot, GpuInfo, NpuInfo, HardwareProfile, HardwareTier, HardwareAccelerator } from './deviceSpecs.js';
+export type {
+  DeviceSpecsSnapshot,
+  GpuInfo,
+  NpuInfo,
+  HardwareProfile,
+  HardwareTier,
+  HardwareAccelerator,
+  RecommendedModelFormat
+} from './deviceSpecs.js';
+export {
+  parseModelFilename,
+  scoreModelFileForHardware,
+  buildLocalRecommendationReport,
+  inspectHuggingFaceRepoForHardware,
+  isTrustedModelUploader
+} from './modelAdvisor.js';
+export type {
+  ModelFileFormat,
+  QuantFamily,
+  ModelFitVerdict,
+  ParsedModelFile,
+  ScoredModelFile,
+  CuratedLocalRecommendation,
+  LocalRecommendationReport,
+  HfRepoRecommendation
+} from './modelAdvisor.js';
 export { OMSelfHealer } from './selfHeal.js';
 export { AgentManager } from './gateway/agentManager.js';
 export { LocalExecutionBackend, defaultLocalExecutionBackend, getExecutionBackend } from './execution/backend.js';

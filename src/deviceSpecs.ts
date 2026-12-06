@@ -7,6 +7,7 @@ const execFileAsync = promisify(execFile);
 
 export type HardwareTier = 'cpu-only' | 'gpu-entry' | 'gpu-mid' | 'gpu-high' | 'gpu-workstation';
 export type HardwareAccelerator = 'cuda' | 'metal' | 'rocm' | 'directml' | 'cpu';
+export type RecommendedModelFormat = 'mlx' | 'nvfp4' | 'gguf';
 
 export interface HardwareProfile {
   tier: HardwareTier;
@@ -27,6 +28,14 @@ export interface HardwareProfile {
   arch: string;
   recommendedMaxParamsB: number;
   recommendedRuntime: 'lmstudio' | 'vllm' | 'mock';
+  recommendedFormat: RecommendedModelFormat;
+  fallbackFormats: Array<RecommendedModelFormat | 'safetensors'>;
+  recommendedQuant: string;
+  recommendedApps: string[];
+  safeModelBudgetGb: number;
+  contextHeadroomGb: number;
+  nvfp4Capable: boolean;
+  formatReason: string;
 }
 
 export interface GpuInfo {
@@ -40,6 +49,7 @@ export interface GpuInfo {
   driverVersion: string | null;
   cudaCapable: boolean;
   unifiedMemory?: boolean;
+  computeCapability?: string | null;
 }
 
 export interface NpuInfo {
@@ -113,21 +123,14 @@ export interface DeviceSpecsSnapshot {
 }
 
 async function queryNvidiaSmi(): Promise<GpuInfo[]> {
-  try {
-    const { stdout } = await execFileAsync(
-      'nvidia-smi',
-      [
-        '--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu,driver_version',
-        '--format=csv,noheader,nounits',
-      ],
-      { timeout: 2000, windowsHide: true }
-    );
-    return stdout
+  const parseLines = (stdout: string, hasComputeCap: boolean): GpuInfo[] =>
+    stdout
       .split(/\r?\n/)
       .map((line) => line.trim())
       .filter(Boolean)
       .map((line) => {
-        const [name, total, used, free, util, temp, driver] = line.split(',').map((s) => s.trim());
+        const cols = line.split(',').map((s) => s.trim());
+        const [name, total, used, free, util, temp, driver, computeCap] = cols;
         const toNum = (v: string | undefined) => {
           const n = Number(v);
           return Number.isFinite(n) ? n : null;
@@ -142,10 +145,34 @@ async function queryNvidiaSmi(): Promise<GpuInfo[]> {
           temperatureC: toNum(temp),
           driverVersion: driver || null,
           cudaCapable: true,
+          computeCapability: hasComputeCap && computeCap && /^\d+(\.\d+)?$/.test(computeCap) ? computeCap : null,
         };
       });
+
+  try {
+    const { stdout } = await execFileAsync(
+      'nvidia-smi',
+      [
+        '--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu,driver_version,compute_cap',
+        '--format=csv,noheader,nounits',
+      ],
+      { timeout: 2000, windowsHide: true }
+    );
+    return parseLines(stdout, true);
   } catch {
-    return [];
+    try {
+      const { stdout } = await execFileAsync(
+        'nvidia-smi',
+        [
+          '--query-gpu=name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu,driver_version',
+          '--format=csv,noheader,nounits',
+        ],
+        { timeout: 2000, windowsHide: true }
+      );
+      return parseLines(stdout, false);
+    } catch {
+      return [];
+    }
   }
 }
 
@@ -323,6 +350,19 @@ async function queryLinuxDrmGpus(): Promise<GpuInfo[]> {
 }
 
 const VIRTUAL_GPU_PATTERN = /\b(microsoft basic display|basic render|virtual|vmware|parsec|rdp|citrix|hyper-v|qxl|llvmpipe)\b/i;
+const BLACKWELL_NVFP4_PATTERN = /\b(rtx\s*50\d{2}|rtx\s*pro\s*\d+\s*blackwell|dgx\s*spark|gb10|gb200|gb300|b100|b200|b300|blackwell)\b/i;
+
+function isNvfp4CapableGpu(gpu: GpuInfo): boolean {
+  if (!gpu) return false;
+  const isNvidia = gpu.cudaCapable || /nvidia/i.test(gpu.vendor || '') || /nvidia|geforce|rtx|quadro|tesla|dgx/i.test(gpu.name || '');
+  if (!isNvidia) return false;
+  if (BLACKWELL_NVFP4_PATTERN.test(gpu.name || '')) return true;
+  if (gpu.computeCapability) {
+    const cc = parseFloat(gpu.computeCapability);
+    if (Number.isFinite(cc) && cc >= 10.0) return true;
+  }
+  return false;
+}
 
 /**
  * Classify a machine's hardware capabilities (CPU-only vs GPU VRAM tiers)
@@ -408,6 +448,48 @@ export function classifyHardwareProfile(input: {
   }
 
   const gpuNames = capableGpus.map((g) => g.name);
+  const nvfp4Capable = accelerator === 'cuda' && capableGpus.some(isNvfp4CapableGpu);
+
+  // Reserve memory headroom for active conversation KV cache & OS/runtime overhead
+  const round1 = (n: number) => Math.round(n * 10) / 10;
+  let contextHeadroomGb: number;
+  let safeModelBudgetGb: number;
+  if (hasGpu) {
+    if (totalVramGb >= 48) contextHeadroomGb = 4;
+    else if (totalVramGb >= 24) contextHeadroomGb = 3;
+    else if (totalVramGb >= 12) contextHeadroomGb = 2;
+    else if (totalVramGb >= 6) contextHeadroomGb = 1.5;
+    else contextHeadroomGb = 1;
+    safeModelBudgetGb = Math.max(1, round1(totalVramGb - contextHeadroomGb));
+  } else {
+    contextHeadroomGb = totalRamGb >= 16 ? Math.max(4, round1(totalRamGb * 0.25)) : Math.max(2, round1(totalRamGb * 0.3));
+    safeModelBudgetGb = Math.max(1, round1(totalRamGb - contextHeadroomGb));
+  }
+
+  let recommendedFormat: RecommendedModelFormat = 'gguf';
+  let fallbackFormats: Array<RecommendedModelFormat | 'safetensors'> = [];
+  let recommendedQuant = safeModelBudgetGb >= 12 ? 'Q4_K_M / Q4_K_L' : 'Q4_K_M';
+  let recommendedApps: string[] = hasGpu ? ['LM Studio', 'Ollama'] : ['Ollama', 'LM Studio'];
+  let formatReason = hasGpu
+    ? 'GGUF (Q4_K_M / Q4_K_L) gives the best balance of speed, quality, and compatibility on standard GPUs.'
+    : 'GGUF (Q4_K_M / IQ4_XS) is optimized for CPU inference without a discrete GPU.';
+
+  if (accelerator === 'metal' && unifiedMemory) {
+    recommendedFormat = 'mlx';
+    fallbackFormats = ['gguf'];
+    recommendedQuant = safeModelBudgetGb >= 24 ? '4-bit / 6-bit MLX' : '4-bit MLX';
+    recommendedApps = ['LM Studio', 'oMLX', 'Ollama'];
+    formatReason = 'Apple Silicon unified memory runs MLX natively on Metal for the fastest local inference.';
+  } else if (nvfp4Capable) {
+    recommendedFormat = 'nvfp4';
+    fallbackFormats = ['gguf', 'safetensors'];
+    recommendedQuant = 'NVFP4 (or Q4_K_M / Q4_K_L GGUF)';
+    recommendedApps = ['vLLM', 'LM Studio', 'Ollama'];
+    formatReason = 'NVIDIA Blackwell / RTX 50-series hardware accelerates native FP4 (NVFP4) for maximum throughput.';
+  } else if (hasGpu && totalVramGb >= 16) {
+    fallbackFormats = ['safetensors'];
+  }
+
   const summary = hasGpu
     ? `${tierLabel} · ${gpuNames.join(', ')} · ${accelerator.toUpperCase()} · ${totalRamGb} GB RAM (${logicalCores} CPU threads)`
     : `${tierLabel} · ${cpu.model} (${logicalCores} threads) · No discrete GPU detected`;
@@ -430,7 +512,15 @@ export function classifyHardwareProfile(input: {
     platform: system.platform,
     arch: system.arch,
     recommendedMaxParamsB,
-    recommendedRuntime
+    recommendedRuntime,
+    recommendedFormat,
+    fallbackFormats,
+    recommendedQuant,
+    recommendedApps,
+    safeModelBudgetGb,
+    contextHeadroomGb,
+    nvfp4Capable,
+    formatReason
   };
 }
 

@@ -79,6 +79,9 @@ export function initModels(deps: ModelsDeps) {
   let serverContextUsage: ContextUsageSnapshot | null = null;
 
   const modelsHardwareBanner = document.getElementById('modelsHardwareBanner');
+  const hfAdvisorInput = document.getElementById('hfAdvisorInput') as HTMLInputElement | null;
+  const hfAdvisorBtn = document.getElementById('hfAdvisorBtn') as HTMLButtonElement | null;
+  const hfAdvisorResults = document.getElementById('hfAdvisorResults');
 
   const usageStatusDot = document.getElementById('usageStatusDot');
   const usageDraftBadge = document.getElementById('usageDraftBadge');
@@ -452,6 +455,10 @@ export function initModels(deps: ModelsDeps) {
           hw.logicalCores ? `${hw.logicalCores} Threads` : ''
         ].filter(Boolean).join(' · ');
 
+    const fmtUpper = String(hw.recommendedFormat || 'gguf').toUpperCase();
+    const budgetText = hw.safeModelBudgetGb ? ` · Safe budget: <b>~${escapeHtml(String(hw.safeModelBudgetGb))} GB</b>` : '';
+    const quantText = hw.recommendedQuant ? ` · Quant: <b>${escapeHtml(String(hw.recommendedQuant))}</b>` : '';
+
     modelsHardwareBanner.hidden = false;
     modelsHardwareBanner.innerHTML = `
       <div class="models-hw-left">
@@ -459,9 +466,174 @@ export function initModels(deps: ModelsDeps) {
         <span class="models-hw-summary">${escapeHtml(details)}</span>
       </div>
       <div class="models-hw-right">
-        <span class="models-hw-meta">Max local model: <b>~${escapeHtml(String(hw.recommendedMaxParamsB))}B</b></span>
+        <span class="models-hw-meta">Format: <b>${escapeHtml(fmtUpper)}</b>${quantText}${budgetText} · Max: <b>~${escapeHtml(String(hw.recommendedMaxParamsB))}B</b></span>
       </div>
     `;
+  }
+
+  async function runHfRepoCheck() {
+    if (!hfAdvisorInput || !hfAdvisorResults) return;
+    const repo = (hfAdvisorInput.value || '').trim();
+    if (!repo) {
+      hfAdvisorResults.hidden = true;
+      hfAdvisorResults.innerHTML = '';
+      return;
+    }
+    if (hfAdvisorBtn) {
+      hfAdvisorBtn.disabled = true;
+      hfAdvisorBtn.textContent = 'Checking...';
+    }
+    hfAdvisorResults.hidden = false;
+    hfAdvisorResults.innerHTML = '<div class="hf-advisor-loading">Inspecting Hugging Face repository files against your hardware...</div>';
+
+    try {
+      const res = await fetch(`/api/models/recommend?repo=${encodeURIComponent(repo)}`);
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        throw new Error(data.error || 'Failed to inspect repository');
+      }
+
+      const top = data.topPick;
+      const verdictCls = (v: string) =>
+        v === 'best' ? 'verdict-best' : v === 'fits' ? 'verdict-fits' : v === 'tight' || v === 'cpu-offload' ? 'verdict-warn' : 'verdict-bad';
+
+      const isGgufOnly =
+        Array.isArray(data.candidates) &&
+        data.candidates.length > 0 &&
+        data.candidates.every((c: any) => c.format === 'gguf');
+      const cliCmd = isGgufOnly
+        ? `om recommend ${data.repoId}`
+        : `om run hf:${data.repoId}`;
+
+      const topHtml = top
+        ? `
+          <div class="hf-advisor-top">
+            <div class="hf-advisor-top-head">
+              <span class="hf-advisor-top-title">Top Pick: <b>${escapeHtml(top.displayName)}</b></span>
+              <span class="hf-verdict-pill ${verdictCls(top.verdict)}">${escapeHtml(top.verdictLabel)} · ${escapeHtml(String(top.score))}/100</span>
+            </div>
+            <div class="hf-advisor-top-meta">
+              Format: <b>${escapeHtml(String(top.format || '').toUpperCase())}</b> · Quant: <b>${escapeHtml(top.quant)}</b> · Size: <b>${escapeHtml(String(top.sizeGb))} GB</b>${data.isTrustedUploader ? ' · <span class="hf-trusted-tag">Trusted Uploader</span>' : ''}
+            </div>
+            ${Array.isArray(top.reasons) && top.reasons.length ? `<ul class="hf-advisor-notes">${top.reasons.map((r: string) => `<li class="hf-note-ok">${escapeHtml(r)}</li>`).join('')}</ul>` : ''}
+            ${Array.isArray(top.warnings) && top.warnings.length ? `<ul class="hf-advisor-notes">${top.warnings.map((w: string) => `<li class="hf-note-warn">${escapeHtml(w)}</li>`).join('')}</ul>` : ''}
+            <div class="hf-advisor-actions">
+              ${!isGgufOnly ? `<button type="button" class="btn-xs primary-xs" id="hfPullLaunchBtn">Pull &amp; Launch Local</button>` : ''}
+              <button type="button" class="btn-xs ghost-xs" id="hfRunCloudBtn">Run via HF Cloud</button>
+              <button type="button" class="btn-xs ghost-xs" id="hfCopyCmdBtn" data-cmd="${escapeHtml(cliCmd)}">Copy CLI Command</button>
+              <a class="btn-xs ghost-xs hf-external-link" href="https://huggingface.co/${encodeURI(data.repoId)}" target="_blank" rel="noopener noreferrer">Open on HF ↗</a>
+            </div>
+            <div class="hf-advisor-status" id="hfPullStatus" hidden></div>
+          </div>
+        `
+        : '';
+
+      const rowsHtml = Array.isArray(data.candidates) && data.candidates.length > 0
+        ? `
+          <div class="hf-advisor-list">
+            ${data.candidates.slice(0, 8).map((c: any) => `
+              <div class="hf-advisor-item">
+                <span class="hf-advisor-item-name">${escapeHtml(c.displayName)}</span>
+                <span class="hf-advisor-item-meta">${escapeHtml(String(c.format || '').toUpperCase())} · ${escapeHtml(c.quant)} · ${escapeHtml(String(c.sizeGb))} GB</span>
+                <span class="hf-verdict-pill ${verdictCls(c.verdict)}">${escapeHtml(c.verdictLabel)}</span>
+              </div>
+            `).join('')}
+          </div>
+        `
+        : '';
+
+      const advHtml = Array.isArray(data.advisories) && data.advisories.length > 0
+        ? `<div class="hf-advisor-advisories">${data.advisories.map((a: string) => `<div class="hf-advisor-advisory">${escapeHtml(a)}</div>`).join('')}</div>`
+        : '';
+
+      hfAdvisorResults.innerHTML = `${topHtml}${rowsHtml}${advHtml}` || '<div class="hf-advisor-loading">No weight files found in this repository.</div>';
+
+      // Wire one-click Pull & Launch / Cloud / Copy buttons
+      const pullBtn = hfAdvisorResults.querySelector('#hfPullLaunchBtn') as HTMLButtonElement | null;
+      const cloudBtn = hfAdvisorResults.querySelector('#hfRunCloudBtn') as HTMLButtonElement | null;
+      const copyBtn = hfAdvisorResults.querySelector('#hfCopyCmdBtn') as HTMLButtonElement | null;
+      const statusEl = hfAdvisorResults.querySelector('#hfPullStatus') as HTMLElement | null;
+
+      const triggerPullOrLaunch = async (mode: 'local' | 'cloud', btn: HTMLButtonElement) => {
+        const origLabel = btn.textContent || '';
+        btn.disabled = true;
+        if (pullBtn) pullBtn.disabled = true;
+        if (cloudBtn) cloudBtn.disabled = true;
+        btn.textContent = mode === 'local' ? 'Pulling & Activating...' : 'Activating...';
+        if (statusEl) {
+          statusEl.hidden = false;
+          statusEl.className = 'hf-advisor-status';
+          statusEl.textContent =
+            mode === 'local'
+              ? `Downloading ${data.repoId} into OMega local cache (reuses cached files automatically)...`
+              : `Switching active model to ${data.repoId} via Hugging Face Cloud Router...`;
+        }
+        try {
+          const pullRes = await fetch('/api/models/pull', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ repo: data.repoId, mode, activate: true })
+          });
+          const pullData = await pullRes.json();
+          if (!pullRes.ok || !pullData.success) {
+            throw new Error(pullData.error || 'Failed to launch model');
+          }
+          applyStatusToUI(pullData);
+          await loadModels();
+          if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.className = 'hf-advisor-status is-ok';
+            statusEl.textContent =
+              mode === 'local'
+                ? `✓ Active locally: ${pullData.id}${pullData.reusedExisting ? ' (reused local cache)' : ` (${pullData.downloadedCount} file(s) downloaded)`}`
+                : `✓ Active via Hugging Face Cloud: ${pullData.model}`;
+          }
+        } catch (err: any) {
+          if (statusEl) {
+            statusEl.hidden = false;
+            statusEl.className = 'hf-advisor-status is-err';
+            statusEl.textContent = err?.message || 'Failed to pull/launch model';
+          }
+        } finally {
+          btn.textContent = origLabel;
+          if (pullBtn) pullBtn.disabled = false;
+          if (cloudBtn) cloudBtn.disabled = false;
+        }
+      };
+
+      if (pullBtn) {
+        pullBtn.addEventListener('click', () => {
+          void triggerPullOrLaunch('local', pullBtn);
+        });
+      }
+      if (cloudBtn) {
+        cloudBtn.addEventListener('click', () => {
+          void triggerPullOrLaunch('cloud', cloudBtn);
+        });
+      }
+      if (copyBtn) {
+        copyBtn.addEventListener('click', async () => {
+          const cmd = copyBtn.dataset.cmd || cliCmd;
+          try {
+            if (navigator.clipboard?.writeText) {
+              await navigator.clipboard.writeText(cmd);
+            }
+            const prev = copyBtn.textContent;
+            copyBtn.textContent = 'Copied!';
+            setTimeout(() => {
+              copyBtn.textContent = prev || 'Copy CLI Command';
+            }, 1500);
+          } catch (_) { }
+        });
+      }
+    } catch (err: any) {
+      hfAdvisorResults.innerHTML = `<div class="hf-advisor-error">${escapeHtml(err?.message || 'Failed to inspect Hugging Face repo')}</div>`;
+    } finally {
+      if (hfAdvisorBtn) {
+        hfAdvisorBtn.disabled = false;
+        hfAdvisorBtn.textContent = 'Check Fit';
+      }
+    }
   }
 
   function renderFullModelsGrid() {
@@ -574,6 +746,21 @@ export function initModels(deps: ModelsDeps) {
   if (usageModelLabel) {
     usageModelLabel.addEventListener('click', () => {
       toggleModelDropdown();
+    });
+  }
+
+  if (hfAdvisorBtn) {
+    hfAdvisorBtn.addEventListener('click', () => {
+      void runHfRepoCheck();
+    });
+  }
+
+  if (hfAdvisorInput) {
+    hfAdvisorInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        void runHfRepoCheck();
+      }
     });
   }
 

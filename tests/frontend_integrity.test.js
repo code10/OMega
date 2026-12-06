@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startGateway } from '../dist/gateway/server.js';
-import { formatMarkdown } from '../dist/gateway/public/utils.js';
+import { formatMarkdown, formatRelativeDateTime } from '../dist/gateway/public/utils.js';
 
 const TMP_DIR = path.resolve('./tests/tmp_frontend_integrity');
 
@@ -116,4 +116,17 @@ test('formatMarkdown renders h4-h6, tables, hr, lists, and italics without raw *
   assert.ok(rendered.includes('<em>Disclaimer: educational only<br>not advice.</em>'));
   assert.ok(!rendered.includes('####'));
   assert.ok(!rendered.includes('*'));
+});
+
+test('formatRelativeDateTime distinguishes Today, Yesterday, and older dates', () => {
+  const now = new Date(2026, 11, 6, 15, 55, 0); // Dec 6, 2026 3:55 PM
+  const todayTs = new Date(2026, 11, 6, 15, 48, 0);
+  const yesterdayTs = new Date(2026, 11, 5, 17, 26, 0);
+  const olderSameYear = new Date(2026, 11, 2, 9, 15, 0);
+  const olderPrevYear = new Date(2025, 10, 20, 14, 0, 0);
+
+  assert.match(formatRelativeDateTime(todayTs, { now }), /^Today, /);
+  assert.match(formatRelativeDateTime(yesterdayTs, { now }), /^Yesterday, /);
+  assert.match(formatRelativeDateTime(olderSameYear, { now }), /^Dec 2, /);
+  assert.match(formatRelativeDateTime(olderPrevYear, { now }), /^Nov 20, 2025, /);
 });

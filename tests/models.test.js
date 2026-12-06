@@ -383,15 +383,17 @@ test('ModelService and ListModels command verification', async (t) => {
     assert.equal(mockProv.name, 'mock');
     assert.equal(mockProv.model, 'mock-turbo');
 
-    // 'auto' without any API keys fails loudly
+    // 'auto' without any API keys fails loudly (isolated from local .env / om.config.json)
     const envKeys = [
-      'GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'DEEPSEEK_API_KEY',
-      'KIMI_API_KEY', 'MOONSHOT_API_KEY', 'QWEN_API_KEY', 'DASHSCOPE_API_KEY',
-      'GLM_API_KEY', 'ZHIPU_API_KEY', 'HF_TOKEN', 'HUGGINGFACE_API_KEY',
-      'HUGGINGFACEHUB_API_TOKEN', 'OM_PROVIDER'
+      'GEMINI_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'OPENROUTER_API_KEY',
+      'DEEPSEEK_API_KEY', 'KIMI_API_KEY', 'MOONSHOT_API_KEY', 'QWEN_API_KEY',
+      'DASHSCOPE_API_KEY', 'GLM_API_KEY', 'ZHIPU_API_KEY', 'HF_TOKEN',
+      'HUGGINGFACE_API_KEY', 'HUGGINGFACEHUB_API_TOKEN', 'OLLAMA_HOST',
+      'OLLAMA_BASE_URL', 'OPENAI_COMPATIBLE_BASE_URL', 'OM_PROVIDER',
+      'OM_BASE_URL', 'OM_API_KEY', 'OM_CONFIG_PATH'
     ];
     const savedEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
-    for (const k of envKeys) process.env[k] = '';
+    for (const k of envKeys) delete process.env[k];
     const tmpCfgDir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-auto-fail-'));
     try {
       assert.throws(

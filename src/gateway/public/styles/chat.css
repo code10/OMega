@@ -477,7 +477,7 @@ body.light-theme .message-row.user-msg .msg-bubble,
 .msg-bubble:hover+.msg-actions-row .msg-time-label,
 .msg-actions-row:hover .msg-time-label,
 .msg-copy-btn:focus-visible~.msg-time-label {
-  opacity: 0.85;
+  opacity: 0.95;
 }
 
 .msg-copy-btn:hover {

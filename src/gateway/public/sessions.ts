@@ -1,5 +1,5 @@
 import { openConfirmModal } from './modals.js';
-import { bindCollapsibleToggle, escapeHtml, formatMarkdown } from './utils.js';
+import { bindCollapsibleToggle, escapeHtml, formatMarkdown, formatRelativeDateTime } from './utils.js';
 
 export interface SessionsDeps {
   sessionsListContainer: HTMLElement | null;
@@ -79,7 +79,8 @@ export function initSessions(deps: SessionsDeps) {
       item.dataset.sessionId = s.sessionId;
 
       const title = s.title || s.sessionId;
-      const dateStr = s.timestamp ? new Date(s.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+      const dateStr = s.timestamp ? formatRelativeDateTime(s.timestamp) : '';
+      const fullDateTitle = s.timestamp ? new Date(s.timestamp).toLocaleString() : '';
 
       item.innerHTML = `
         <div class="session-item-left">
@@ -88,7 +89,7 @@ export function initSessions(deps: SessionsDeps) {
             ${isRunning ? '<span class="session-running-pill">RUNNING</span>' : ''}
             ${isCurrent ? '<span class="session-active-pill">ACTIVE</span>' : ''}
           </div>
-          <span class="session-date">${escapeHtml(dateStr || (s.isNew ? 'Fresh turn' : s.sessionId))}</span>
+          <span class="session-date"${fullDateTitle ? ` title="${escapeHtml(fullDateTitle)}"` : ''}>${escapeHtml(dateStr || (s.isNew ? 'Fresh turn' : s.sessionId))}</span>
         </div>
       `;
 

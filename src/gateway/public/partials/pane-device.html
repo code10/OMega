@@ -31,22 +31,43 @@
               </div>
             </div>
 
-            <div class="specs-card specs-card-stack">
-              <div class="specs-card-header">
-                <h4>Core Engine</h4>
-                <span class="status-chip-online" id="devLayaBadge">● Checking...</span>
+            <details class="specs-card specs-card-stack specs-collapsible">
+              <summary class="specs-card-summary">
+                <div class="specs-summary-left">
+                  <svg class="specs-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                  <h4>Local Model Advisor</h4>
+                </div>
+                <span class="status-chip-online" id="devFormatBadge">Checking...</span>
+              </summary>
+              <div class="config-table specs-collapsible-body" id="devAdvisorTable">
+                <!-- Dynamically populated via /api/device-specs & /api/models/recommend -->
               </div>
-              <div class="config-table" id="devCoreEngineTable">
-                <!-- Dynamically populated via /api/device-specs -->
-              </div>
-            </div>
+            </details>
 
-            <div class="specs-card specs-card-stack">
-              <h4>Hardware</h4>
-              <div class="config-table" id="devHardwareTable">
+            <details class="specs-card specs-card-stack specs-collapsible">
+              <summary class="specs-card-summary">
+                <div class="specs-summary-left">
+                  <svg class="specs-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                  <h4>Core Engine</h4>
+                </div>
+                <span class="status-chip-online" id="devLayaBadge">● Checking...</span>
+              </summary>
+              <div class="config-table specs-collapsible-body" id="devCoreEngineTable">
                 <!-- Dynamically populated via /api/device-specs -->
               </div>
-            </div>
+            </details>
+
+            <details class="specs-card specs-card-stack specs-collapsible">
+              <summary class="specs-card-summary">
+                <div class="specs-summary-left">
+                  <svg class="specs-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                  <h4>Hardware</h4>
+                </div>
+              </summary>
+              <div class="config-table specs-collapsible-body" id="devHardwareTable">
+                <!-- Dynamically populated via /api/device-specs -->
+              </div>
+            </details>
           </div>
         </section>
 

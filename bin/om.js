@@ -8,6 +8,11 @@ import {
   pullHuggingFaceModel,
   getHuggingFaceToken
 } from '../dist/huggingface.js';
+import { detectSystemHardware } from '../dist/deviceSpecs.js';
+import {
+  buildLocalRecommendationReport,
+  inspectHuggingFaceRepoForHardware
+} from '../dist/modelAdvisor.js';
 import { startGateway } from '../dist/gateway/server.js';
 import { runInitCommand } from '../dist/cli/init.js';
 import { SessionReplay } from '../dist/replay.js';
@@ -384,6 +389,7 @@ function printHelp() {
     ['/provider [name] [model]', 'View or switch active provider (ollama, local, openai, anthropic, gemini, openrouter, lmstudio, vllm)'],
     ['/models [provider]', 'List available models (e.g. local, all, gemini, gpt)'],
     ['/model <name>', 'Switch the active model for the current provider'],
+    ['/recommend [hf-repo]', 'Recommend best local model format (MLX/GGUF/NVFP4), quant & models for this machine'],
     ['/skills', 'List all registered skills and signatures'],
     ['/memory', 'Display contents of long-term MEMORY.md'],
     ['/journal', "Display today's activity journal log"],
@@ -462,6 +468,80 @@ async function handleListModels(agent, providerName) {
   }
 }
 
+function formatVerdictBadge(verdict, label) {
+  if (verdict === 'best') return `${C.green}${C.bold}[${label.toUpperCase()}]${C.reset}`;
+  if (verdict === 'fits') return `${C.cyan}[${label.toUpperCase()}]${C.reset}`;
+  if (verdict === 'tight') return `${C.yellow}[${label.toUpperCase()}]${C.reset}`;
+  if (verdict === 'cpu-offload') return `${C.yellow}[${label.toUpperCase()}]${C.reset}`;
+  return `${C.red}[${label.toUpperCase()}]${C.reset}`;
+}
+
+function printLocalRecommendationReport(report) {
+  const hw = report.hardware;
+  console.log(`\n${C.bold}${C.skyBlue}OMega Local Model Advisor${C.reset}`);
+  console.log(`${C.dim}────────────────────────────────────────────────────────────────────────${C.reset}`);
+  console.log(`  ${C.bold}Hardware:${C.reset}          ${hw.summary}`);
+  console.log(`  ${C.bold}Best Format:${C.reset}       ${C.green}${C.bold}${report.recommendedFormat.toUpperCase()}${C.reset}${report.fallbackFormats.length ? ` ${C.dim}(fallback: ${report.fallbackFormats.map((f) => f.toUpperCase()).join(', ')})${C.reset}` : ''}`);
+  console.log(`  ${C.bold}Best Quant:${C.reset}        ${C.skyBlue}${report.recommendedQuant}${C.reset}`);
+  console.log(`  ${C.bold}Safe Model Budget:${C.reset} ${C.bold}~${report.safeModelBudgetGb} GB${C.reset} ${C.dim}(reserving ~${report.contextHeadroomGb} GB for active conversation KV cache)${C.reset}`);
+  console.log(`  ${C.bold}Max Params:${C.reset}        ~${hw.recommendedMaxParamsB}B`);
+  console.log(`  ${C.bold}Best Apps:${C.reset}         ${report.recommendedApps.join(', ')}`);
+  console.log(`  ${C.dim}${report.formatReason}${C.reset}\n`);
+
+  console.log(`${C.bold}Recommended Local Models for Your Machine:${C.reset}`);
+  for (const rec of report.recommendations) {
+    const badgeColor = rec.fit === 'ideal' ? C.green : rec.fit === 'fits' ? C.cyan : C.yellow;
+    console.log(
+      `  * ${C.bold}${C.skyBlue}${rec.name}${C.reset} ${C.dim}(${rec.format.toUpperCase()} · ${rec.quant} · ~${rec.estimatedSizeGb} GB)${C.reset} ${badgeColor}[${rec.fit.toUpperCase()}]${C.reset}`
+    );
+    console.log(`    ${C.dim}${rec.role} — ${rec.note}${C.reset}`);
+    console.log(`    ${C.dim}HF:${C.reset} ${rec.recommendedRepo}   ${C.dim}Run:${C.reset} ${C.skyBlue}${rec.runCommand}${C.reset}`);
+  }
+
+  console.log(`\n${C.bold}Tips:${C.reset}`);
+  for (const tip of report.tips) {
+    console.log(`  ${C.dim}- ${tip}${C.reset}`);
+  }
+  console.log(`\n${C.dim}Inspect any Hugging Face repo:${C.reset} ${C.skyBlue}om recommend unsloth/Qwen3-8B-GGUF${C.reset}\n`);
+}
+
+function printHfRepoRecommendation(result) {
+  const hw = result.hardware;
+  const trustedTag = result.isTrustedUploader ? ` ${C.green}[TRUSTED UPLOADER]${C.reset}` : '';
+  console.log(`\n${C.bold}${C.skyBlue}OMega Hugging Face Repo Fit Check:${C.reset} ${C.bold}${result.repoId}${C.reset}${trustedTag}`);
+  console.log(`${C.dim}────────────────────────────────────────────────────────────────────────${C.reset}`);
+  console.log(`  ${C.bold}Your Machine:${C.reset}      ${hw.summary}`);
+  console.log(`  ${C.bold}Preferred Format:${C.reset}  ${C.green}${hw.recommendedFormat.toUpperCase()}${C.reset} (${hw.recommendedQuant}) · Safe budget: ${C.bold}~${hw.safeModelBudgetGb} GB${C.reset}\n`);
+
+  if (result.topPick) {
+    const top = result.topPick;
+    console.log(`${C.bold}Top Pick:${C.reset} ${C.skyBlue}${C.bold}${top.displayName}${C.reset} ${formatVerdictBadge(top.verdict, top.verdictLabel)}`);
+    console.log(`  ${C.dim}Format: ${top.format.toUpperCase()} · Quant: ${top.quant} · Size: ${top.sizeGb} GB · Score: ${top.score}/100${C.reset}`);
+    for (const r of top.reasons) console.log(`  ${C.green}+${C.reset} ${r}`);
+    for (const w of top.warnings) console.log(`  ${C.yellow}!${C.reset} ${w}`);
+    console.log('');
+  }
+
+  if (result.candidates.length > 0) {
+    console.log(`${C.bold}Ranked Files (${Math.min(result.candidates.length, 10)} of ${result.candidates.length}):${C.reset}`);
+    for (const c of result.candidates.slice(0, 10)) {
+      const sizeStr = c.sizeGb > 0 ? `${c.sizeGb} GB` : 'size N/A';
+      console.log(
+        `  ${String(c.score).padStart(3)}/100  ${formatVerdictBadge(c.verdict, c.verdictLabel)}  ${C.bold}${c.displayName}${C.reset} ${C.dim}(${c.format.toUpperCase()} · ${c.quant} · ${sizeStr})${C.reset}`
+      );
+    }
+    console.log('');
+  }
+
+  if (result.advisories.length > 0) {
+    console.log(`${C.bold}Notes:${C.reset}`);
+    for (const adv of result.advisories) {
+      console.log(`  ${C.yellow}!${C.reset} ${adv}`);
+    }
+    console.log('');
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
 
@@ -484,6 +564,7 @@ Usage:
   om [options]                          Start interactive agent REPL
   om [options] "<instruction>"          Run single task and exit
   om models [provider]                  List available models (e.g. ollama, local, huggingface, all, openai)
+  om recommend [hf:<org>/<model>]       Recommend best local format (MLX/GGUF/NVFP4), quant & models for this machine
   om gateway                            Start OM Web UI Gateway dashboard
   om heal "<error>" [--test "<cmd>"]    Run explicit self-heal diagnosis & patch (--auto-commit optional)
   om distill                            Distill session memory into MEMORY.md
@@ -688,6 +769,40 @@ Launcher & Provider Options:
   // Subcommand: gateway
   if (args[0] === 'gateway' || args.includes('--gateway')) {
     await startGateway(cliOverrides);
+    return;
+  }
+
+  // Subcommand: recommend (om recommend [hf:<org>/<model>] [--json])
+  if (args[0] === 'recommend' || args[0] === 'fit') {
+    const repoArg = args[1] && !args[1].startsWith('-') ? args[1] : undefined;
+    try {
+      const hardware = await detectSystemHardware();
+      if (repoArg) {
+        if (!jsonOutput) {
+          console.log(`${C.skyBlue}> Inspecting ${C.bold}${repoArg}${C.reset}${C.skyBlue} for your hardware...${C.reset}`);
+        }
+        const result = await inspectHuggingFaceRepoForHardware(repoArg, hardware);
+        if (jsonOutput) {
+          origConsoleLog(JSON.stringify(result, null, 2));
+          return;
+        }
+        printHfRepoRecommendation(result);
+      } else {
+        const report = buildLocalRecommendationReport(hardware);
+        if (jsonOutput) {
+          origConsoleLog(JSON.stringify(report, null, 2));
+          return;
+        }
+        printLocalRecommendationReport(report);
+      }
+    } catch (err) {
+      if (jsonOutput) {
+        origConsoleLog(JSON.stringify({ success: false, error: err.message }, null, 2));
+      } else {
+        console.error(`${C.red}x Recommendation failed:${C.reset} ${err.message}`);
+      }
+      process.exit(1);
+    }
     return;
   }
 
@@ -989,6 +1104,24 @@ Launcher & Provider Options:
           } catch (err) {
             console.log(`\n${C.red}x ${err.message}${C.reset}\n`);
           }
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith('/recommend')) {
+        const repoArg = trimmed.split(/\s+/)[1];
+        try {
+          const hardware = await detectSystemHardware();
+          if (repoArg) {
+            console.log(`\n${C.skyBlue}> Inspecting ${C.bold}${repoArg}${C.reset}${C.skyBlue} for your hardware...${C.reset}`);
+            const result = await inspectHuggingFaceRepoForHardware(repoArg, hardware);
+            printHfRepoRecommendation(result);
+          } else {
+            const report = buildLocalRecommendationReport(hardware);
+            printLocalRecommendationReport(report);
+          }
+        } catch (err) {
+          console.log(`\n${C.red}x ${err.message}${C.reset}\n`);
         }
         continue;
       }

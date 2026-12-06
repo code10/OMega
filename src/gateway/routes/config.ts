@@ -4,6 +4,15 @@ import type http from 'node:http';
 import { readJsonBody, sendJson } from '../httpUtils.js';
 import { saveConfigPatch } from '../../config.js';
 import { collectDeviceSpecs } from '../../deviceSpecs.js';
+import {
+  getHuggingFaceToken,
+  parseHuggingFaceModelRef,
+  pullHuggingFaceModel
+} from '../../huggingface.js';
+import {
+  buildLocalRecommendationReport,
+  inspectHuggingFaceRepoForHardware
+} from '../../modelAdvisor.js';
 import { ModelService } from '../../modelService.js';
 
 export interface ConfigRouteContext {
@@ -89,6 +98,131 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
       });
     } catch (err: any) {
       sendJson(res, 400, { error: err.message });
+    }
+    return true;
+  }
+
+  // POST /api/models/pull (One-click pull & launch a Hugging Face model locally or switch to HF Cloud Router)
+  if (pathname === '/api/models/pull' && req.method === 'POST') {
+    const data: Record<string, any> | null = await readJsonBody(req, res);
+    if (!data) return true;
+
+    const repoInput = typeof data.repo === 'string' ? data.repo.trim() : '';
+    const ref = parseHuggingFaceModelRef(repoInput, { allowBareRepoId: true });
+    if (!ref) {
+      sendJson(res, 400, {
+        success: false,
+        error: "Invalid Hugging Face repository. Expected 'owner/model' or 'hf:owner/model'."
+      });
+      return true;
+    }
+
+    const mode = data.mode === 'cloud' ? 'cloud' : 'local';
+    const activate = data.activate !== false;
+    const force = data.force === true;
+    const targetSessionId =
+      typeof data.sessionId === 'string' && data.sessionId.trim() ? data.sessionId.trim() : undefined;
+
+    try {
+      if (mode === 'cloud') {
+        if (!getHuggingFaceToken()) {
+          sendJson(res, 400, {
+            success: false,
+            error: 'HF_TOKEN is required to run via Hugging Face Cloud Router. Set HF_TOKEN in Settings or .env.'
+          });
+          return true;
+        }
+        sessionManager.setProvider('huggingface', ref.repoId, targetSessionId);
+        const activeAgent = sessionManager.getAgent(targetSessionId);
+        if (persistConfig) {
+          agent._ignoreWatchUntil = Date.now() + 1500;
+          saveConfigPatch({ provider: activeAgent.config.provider, model: activeAgent.config.model }, agent.config.rootDir);
+        }
+        sendJson(res, 200, {
+          success: true,
+          mode: 'cloud',
+          repoId: ref.repoId,
+          activated: true,
+          name: 'OMega',
+          provider: activeAgent.config.provider,
+          model: activeAgent.config.model,
+          target: activeAgent._getTarget(),
+          sessionId: activeAgent.sessionId
+        });
+        return true;
+      }
+
+      const pulled = await pullHuggingFaceModel(ref.repoId, { force });
+      let activeAgent = sessionManager.getAgent(targetSessionId);
+      if (activate) {
+        sessionManager.setProvider('local', pulled.id, targetSessionId);
+        activeAgent = sessionManager.getAgent(targetSessionId);
+        activeAgent.config.providers = {
+          ...activeAgent.config.providers,
+          local: {
+            ...activeAgent.config.providers?.local,
+            model: pulled.id
+          }
+        };
+        if (persistConfig) {
+          agent._ignoreWatchUntil = Date.now() + 1500;
+          const patch: Record<string, any> = {
+            provider: activeAgent.config.provider,
+            model: activeAgent.config.model,
+            providers: {
+              ...activeAgent.config.providers,
+              local: {
+                ...activeAgent.config.providers?.local,
+                model: pulled.id
+              }
+            }
+          };
+          saveConfigPatch(patch, agent.config.rootDir);
+        }
+        if (sessionManager.locks.size === 0 && typeof (activeAgent.provider as any)?.warmup === 'function') {
+          (activeAgent.provider as any).warmup().catch(() => {});
+        }
+      }
+
+      sendJson(res, 200, {
+        success: true,
+        mode: 'local',
+        id: pulled.id,
+        repoId: pulled.repoId,
+        dir: pulled.dir,
+        reusedExisting: pulled.reusedExisting,
+        downloadedCount: pulled.downloadedFiles.length,
+        skippedCount: pulled.skippedFiles.length,
+        activated: activate,
+        name: 'OMega',
+        provider: activeAgent.config.provider,
+        model: activeAgent.config.model,
+        target: activeAgent._getTarget(),
+        sessionId: activeAgent.sessionId
+      });
+    } catch (err: any) {
+      sendJson(res, 500, { success: false, error: err?.message || 'Failed to pull Hugging Face model' });
+    }
+    return true;
+  }
+
+  // GET /api/models/recommend (Hardware-aware local model recommendations or HF repo file fit check)
+  if (pathname === '/api/models/recommend' && req.method === 'GET') {
+    try {
+      const refresh = url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true';
+      const repoParam = (url.searchParams.get('repo') || '').trim();
+      const hardware = await ModelService.getHardwareProfile({ refresh });
+
+      if (repoParam) {
+        const result = await inspectHuggingFaceRepoForHardware(repoParam, hardware);
+        sendJson(res, 200, { success: true, mode: 'repo', ...result });
+      } else {
+        const report = buildLocalRecommendationReport(hardware);
+        sendJson(res, 200, { success: true, mode: 'machine', ...report });
+      }
+    } catch (err: any) {
+      const status = /Invalid Hugging Face|HTTP 404/i.test(String(err?.message || '')) ? 400 : 500;
+      sendJson(res, status, { success: false, error: err?.message || 'Failed to build recommendation' });
     }
     return true;
   }

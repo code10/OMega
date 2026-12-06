@@ -1411,6 +1411,7 @@ document.addEventListener('DOMContentLoaded', () => {
     { label: '/browse', desc: 'Search the web or inspect a webpage URL' },
     { label: '/skills', desc: 'List loaded agent skills' },
     { label: '/models', desc: 'Browse and switch AI models' },
+    { label: '/recommend', desc: 'Recommend best local model format (MLX/GGUF/NVFP4) or check a Hugging Face repo' },
     { label: '/help', desc: 'Show available commands and usage' }
   ];
 

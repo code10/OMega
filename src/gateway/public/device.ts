@@ -31,6 +31,8 @@ export function initDeviceSpecs() {
   const ramVal = byId('devRamVal');
   const ramSub = byId('devRamSub');
   const layaBadge = byId('devLayaBadge');
+  const formatBadge = byId('devFormatBadge');
+  const advisorTable = byId('devAdvisorTable');
   const coreEngineTable = byId('devCoreEngineTable');
   const hardwareTable = byId('devHardwareTable');
 
@@ -43,8 +45,32 @@ export function initDeviceSpecs() {
         throw new Error(data.error || 'Failed to load device specs');
       }
 
-      const { cpu, ram, gpus, npu, system, engine } = data;
+      const { cpu, ram, gpus, npu, system, engine, hardwareProfile } = data;
       const primaryGpu = (gpus || []).find((g: any) => g.cudaCapable) || gpus?.[0] || null;
+
+      if (formatBadge && hardwareProfile) {
+        const fmtUpper = String(hardwareProfile.recommendedFormat || 'gguf').toUpperCase();
+        formatBadge.textContent = `● Best Format: ${fmtUpper}`;
+      }
+
+      if (advisorTable && hardwareProfile) {
+        const fmtUpper = String(hardwareProfile.recommendedFormat || 'gguf').toUpperCase();
+        const fallbacks = Array.isArray(hardwareProfile.fallbackFormats) && hardwareProfile.fallbackFormats.length > 0
+          ? hardwareProfile.fallbackFormats.map((f: string) => f.toUpperCase()).join(', ')
+          : 'None';
+        const apps = Array.isArray(hardwareProfile.recommendedApps) && hardwareProfile.recommendedApps.length > 0
+          ? hardwareProfile.recommendedApps.join(', ')
+          : 'LM Studio, Ollama';
+        advisorTable.innerHTML = renderRows([
+          ['Recommended Format', `${fmtUpper} (Fallback: ${fallbacks})`],
+          ['Why This Format', hardwareProfile.formatReason || 'Matched to your detected hardware'],
+          ['Recommended Quantization', hardwareProfile.recommendedQuant || 'Q4_K_M'],
+          ['Safe Model Budget', `~${hardwareProfile.safeModelBudgetGb} GB weights (reserves ~${hardwareProfile.contextHeadroomGb} GB for KV cache)`],
+          ['Max Parameter Size', `~${hardwareProfile.recommendedMaxParamsB}B parameters`],
+          ['Recommended Local Apps', apps],
+          ['Raw Safetensors Support', 'Supported natively via `om run hf:<org>/<model>` (advisory only)'],
+        ]);
+      }
 
       if (cpuVal) cpuVal.textContent = `${cpu.logicalCores} Cores (${cpu.arch})`;
       if (cpuSub) cpuSub.textContent = `${cpu.model}${cpu.speedMhz ? ` · ${cpu.speedMhz} MHz` : ''}`;
