@@ -1,0 +1,63 @@
+name: Feature Request
+description: Suggest a new feature, integration, or improvement for OMega
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Have an idea to make **OMega** better? Share the problem you're trying to solve and how you'd like it to work.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CLI / REPL (`om`)
+        - Web UI Gateway (`om gateway`)
+        - ACP / Editor Integrations
+        - Model Providers & Routing
+        - Tools / MCP / Skills
+        - Sandbox / Approvals / Security
+        - Memory / Vector Search
+        - Swarms / Worktrees / Daemons
+        - Documentation
+        - Other
+    validations:
+      required: true
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What limitation or use case does this address?
+      placeholder: Explain the workflow or gap you're running into...
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this feature working (CLI flags, config options, API, UI, etc.).
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any workarounds or alternative designs you've thought about?
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional Context
+      description: Links, screenshots, or examples from other tools.
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: Contribution
+      options:
+        - label: I would be interested in submitting a PR for this feature.

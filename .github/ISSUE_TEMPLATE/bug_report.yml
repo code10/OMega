@@ -1,0 +1,98 @@
+name: Bug Report
+description: Report a bug or unexpected behavior in OMega
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug in **OMega**! Please check existing issues first to avoid duplicates, and make sure to redact any API keys or secrets before posting logs.
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear, concise description of the bug.
+      placeholder: Describe what went wrong...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Minimal steps or command to reproduce the issue.
+      placeholder: |
+        1. Run `om --provider ollama --model qwen3:8b`
+        2. Enter prompt "..."
+        3. Observe error
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Component / Area
+      options:
+        - CLI / REPL (`om`)
+        - Web UI Gateway (`om gateway`)
+        - ACP Server (`--acp` / Zed / JetBrains)
+        - Model Providers & Routing
+        - Tools / MCP / Skills
+        - Sandbox / Approvals / Security
+        - Memory / Vector Search
+        - Swarms / Worktrees / Daemons
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: provider
+    attributes:
+      label: Provider & Model
+      description: Which provider and model were you using (if applicable)?
+      placeholder: e.g. ollama / qwen3:8b, openrouter / ..., hf:google/gemma-4-26B-A4B-it
+
+  - type: input
+    id: omega_version
+    attributes:
+      label: OMega Version
+      description: Run `om --version` or check your `package.json`.
+      placeholder: e.g. 1.2.1
+    validations:
+      required: true
+
+  - type: input
+    id: node_version
+    attributes:
+      label: Node.js Version
+      description: Run `node -v` (OMega requires Node.js >= 20.19.0).
+      placeholder: e.g. v22.14.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / Error Output
+      description: Paste any relevant stack trace, CLI output, or sanitized `om.config.json` snippet.
+      render: shell
