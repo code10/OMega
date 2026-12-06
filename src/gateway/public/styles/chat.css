@@ -773,7 +773,7 @@ body.light-theme .message-row.user-msg .msg-bubble,
 }
 
 .final-markdown-response strong {
-  color: var(--text-inverse);
+  color: var(--text-primary);
   font-weight: 600;
 }
 
