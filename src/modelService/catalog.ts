@@ -6,7 +6,7 @@ import type { HardwareProfile } from '../deviceSpecs.js';
 
 export interface ModelHardwareFit {
   status: 'optimal' | 'fits' | 'tight' | 'unsupported';
-  mode: 'gpu' | 'cpu' | 'unified' | 'simulator';
+  mode: 'gpu' | 'cpu' | 'unified' | 'simulator' | 'cloud';
   estimatedVramGb?: number;
   estimatedRamGb?: number;
   paramsB?: number;

@@ -53,12 +53,22 @@ export class ModelService {
       hardwareProfile: options.hardwareProfile
     });
 
-    const annotate = (m: ModelCatalogEntry, installed: boolean): ModelCatalogEntry => ({
-      ...m,
-      target: 'local',
-      installed: m.installed ?? installed,
-      hardwareFit: m.hardwareFit || evaluateModelHardwareFit(m, hardware)
-    });
+    const annotate = (m: ModelCatalogEntry, installed: boolean): ModelCatalogEntry => {
+      const isOllamaCloud = m.provider === 'ollama' && (/:cloud$/i.test(m.id) || m.target === 'cloud');
+      return {
+        ...m,
+        target: isOllamaCloud ? 'cloud' : 'local',
+        installed: m.installed ?? installed,
+        hardwareFit: isOllamaCloud
+          ? {
+              status: 'optimal',
+              mode: 'cloud',
+              estimatedRamGb: 0,
+              reason: 'Runs remotely via Ollama Cloud (0 local RAM/VRAM required)'
+            }
+          : (m.hardwareFit || evaluateModelHardwareFit(m, hardware))
+      };
+    };
 
     const safetensorsModels = ModelService.listLocalSafetensorsModels({ ...options, config }).map((m) => annotate(m, true));
 

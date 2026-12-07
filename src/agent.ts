@@ -52,7 +52,7 @@ const PROVIDER_ALIASES: Record<string, string> = {
   zhipu: 'glm',
   hf: 'huggingface'
 };
-const SUPPORTED_PROVIDERS = new Set(['gemini', 'openai', 'anthropic', 'deepseek', 'kimi', 'qwen', 'glm', 'huggingface', 'local', 'lmstudio', 'vllm', 'mock']);
+const SUPPORTED_PROVIDERS = new Set(['gemini', 'openai', 'anthropic', 'deepseek', 'kimi', 'qwen', 'glm', 'huggingface', 'openrouter', 'openai-compatible', 'ollama', 'local', 'lmstudio', 'vllm', 'mock']);
 const MAX_TOOL_OUTPUT_CHARS = 48000;
 const DEFAULT_PER_TOOL_OUTPUT_LIMITS: Record<string, number> = {
   exec_command: 8000,
@@ -229,7 +229,8 @@ export class OMAgent extends EventEmitter {
       kimi: { key: this.config.providers?.kimi?.apiKey || process.env.KIMI_API_KEY || process.env.MOONSHOT_API_KEY, envVar: 'KIMI_API_KEY', label: 'Kimi (Moonshot)' },
       qwen: { key: this.config.providers?.qwen?.apiKey || process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY, envVar: 'QWEN_API_KEY', label: 'Qwen (DashScope)' },
       glm: { key: this.config.providers?.glm?.apiKey || process.env.GLM_API_KEY || process.env.ZHIPU_API_KEY, envVar: 'GLM_API_KEY', label: 'GLM (Zhipu)' },
-      huggingface: { key: this.config.providers?.huggingface?.apiKey || process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || process.env.HUGGINGFACEHUB_API_TOKEN, envVar: 'HF_TOKEN', label: 'Hugging Face Inference Router' }
+      huggingface: { key: this.config.providers?.huggingface?.apiKey || process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || process.env.HUGGINGFACEHUB_API_TOKEN, envVar: 'HF_TOKEN', label: 'Hugging Face Inference Router' },
+      openrouter: { key: this.config.providers?.openrouter?.apiKey || process.env.OPENROUTER_API_KEY, envVar: 'OPENROUTER_API_KEY', label: 'OpenRouter' }
     };
     const entry = checks[pName];
     if (entry && !entry.key) {
@@ -244,7 +245,7 @@ export class OMAgent extends EventEmitter {
   setProvider(providerName: string, modelOverride?: string, persist = true) {
     const pName = OMAgent.normalizeProvider(providerName);
     if (!SUPPORTED_PROVIDERS.has(pName)) {
-      throw new Error(`Unknown provider '${providerName}'. Supported providers: local, huggingface (hf), gemini, openai (gpt), anthropic (claude), deepseek, kimi (moonshot), qwen (dashscope), glm (zhipu), lmstudio, vllm.`);
+      throw new Error(`Unknown provider '${providerName}'. Supported providers: ollama, local, huggingface (hf), openrouter, openai-compatible, gemini, openai (gpt), anthropic (claude), deepseek, kimi (moonshot), qwen (dashscope), glm (zhipu), lmstudio, vllm.`);
     }
 
     const credCheck = this.checkProviderCredentials(pName);
@@ -261,6 +262,9 @@ export class OMAgent extends EventEmitter {
       qwen: this.config.providers?.qwen?.model || 'qwen-plus',
       glm: this.config.providers?.glm?.model || 'glm-4.5-flash',
       local: this.config.providers?.local?.model || 'auto',
+      ollama: process.env.OLLAMA_MODEL || this.config.providers?.ollama?.model || 'qwen3:8b',
+      openrouter: this.config.providers?.openrouter?.model || 'openrouter/free',
+      'openai-compatible': this.config.providers?.['openai-compatible']?.model || 'default',
       lmstudio: process.env.LMSTUDIO_MODEL || this.config.providers?.lmstudio?.model || 'local-model',
       vllm: process.env.VLLM_MODEL || this.config.providers?.vllm?.model || 'default',
       mock: this.config.providers?.mock?.model || 'mock-turbo'

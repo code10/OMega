@@ -130,6 +130,14 @@ body {
   width: 100%;
 }
 
+.rail-divider {
+  width: 24px;
+  height: 1px;
+  background: var(--border-subtle, rgba(255, 255, 255, 0.14));
+  margin: 4px 0;
+  flex-shrink: 0;
+}
+
 .rail-item {
   position: relative;
   width: 42px;

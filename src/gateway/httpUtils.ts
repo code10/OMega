@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type http from 'node:http';
+import { PACKAGE_VERSION } from '../config.js';
 
 export const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -89,7 +90,7 @@ export function readJsonBody(
  */
 export function resolveHtmlIncludes(html: string, publicDirOrDirs: string | string[]): string {
   const publicDirs = Array.isArray(publicDirOrDirs) ? publicDirOrDirs : [publicDirOrDirs];
-  return html.replace(/<!--\s*@include\s+([^\s]+)\s*-->/g, (_match, relInclude: string) => {
+  let resolvedHtml = html.replace(/<!--\s*@include\s+([^\s]+)\s*-->/g, (_match, relInclude: string) => {
     for (const publicDir of publicDirs) {
       const resolved = path.resolve(publicDir, relInclude);
       const rel = path.relative(publicDir, resolved);
@@ -100,6 +101,11 @@ export function resolveHtmlIncludes(html: string, publicDirOrDirs: string | stri
     }
     return '';
   });
+  resolvedHtml = resolvedHtml.replace(/\{\{OM_VERSION\}\}/g, PACKAGE_VERSION);
+  if (resolvedHtml.includes('<head>') && !resolvedHtml.includes('name="om-version"')) {
+    resolvedHtml = resolvedHtml.replace('<head>', `<head>\n  <meta name="om-version" content="${PACKAGE_VERSION}">`);
+  }
+  return resolvedHtml;
 }
 
 /**

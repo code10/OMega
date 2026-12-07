@@ -343,10 +343,11 @@ export function initSessions(deps: SessionsDeps) {
             return data.error || 'Failed to reset sessions';
           }
           if (topbarSessionTag) topbarSessionTag.textContent = data.sessionId || 'session_1';
+          const appVersion = document.querySelector('meta[name="om-version"]')?.getAttribute('content') || '';
           messagesContainer.innerHTML = `
             <div class="welcome-card">
               ${OMEGA_WORDMARK_HTML}
-              <p>Local-first AI agent harness. <span class="welcome-version">v1.1.0</span></p>
+              <p>Local-first AI agent harness.${appVersion ? ` <span class="welcome-version">v${appVersion}</span>` : ''}</p>
             </div>
           `;
           onSessionChanged?.(data.sessionId || 'session_1');

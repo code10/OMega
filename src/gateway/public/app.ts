@@ -2094,10 +2094,23 @@ document.addEventListener('DOMContentLoaded', () => {
     const matchesSearch = (name: string, desc = '') =>
       !q || name.toLowerCase().includes(q) || desc.toLowerCase().includes(q);
 
-    const userSkills = cachedSkills.filter((s) => classifySkillCategory(s) === 'user');
-    const mcpSkills = cachedSkills.filter((s) => classifySkillCategory(s) === 'mcp');
-    const builtinSkills = cachedSkills.filter((s) => classifySkillCategory(s) === 'builtin');
-    const { connected: connectedPlugins, catalog: catalogPlugins } = getPluginsState();
+    const sortNewestFirst = <T extends Record<string, any>>(items: T[]): T[] =>
+      [...items].sort((a, b) => {
+        const aTime = typeof a.addedAt === 'number' ? a.addedAt : (a.connectedAt ? Date.parse(String(a.connectedAt)) || 0 : 0);
+        const bTime = typeof b.addedAt === 'number' ? b.addedAt : (b.connectedAt ? Date.parse(String(b.connectedAt)) || 0 : 0);
+        if (bTime !== aTime) return bTime - aTime;
+        const aIdx = typeof a.orderIndex === 'number' ? a.orderIndex : 0;
+        const bIdx = typeof b.orderIndex === 'number' ? b.orderIndex : 0;
+        return bIdx - aIdx;
+      });
+
+    const userSkills = sortNewestFirst(cachedSkills.filter((s) => classifySkillCategory(s) === 'user'));
+    const mcpSkills = sortNewestFirst(cachedSkills.filter((s) => classifySkillCategory(s) === 'mcp'));
+    const builtinSkills = sortNewestFirst(cachedSkills.filter((s) => classifySkillCategory(s) === 'builtin'));
+    const { connected: rawConnectedPlugins, catalog: catalogPlugins } = getPluginsState();
+    const connectedPlugins = sortNewestFirst(
+      rawConnectedPlugins.map((p, idx) => ({ ...p, orderIndex: idx }))
+    );
 
     if (skillsCountUserEl) skillsCountUserEl.textContent = String(userSkills.length);
     if (skillsCountMcpEl) skillsCountMcpEl.textContent = String(connectedPlugins.length + mcpSkills.length);

@@ -294,14 +294,41 @@ export async function startGateway(options: Record<string, any> = {}) {
 
     // 2. GET /api/skills
     if (pathname === '/api/skills' && req.method === 'GET') {
-      const skills = agent.skills.list().map((s) => ({
+      const skillsDir = agent.config.skillsDir;
+      const resolveAddedAt = (s: any): number => {
+        if (typeof s.addedAt === 'number' && Number.isFinite(s.addedAt)) return s.addedAt;
+        if (skillsDir && s.source !== 'builtin' && s.source !== 'mcp') {
+          const candidates = [
+            s.filePath,
+            s.dir ? path.join(s.dir, 'SKILL.md') : null,
+            path.join(skillsDir, s.name, 'SKILL.md'),
+            path.join(skillsDir, `${s.name}.js`),
+            path.join(skillsDir, `${s.name}.mjs`),
+            path.join(skillsDir, `${s.name}.cjs`)
+          ].filter((p): p is string => typeof p === 'string' && p.length > 0);
+          for (const p of candidates) {
+            try {
+              if (fs.existsSync(p)) {
+                const st = fs.statSync(p);
+                return st.mtimeMs || st.birthtimeMs || 0;
+              }
+            } catch {
+              // ignore stat error
+            }
+          }
+        }
+        return 0;
+      };
+      const skills = agent.skills.list().map((s, idx) => ({
         name: s.name,
         description: s.description,
         parameters: s.parameters,
         type: s.type || 'function',
         source: s.source || 'builtin',
         references: s.references || [],
-        triggers: s.triggers || []
+        triggers: s.triggers || [],
+        addedAt: resolveAddedAt(s),
+        orderIndex: idx
       }));
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ skills }, null, 2));
