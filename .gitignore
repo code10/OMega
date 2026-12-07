@@ -26,6 +26,10 @@ tests/tmp_*/
 playwright-report/
 test-results/
 .om/
+.omega/index.json
+.omega/*.tmp.*
+.om-screenshots/
+benchmarks/swebench-lite/
 .cache/
 coverage/
 *.tmp

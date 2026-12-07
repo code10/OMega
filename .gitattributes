@@ -4,5 +4,9 @@
 *.ps1 text eol=crlf
 *.png binary
 *.jpg binary
+*.webp binary
 *.ico binary
+*.pdf binary
+*.exe binary
+*.blob binary
 *.svg text eol=lf
