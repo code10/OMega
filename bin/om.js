@@ -1,31 +1,35 @@
 #!/usr/bin/env node
 import readline from 'node:readline/promises';
 import { stdin as input, stdout as output } from 'node:process';
-import { OMAgent } from '../dist/agent.js';
-import { ModelService } from '../dist/modelService.js';
-import {
-  parseHuggingFaceModelRef,
-  pullHuggingFaceModel,
-  getHuggingFaceToken
-} from '../dist/huggingface.js';
-import { detectSystemHardware } from '../dist/deviceSpecs.js';
-import {
-  buildLocalRecommendationReport,
-  inspectHuggingFaceRepoForHardware
-} from '../dist/modelAdvisor.js';
-import { startGateway } from '../dist/gateway/server.js';
-import { runInitCommand } from '../dist/cli/init.js';
-import { SessionReplay } from '../dist/replay.js';
-import { OMDaemon } from '../dist/daemon.js';
-import { AgentManager } from '../dist/gateway/agentManager.js';
-import { OMEvalRunner } from '../dist/eval.js';
-import { distillMemory } from '../dist/memory/distiller.js';
-import { OMSelfHealer } from '../dist/selfHeal.js';
-import { installService, uninstallService, getServiceStatus } from '../dist/service.js';
-import { startACPServer } from '../dist/acp/server.js';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
+
+// Fast-path --version / -v before loading any heavy runtime modules (<50ms cold start)
+if (process.argv.slice(2).some((a) => a === '--version' || a === '-v')) {
+  const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
+  let ver = '1.2.1';
+  try { ver = JSON.parse(fs.readFileSync(pkgPath, 'utf8')).version || ver; } catch { /* ignore */ }
+  console.log(ver);
+  process.exit(0);
+}
+
+const loadAgentModule = () => import('../dist/agent.js');
+const loadModelService = () => import('../dist/modelService.js');
+const loadHuggingFace = () => import('../dist/huggingface.js');
+const loadDeviceSpecs = () => import('../dist/deviceSpecs.js');
+const loadModelAdvisor = () => import('../dist/modelAdvisor.js');
+const loadGateway = () => import('../dist/gateway/server.js');
+const loadCliInit = () => import('../dist/cli/init.js');
+const loadReplay = () => import('../dist/replay.js');
+const loadDaemon = () => import('../dist/daemon.js');
+const loadAgentManager = () => import('../dist/gateway/agentManager.js');
+const loadEval = () => import('../dist/eval.js');
+const loadDistiller = () => import('../dist/memory/distiller.js');
+const loadSelfHealer = () => import('../dist/selfHeal.js');
+const loadService = () => import('../dist/service.js');
+const loadACP = () => import('../dist/acp/server.js');
+const loadTui = () => import('../dist/cli/tui.js');
 
 const __cliFilename = fileURLToPath(import.meta.url);
 const __cliDirname = path.dirname(__cliFilename);
@@ -413,7 +417,7 @@ async function handleListModels(agent, providerName) {
   console.log(`\n${C.skyBlue}> Querying available models for ${C.bold}${displayProvider}${C.reset}...`);
   try {
     const isHardwareAware = targetProvider === 'local' || targetProvider === 'all';
-    const hardware = isHardwareAware ? await ModelService.getHardwareProfile() : null;
+    const hardware = isHardwareAware ? await (await loadModelService()).ModelService.getHardwareProfile() : null;
     const models = await agent.listModels(targetProvider, hardware ? { hardwareProfile: hardware } : {});
     if (hardware) {
       const hwIcon = hardware.hasGpu ? `${C.green}GPU${C.reset}` : `${C.yellow}CPU${C.reset}`;
@@ -650,12 +654,14 @@ Launcher & Provider Options:
 
   // Subcommand / flag: ACP stdio server (`omega --acp` or `omega acp`)
   if (acpMode || args[0] === 'acp') {
+    const { startACPServer } = await loadACP();
     await startACPServer({ agentOverrides: cliOverrides });
     return;
   }
 
   // Subcommand: init (npx omega-harness init [dir] [--force])
   if (args[0] === 'init' || args.includes('--init')) {
+    const { runInitCommand } = await loadCliInit();
     const dirArg = args[1] && !args[1].startsWith('-') ? args[1] : process.cwd();
     const force = args.includes('--force') || args.includes('-f');
     await runInitCommand({ targetDir: dirArg, force });
@@ -664,6 +670,7 @@ Launcher & Provider Options:
 
   // Subcommand: pull (omega pull hf:<org>/<model>)
   if (args[0] === 'pull') {
+    const { parseHuggingFaceModelRef, pullHuggingFaceModel } = await loadHuggingFace();
     const modelArg = args[1];
     if (!modelArg || modelArg.startsWith('-')) {
       console.error(`${C.red}Usage: omega pull hf:<org>/<model> [--force]${C.reset}`);
@@ -718,6 +725,7 @@ Launcher & Provider Options:
       while ((idx = args.indexOf(flag)) !== -1) args.splice(idx, 1);
     }
 
+    const { parseHuggingFaceModelRef, pullHuggingFaceModel, getHuggingFaceToken } = await loadHuggingFace();
     const hfRef = parseHuggingFaceModelRef(modelArg, { allowBareRepoId: true });
     if (hfRef) {
       if (useCloudRouter) {
@@ -761,6 +769,7 @@ Launcher & Provider Options:
     }
 
     if (launchGatewayAfterRun) {
+      const { startGateway } = await loadGateway();
       await startGateway(runOverrides);
       return;
     }
@@ -768,12 +777,15 @@ Launcher & Provider Options:
 
   // Subcommand: gateway
   if (args[0] === 'gateway' || args.includes('--gateway')) {
+    const { startGateway } = await loadGateway();
     await startGateway(cliOverrides);
     return;
   }
 
   // Subcommand: recommend (om recommend [hf:<org>/<model>] [--json])
   if (args[0] === 'recommend' || args[0] === 'fit') {
+    const { detectSystemHardware } = await loadDeviceSpecs();
+    const { buildLocalRecommendationReport, inspectHuggingFaceRepoForHardware } = await loadModelAdvisor();
     const repoArg = args[1] && !args[1].startsWith('-') ? args[1] : undefined;
     try {
       const hardware = await detectSystemHardware();
@@ -808,6 +820,7 @@ Launcher & Provider Options:
 
   // Subcommand: models / list-models
   if (args[0] === 'models' || args[0] === 'list-models' || args[0] === 'listmodels' || args.includes('--models')) {
+    const { OMAgent } = await loadAgentModule();
     const providerArg = args[1] && !args[1].startsWith('-') ? args[1] : undefined;
     const agent = new OMAgent(cliOverrides);
     await handleListModels(agent, providerArg);
@@ -817,6 +830,8 @@ Launcher & Provider Options:
   const overrides = { ...runOverrides, ...cliOverrides };
 
   if (args[0] === 'heal') {
+    const { OMAgent } = await loadAgentModule();
+    const { OMSelfHealer } = await loadSelfHealer();
     const healArgs = args.slice(1);
     let testCommand = undefined;
     let autoCommit = false;
@@ -860,6 +875,7 @@ Launcher & Provider Options:
   }
 
   if (args[0] === 'eval') {
+    const { OMEvalRunner } = await loadEval();
     const suitePath = args[1];
     if (!suitePath) {
       console.error(`${C.red}Usage: om eval <suite.json>${C.reset}`);
@@ -875,6 +891,8 @@ Launcher & Provider Options:
   }
 
   if (args[0] === 'distill') {
+    const { OMAgent } = await loadAgentModule();
+    const { distillMemory } = await loadDistiller();
     const distillAgent = new OMAgent(overrides);
     await distillAgent.init();
     const res = await distillMemory(distillAgent.memory, {}, distillAgent);
@@ -884,6 +902,7 @@ Launcher & Provider Options:
   }
 
   if (args[0] === 'service') {
+    const { installService, uninstallService, getServiceStatus } = await loadService();
     const action = args[1] || 'status';
     const modeIdx = args.indexOf('--mode');
     const mode = modeIdx !== -1 && args[modeIdx + 1] === 'daemon' ? 'daemon' : 'gateway';
@@ -910,6 +929,9 @@ Launcher & Provider Options:
   }
 
   if (args[0] === 'daemon') {
+    const { OMAgent } = await loadAgentModule();
+    const { OMDaemon } = await loadDaemon();
+    const { AgentManager } = await loadAgentManager();
     const daemonAgent = new OMAgent(overrides);
     await daemonAgent.init();
     const daemon = new OMDaemon(daemonAgent).loadFromConfig(daemonAgent.config);
@@ -937,6 +959,7 @@ Launcher & Provider Options:
     return;
   }
 
+  const { OMAgent } = await loadAgentModule();
   const agent = new OMAgent(overrides);
   await agent.init();
 
@@ -946,13 +969,27 @@ Launcher & Provider Options:
       console.log(`\n${C.magenta}[Step ${step} Thought]:${C.reset} ${C.dim}${content}${C.reset}`);
     });
 
-    agent.on('tool_start', ({ name, args: tArgs }) => {
-      console.log(`\n${C.skyBlue}[Tool Call]: ${C.bold}${name}${C.reset}(${C.dim}${JSON.stringify(tArgs)}${C.reset})`);
+    let toolTree = null;
+    if (output.isTTY) {
+      const tuiMod = await loadTui();
+      toolTree = new tuiMod.ToolTreeRenderer(output);
+    }
+
+    agent.on('tool_start', (payload) => {
+      if (toolTree) {
+        toolTree.onStart(payload);
+      } else {
+        console.log(`\n${C.skyBlue}[Tool Call]: ${C.bold}${payload.name}${C.reset}(${C.dim}${JSON.stringify(payload.args)}${C.reset})`);
+      }
     });
 
-    agent.on('tool_end', ({ name, durationMs, result }) => {
-      const status = result?.success !== false ? `${C.skyBlue}+ Success${C.reset}` : `${C.red}x Failed${C.reset}`;
-      console.log(`${C.gray}   └─ ${status} (${durationMs}ms)`);
+    agent.on('tool_end', (payload) => {
+      if (toolTree) {
+        toolTree.onEnd(payload);
+      } else {
+        const status = payload.result?.success !== false ? `${C.skyBlue}+ Success${C.reset}` : `${C.red}x Failed${C.reset}`;
+        console.log(`${C.gray}   └─ ${status} (${payload.durationMs}ms)`);
+      }
     });
 
     agent.on('fallback', ({ fromProvider, fromModel, toProvider, toModel, reasonType }) => {
@@ -1009,7 +1046,13 @@ Launcher & Provider Options:
     updateBannerInPlace({ provider, model }, agent.skills.list(), agent.sessionId);
   });
 
-  const rl = readline.createInterface({ input, output });
+  const tui = await loadTui();
+  const wsDir = agent.config.workspaceDir || process.cwd();
+  const rl = readline.createInterface({
+    input,
+    output,
+    completer: tui.createAtCompleter(wsDir)
+  });
 
   while (true) {
     try {
@@ -1111,6 +1154,8 @@ Launcher & Provider Options:
       if (trimmed.startsWith('/recommend')) {
         const repoArg = trimmed.split(/\s+/)[1];
         try {
+          const { detectSystemHardware } = await loadDeviceSpecs();
+          const { buildLocalRecommendationReport, inspectHuggingFaceRepoForHardware } = await loadModelAdvisor();
           const hardware = await detectSystemHardware();
           if (repoArg) {
             console.log(`\n${C.skyBlue}> Inspecting ${C.bold}${repoArg}${C.reset}${C.skyBlue} for your hardware...${C.reset}`);
@@ -1165,6 +1210,7 @@ Launcher & Provider Options:
       }
 
       if (trimmed === '/distill') {
+        const { distillMemory } = await loadDistiller();
         const dRes = await distillMemory(agent.memory, {}, agent);
         console.log(`\n${C.green}Distilled ${dRes.sessionsScanned} session(s), added ${dRes.factsAdded} fact(s) to MEMORY.md.${C.reset}\n`);
         continue;
@@ -1173,6 +1219,7 @@ Launcher & Provider Options:
       if (trimmed === '/gateway') {
         await agent.close();
         rl.close();
+        const { startGateway } = await loadGateway();
         await startGateway();
         break;
       }
@@ -1195,6 +1242,7 @@ Launcher & Provider Options:
       if (trimmed.startsWith('/fork')) {
         const stepNum = Number(trimmed.split(/\s+/)[1]) || 1;
         try {
+          const { SessionReplay } = await loadReplay();
           const forked = SessionReplay.forkFromStep(agent.memory, agent.sessionId, stepNum);
           agent.resumeSession(forked.sessionId);
           console.log(`\n${C.green}Forked session at step ${stepNum} -> ${forked.sessionId}${C.reset}\n`);
@@ -1205,6 +1253,7 @@ Launcher & Provider Options:
       }
 
       if (trimmed.startsWith('/compare ')) {
+        const { SessionReplay } = await loadReplay();
         const cmpPrompt = trimmed.slice('/compare '.length).trim();
         const cmp = await SessionReplay.compareModels(agent.options, cmpPrompt, [
           { provider: agent.config.provider, model: agent.config.model },
@@ -1218,10 +1267,33 @@ Launcher & Provider Options:
         continue;
       }
 
+      if (trimmed === '/diff') {
+        try {
+          rl.pause();
+          const summary = await tui.runInteractiveDiffReview(wsDir, input, output);
+          rl.resume();
+          if (summary.total > 0 && (summary.accepted > 0 || summary.rejected > 0)) {
+            console.log(`${C.skyBlue}Diff review finished:${C.reset} ${C.green}${summary.accepted} accepted${C.reset}, ${C.red}${summary.rejected} rejected${C.reset} (${summary.total} total).\n`);
+          }
+        } catch (err) {
+          rl.resume();
+          console.log(`\n${C.red}x Could not review git diff: ${err.message}${C.reset}\n`);
+        }
+        continue;
+      }
+
       if (trimmed.startsWith('/')) {
         const slashName = trimmed.replace(/^\//, '').split(/\s+/)[0]?.toLowerCase();
-        if (slashName === 'cloud' || slashName === 'local' || agent.skills.has(slashName)) {
-          // Run agent with the workflow directive or cloud/local switch
+        if (
+          slashName === 'cloud' ||
+          slashName === 'local' ||
+          slashName === 'plan' ||
+          slashName === 'execute' ||
+          slashName === 'spec' ||
+          slashName === 'learn' ||
+          agent.skills.has(slashName)
+        ) {
+          // Run agent with the workflow directive or control slash command
           const res = await agent.run(trimmed);
           console.log(`\n${C.bold}${C.skyBlue}> Answer:${C.reset}\n${res.content}\n`);
           continue;
@@ -1230,9 +1302,31 @@ Launcher & Provider Options:
         continue;
       }
 
-      // Run Agent
-      const res = await agent.run(trimmed);
+      // Expand @file / @diff mentions before running agent
+      const { expandedPrompt, attachedFiles, attachedDiff } = tui.expandAtMentions(trimmed, wsDir);
+      if (attachedFiles.length > 0 || attachedDiff) {
+        const tags = [...attachedFiles.map((f) => `@${f}`), ...(attachedDiff ? ['@diff'] : [])].join(', ');
+        console.log(`${C.dim}  Attached context: ${tags}${C.reset}`);
+      }
+
+      // Run Agent + render live status HUD
+      const turnStart = Date.now();
+      const res = await agent.run(expandedPrompt);
+      const turnDurationMs = Date.now() - turnStart;
       console.log(`\n${C.bold}${C.skyBlue}> Answer:${C.reset}\n${res.content}\n`);
+      console.log(tui.formatStatusHud({
+        provider: res.provider || agent.config.provider,
+        model: res.model || agent.config.model,
+        promptTokens: res.usage?.promptTokens,
+        completionTokens: res.usage?.completionTokens,
+        cachedTokens: res.usage?.cachedTokens || res.usage?.cached_tokens,
+        contextTokens: agent.lastContextUsage?.estimatedTokens || res.usage?.promptTokens,
+        contextLimit: agent.lastContextUsage?.limitTokens || agent.config.contextLength,
+        estimatedCostUsd: agent.router?.stats?.estimatedCostUsd,
+        steps: res.totalSteps ?? res.steps?.length ?? 0,
+        durationMs: turnDurationMs
+      }));
+      console.log('');
     } catch (err) {
       if (err.name === 'AbortError') {
         console.log('\nOperation cancelled.');

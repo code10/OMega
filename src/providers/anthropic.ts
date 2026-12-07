@@ -27,7 +27,7 @@ export class AnthropicProvider extends BaseProvider {
     }
   }
 
-  async chat({ messages, tools, systemPrompt, dynamicContext, promptCache = true, temperature = 0.2, effort, maxTokens, onToken, signal }: Record<string, any>) {
+  async chat({ messages, tools, systemPrompt, dynamicContext, promptCache = true, temperature = 0.2, effort, maxTokens, onToken, onToolCallReady, signal }: Record<string, any>) {
     if (!this.apiKey) {
       throw new Error('ANTHROPIC_API_KEY environment variable is required for Anthropic provider');
     }
@@ -197,7 +197,11 @@ export class AnthropicProvider extends BaseProvider {
           } catch (_) {
             parsedInput = { raw: tool.jsonStr };
           }
-          toolCalls.push({ id: tool.id, name: tool.name, args: parsedInput });
+          const parsedTc = { id: tool.id, name: tool.name, args: parsedInput };
+          toolCalls.push(parsedTc);
+          if (typeof onToolCallReady === 'function') {
+            try { onToolCallReady(parsedTc); } catch { /* non-fatal */ }
+          }
           activeTools.delete(evt.index);
         }
       }, { idleTimeoutMs: this.idleTimeoutMs, signal });

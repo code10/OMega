@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -53,6 +54,13 @@ const PROVIDER_ALIASES: Record<string, string> = {
 };
 const SUPPORTED_PROVIDERS = new Set(['gemini', 'openai', 'anthropic', 'deepseek', 'kimi', 'qwen', 'glm', 'huggingface', 'local', 'lmstudio', 'vllm', 'mock']);
 const MAX_TOOL_OUTPUT_CHARS = 48000;
+const DEFAULT_PER_TOOL_OUTPUT_LIMITS: Record<string, number> = {
+  exec_command: 8000,
+  terminal_read: 8000,
+  search_files: 6000,
+  search_code: 6000,
+  fetch_page: 12000
+};
 
 export class OMAgent extends EventEmitter {
   static ModelService = ModelService;
@@ -78,6 +86,7 @@ export class OMAgent extends EventEmitter {
   _watchers: fs.FSWatcher[];
   _ignoreWatchUntil: number;
   _toolsCache: Map<string, any[]>;
+  _loadedDeferredTools: Set<string>;
   _isSelfHealing?: boolean;
   modelService: typeof ModelService;
   mcpManager: MCPManager;
@@ -152,6 +161,7 @@ export class OMAgent extends EventEmitter {
     this._watchers = [];
     this._ignoreWatchUntil = 0;
     this._toolsCache = new Map();
+    this._loadedDeferredTools = new Set();
     this.modelService = ModelService;
     this.mcpManager = this.runtime.mcpManager;
     this.snapshots = sameWorkspace ? this.runtime.snapshots : new WorkspaceSnapshotManager(this.config.workspaceDir, null, this.execution);
@@ -496,6 +506,7 @@ export class OMAgent extends EventEmitter {
 
   /**
    * Format registered skills for the active or specified provider (cached per provider type)
+   * Sorted deterministically by tool name so KV prompt-cache prefixes never drift.
    */
   getFormattedTools(providerOverride?: string): any[] {
     const pName = OMAgent.normalizeProvider(providerOverride || this.provider.name || '');
@@ -507,25 +518,101 @@ export class OMAgent extends EventEmitter {
     if (cacheKey === 'anthropic') formatted = this.skills.toAnthropicTools();
     else if (cacheKey === 'gemini') formatted = this.skills.toGeminiTools();
     else formatted = this.skills.toOpenAITools();
+    if (Array.isArray(formatted)) {
+      const deferMcp = (this.config as Record<string, any>).deferMcpTools === true;
+      const deferredPatterns: string[] = Array.isArray((this.config as Record<string, any>).deferredToolPatterns)
+        ? (this.config as Record<string, any>).deferredToolPatterns
+        : [];
+      if (deferMcp || deferredPatterns.length > 0) {
+        formatted = formatted.filter((t: any) => {
+          const name = String(t?.name || t?.function?.name || '');
+          if (this._loadedDeferredTools?.has(name)) return true;
+          if (name === 'search_tools' || name === 'load_tool') return true;
+          if (deferMcp && name.startsWith('mcp__')) return false;
+          if (deferredPatterns.some((pat) => name.includes(pat))) return false;
+          return true;
+        });
+      }
+      formatted = [...formatted].sort((a: any, b: any) => {
+        const na = String(a?.name || a?.function?.name || '');
+        const nb = String(b?.name || b?.function?.name || '');
+        return na.localeCompare(nb);
+      });
+    }
     this._toolsCache.set(cacheKey, formatted);
     return formatted;
   }
 
-  _compactToolOutput(rawOutput: any) {
-    const limit = Number((this.config as Record<string, any>).maxToolOutputChars) || MAX_TOOL_OUTPUT_CHARS;
+  _offloadLargeOutput(fullText: string, meta?: { toolName?: string; runId?: string }): string | null {
+    if ((this.config as Record<string, any>).offloadLargeOutputs === false) return null;
+    try {
+      const baseDir =
+        (this.config as Record<string, any>).offloadCacheDir ||
+        path.join(this.config.workspaceDir || process.cwd(), 'offload_cache');
+      fs.mkdirSync(baseDir, { recursive: true });
+      const safeTool = String(meta?.toolName || 'tool').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const safeRun = String(meta?.runId || this.lastRunId || 'run').replace(/[^a-zA-Z0-9_-]/g, '_');
+      const hash = crypto.createHash('sha1').update(fullText).digest('hex').slice(0, 8);
+      const filePath = path.join(baseDir, `${safeRun}_${safeTool}_${hash}.log`);
+      fs.writeFileSync(filePath, fullText, 'utf8');
+      return filePath;
+    } catch {
+      return null;
+    }
+  }
+
+  _headTailWithErrors(text: string, keepLen: number, offloadedPath: string | null): string {
+    const headLen = Math.max(128, Math.floor(keepLen * 0.55));
+    const tailLen = Math.max(128, Math.floor(keepLen * 0.30));
+    const middle = text.slice(headLen, Math.max(headLen, text.length - tailLen));
+    const errorLines: string[] = [];
+    if (middle.length > 0) {
+      for (const line of middle.split('\n')) {
+        if (/(?:error|fail(?:ed|ure)?|exception|traceback|assertionerror|syntaxerror|typeerror)/i.test(line)) {
+          errorLines.push(line.trim().slice(0, 200));
+          if (errorLines.length >= 6) break;
+        }
+      }
+    }
+    const removed = Math.max(0, text.length - (headLen + tailLen));
+    const errBlock = errorLines.length > 0
+      ? `\n[Extracted middle error lines]:\n${errorLines.join('\n')}`
+      : '';
+    const offloadNote = offloadedPath
+      ? ` Full output saved to ${offloadedPath} (inspect via read_file).`
+      : '';
+    return `${text.slice(0, headLen)}\n...[truncated ${removed} chars for token efficiency.${offloadNote}]${errBlock}\n${text.slice(text.length - tailLen)}`;
+  }
+
+  _compactToolOutput(rawOutput: any, meta?: { toolName?: string; runId?: string }) {
+    const globalLimit = Number((this.config as Record<string, any>).maxToolOutputChars) || MAX_TOOL_OUTPUT_CHARS;
+    const customToolLimits = ((this.config as Record<string, any>).toolOutputLimits || {}) as Record<string, number>;
+    const perToolLimit = meta?.toolName
+      ? (customToolLimits[meta.toolName] ?? DEFAULT_PER_TOOL_OUTPUT_LIMITS[meta.toolName])
+      : undefined;
+    const limit = typeof perToolLimit === 'number' && perToolLimit > 0
+      ? Math.min(globalLimit, perToolLimit)
+      : globalLimit;
     if (typeof rawOutput === 'string') {
       if (rawOutput.length <= limit) return rawOutput;
-      return `${rawOutput.slice(0, limit)}\n...[truncated ${rawOutput.length - limit} chars for token efficiency]`;
+      const offloadedPath = this._offloadLargeOutput(rawOutput, meta);
+      return this._headTailWithErrors(rawOutput, limit, offloadedPath);
     }
 
     const str = JSON.stringify(rawOutput);
     if (str.length <= limit) return str;
 
+    const offloadedPath = this._offloadLargeOutput(str, meta);
+
     // Preserve valid JSON by truncating large string fields inside object results
     if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) {
-      const cloned: Record<string, any> = { ...rawOutput, outputTruncated: true };
+      const cloned: Record<string, any> = {
+        ...rawOutput,
+        outputTruncated: true,
+        ...(offloadedPath ? { offloadedPath } : {})
+      };
       const largeStringFields = ['content', 'stdout', 'stderr', 'output', 'text', 'body', 'diff'];
-      let excess = str.length - limit + 256; // leave room for truncation notice + outputTruncated flag
+      let excess = str.length - limit + 384; // leave room for truncation notice + metadata
 
       for (const field of largeStringFields) {
         if (excess <= 0) break;
@@ -534,7 +621,7 @@ export class OMAgent extends EventEmitter {
           const keepLen = Math.max(256, curLen - excess);
           const removed = curLen - keepLen;
           if (removed > 0) {
-            cloned[field] = `${cloned[field].slice(0, keepLen)}\n...[truncated ${removed} chars for token efficiency]`;
+            cloned[field] = this._headTailWithErrors(cloned[field], keepLen, offloadedPath);
             excess -= removed;
           }
         }
@@ -545,6 +632,7 @@ export class OMAgent extends EventEmitter {
 
       // Secondary pass: truncate any remaining oversized string properties
       for (const [k, v] of Object.entries(cloned)) {
+        if (k === 'offloadedPath') continue;
         if (typeof v === 'string' && v.length > 2000) {
           cloned[k] = `${v.slice(0, 1500)}...[truncated ${v.length - 1500} chars]`;
         }
@@ -556,7 +644,8 @@ export class OMAgent extends EventEmitter {
     return JSON.stringify({
       success: rawOutput?.success !== false,
       outputTruncated: true,
-      preview: `${str.slice(0, Math.max(512, limit - 200))}...[truncated ${str.length - Math.max(512, limit - 200)} chars for token efficiency]`
+      ...(offloadedPath ? { offloadedPath } : {}),
+      preview: `${str.slice(0, Math.max(512, limit - 250))}...[truncated ${str.length - Math.max(512, limit - 250)} chars for token efficiency]`
     });
   }
 

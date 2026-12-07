@@ -9,6 +9,7 @@ export class OpenAIProvider extends BaseProvider {
   idleTimeoutMs: number;
   headers: Record<string, string>;
   allowEmptyApiKey: boolean;
+  useResponsesApi: boolean;
 
   constructor(options: Record<string, any> = {}) {
     const providerName = options.name || 'openai';
@@ -30,14 +31,36 @@ export class OpenAIProvider extends BaseProvider {
     this.headers = { ...options.headers };
     const isLocalEndpoint = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0)(:\d+)?(\/|$)/i.test(cleanBaseUrl);
     this.allowEmptyApiKey = Boolean(options.allowEmptyApiKey || isLocalEndpoint);
+    this.useResponsesApi = Boolean(
+      options.useResponsesApi ??
+      (providerName === 'openai' && process.env.OM_OPENAI_RESPONSES_API === '1')
+    );
     if (!this.apiKey && !this.allowEmptyApiKey) {
       console.warn(`[${providerName}] Warning: ${apiKeyEnv} not set.`);
     }
   }
 
-  async chat({ messages, tools, systemPrompt, dynamicContext, temperature = 0.2, effort, maxTokens, responseFormat, onToken, signal }: Record<string, any>) {
+  async chat({ messages, tools, systemPrompt, dynamicContext, temperature = 0.2, effort, maxTokens, responseFormat, onToken, onToolCallReady, signal, useResponsesApi, promptCacheKey, previousResponseId }: Record<string, any>): Promise<any> {
     if (!this.apiKey && !this.allowEmptyApiKey) {
       throw new Error(`${this.apiKeyEnv} environment variable is required for ${this.name} provider`);
+    }
+
+    if (useResponsesApi ?? this.useResponsesApi) {
+      return this.chatResponsesApi({
+        messages,
+        tools,
+        systemPrompt,
+        dynamicContext,
+        temperature,
+        effort,
+        maxTokens,
+        responseFormat,
+        onToken,
+        onToolCallReady,
+        signal,
+        promptCacheKey,
+        previousResponseId
+      });
     }
 
     const formattedMessages = [];
@@ -143,7 +166,25 @@ export class OpenAIProvider extends BaseProvider {
     if (useStream) {
       let content = '';
       let usage = null;
-      const toolCallMap = new Map();
+      const toolCallMap = new Map<number, { id: string; name: string; argStr: string; emitted?: boolean }>();
+      let highestIdx = -1;
+
+      const tryEmitCompleted = (idxToEmit: number) => {
+        const prevEntry = toolCallMap.get(idxToEmit);
+        if (!prevEntry || prevEntry.emitted || !prevEntry.name) return;
+        let parsedArgs = {};
+        try {
+          parsedArgs = prevEntry.argStr ? JSON.parse(prevEntry.argStr) : {};
+        } catch {
+          return;
+        }
+        prevEntry.emitted = true;
+        if (typeof onToolCallReady === 'function') {
+          try {
+            onToolCallReady({ id: prevEntry.id, name: prevEntry.name, args: parsedArgs });
+          } catch { /* non-fatal */ }
+        }
+      };
 
       await consumeSSEStream(res, (dataStr) => {
         if (dataStr === '[DONE]') return;
@@ -163,10 +204,14 @@ export class OpenAIProvider extends BaseProvider {
         if (Array.isArray(delta.tool_calls)) {
           for (const tc of delta.tool_calls) {
             const idx = tc.index ?? 0;
+            if (idx > highestIdx && highestIdx >= 0) {
+              tryEmitCompleted(highestIdx);
+            }
+            if (idx > highestIdx) highestIdx = idx;
             if (!toolCallMap.has(idx)) {
               toolCallMap.set(idx, { id: tc.id || `call_${idx}`, name: '', argStr: '' });
             }
-            const entry = toolCallMap.get(idx);
+            const entry = toolCallMap.get(idx)!;
             if (tc.id) entry.id = tc.id;
             if (tc.function?.name) entry.name += tc.function.name;
             if (tc.function?.arguments) entry.argStr += tc.function.arguments;
@@ -216,6 +261,227 @@ export class OpenAIProvider extends BaseProvider {
       content: message.content || '',
       toolCalls,
       usage: data.usage
+    };
+  }
+
+  /**
+   * OpenAI Responses API (/v1/responses) with prompt_cache_key, previous_response_id,
+   * native reasoning config, and mid-stream tool-call emission via onToolCallReady.
+   */
+  async chatResponsesApi({
+    messages,
+    tools,
+    systemPrompt,
+    dynamicContext,
+    temperature = 0.2,
+    effort,
+    maxTokens,
+    responseFormat,
+    onToken,
+    onToolCallReady,
+    signal,
+    promptCacheKey,
+    previousResponseId
+  }: Record<string, any>) {
+    const input: Array<Record<string, any>> = [];
+    for (const msg of messages || []) {
+      if (msg.role === 'tool') {
+        input.push({
+          type: 'function_call_output',
+          call_id: msg.toolCallId || msg.name,
+          output: typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content)
+        });
+      } else if (msg.role === 'assistant') {
+        if (msg.content) {
+          input.push({ role: 'assistant', content: msg.content });
+        }
+        if (Array.isArray(msg.toolCalls)) {
+          for (const tc of msg.toolCalls) {
+            input.push({
+              type: 'function_call',
+              call_id: tc.id,
+              name: tc.name,
+              arguments: typeof tc.args === 'string' ? tc.args : JSON.stringify(tc.args || {})
+            });
+          }
+        }
+      } else if (Array.isArray(msg.attachments) && msg.attachments.length > 0) {
+        const parts: Array<Record<string, any>> = [{ type: 'input_text', text: msg.content || '' }];
+        for (const att of msg.attachments) {
+          const url = att.url || (att.data ? `data:${att.mimeType || 'image/png'};base64,${att.data}` : null);
+          if (url) parts.push({ type: 'input_image', image_url: url });
+        }
+        input.push({ role: msg.role || 'user', content: parts });
+      } else {
+        input.push({ role: msg.role || 'user', content: msg.content || '' });
+      }
+    }
+
+    if (dynamicContext) {
+      let attached = false;
+      for (let i = input.length - 1; i >= 0; i--) {
+        if (input[i].role === 'user') {
+          const cur = input[i].content;
+          if (typeof cur === 'string') {
+            input[i].content = `[Dynamic Context]\n${dynamicContext}\n\n${cur}`;
+          } else if (Array.isArray(cur)) {
+            input[i].content = [{ type: 'input_text', text: `[Dynamic Context]\n${dynamicContext}` }, ...cur];
+          }
+          attached = true;
+          break;
+        }
+      }
+      if (!attached) {
+        input.push({ role: 'user', content: `[Dynamic Context]\n${dynamicContext}` });
+      }
+    }
+
+    const formattedTools = Array.isArray(tools) && tools.length > 0
+      ? tools.map((t: any) => {
+          const fn = t.function || t;
+          return {
+            type: 'function',
+            name: fn.name,
+            description: fn.description || '',
+            parameters: fn.parameters || { type: 'object', properties: {} }
+          };
+        })
+      : undefined;
+
+    const useStream = typeof onToken === 'function';
+    const isReasoningModel = /^(o\d|gpt-5)/i.test(this.model);
+    const payload: Record<string, any> = {
+      model: this.model,
+      input,
+      ...(systemPrompt ? { instructions: systemPrompt } : {}),
+      ...(formattedTools ? { tools: formattedTools } : {}),
+      ...(isReasoningModel ? {} : { temperature }),
+      ...(isReasoningModel && effort ? { reasoning: { effort } } : {}),
+      ...(maxTokens ? { max_output_tokens: maxTokens } : {}),
+      ...(promptCacheKey ? { prompt_cache_key: promptCacheKey } : {}),
+      ...(previousResponseId ? { previous_response_id: previousResponseId } : {}),
+      ...(responseFormat?.type === 'json_object' ? { text: { format: { type: 'json_object' } } } : {}),
+      ...(useStream ? { stream: true } : {})
+    };
+
+    const reqHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+      ...this.headers
+    };
+    if (this.apiKey) {
+      reqHeaders.Authorization = `Bearer ${this.apiKey}`;
+    }
+
+    const res = await fetchWithTimeout(
+      `${this.baseUrl}/responses`,
+      {
+        method: 'POST',
+        headers: reqHeaders,
+        body: JSON.stringify(payload),
+        ...(signal ? { signal } : {})
+      },
+      this.timeoutMs
+    );
+
+    if (!res.ok) {
+      const errText = await res.text();
+      const err: Error & { status?: number; retryAfterMs?: number } = new Error(`${this.name} Responses API error [${res.status}]: ${errText}`);
+      err.status = res.status;
+      const retryAfterMs = parseRetryAfterMs(res.headers);
+      if (retryAfterMs) err.retryAfterMs = retryAfterMs;
+      throw err;
+    }
+
+    const normalizeResponsesUsage = (u: any) => {
+      if (!u) return undefined;
+      const promptTokens = u.input_tokens ?? u.prompt_tokens ?? 0;
+      const completionTokens = u.output_tokens ?? u.completion_tokens ?? 0;
+      const totalTokens = u.total_tokens ?? (promptTokens + completionTokens);
+      return {
+        promptTokens,
+        completionTokens,
+        totalTokens,
+        prompt_tokens: promptTokens,
+        completion_tokens: completionTokens,
+        total_tokens: totalTokens,
+        cached_tokens: u.input_tokens_details?.cached_tokens ?? 0
+      };
+    };
+
+    if (useStream) {
+      let content = '';
+      const toolCalls: Array<{ id: string; name: string; args: Record<string, any> }> = [];
+      let usage: any = undefined;
+      let responseId: string | undefined;
+
+      await consumeSSEStream(res, (dataStr, eventName) => {
+        if (dataStr === '[DONE]') return;
+        let evt: any;
+        try {
+          evt = JSON.parse(dataStr);
+        } catch {
+          return;
+        }
+        const type = evt.type || eventName;
+        if (type === 'response.output_text.delta' && evt.delta) {
+          content += evt.delta;
+          onToken(evt.delta);
+        } else if (type === 'response.output_item.done' && evt.item?.type === 'function_call') {
+          let parsedArgs = {};
+          try {
+            parsedArgs = evt.item.arguments ? JSON.parse(evt.item.arguments) : {};
+          } catch {
+            parsedArgs = { raw: evt.item.arguments };
+          }
+          const tc = {
+            id: evt.item.call_id || evt.item.id || `call_${toolCalls.length}`,
+            name: evt.item.name,
+            args: parsedArgs
+          };
+          toolCalls.push(tc);
+          if (typeof onToolCallReady === 'function') {
+            try { onToolCallReady(tc); } catch { /* non-fatal */ }
+          }
+        } else if (type === 'response.completed') {
+          responseId = evt.response?.id;
+          usage = normalizeResponsesUsage(evt.response?.usage);
+        }
+      }, { idleTimeoutMs: this.idleTimeoutMs, signal });
+
+      return { content, toolCalls, usage, ...(responseId ? { responseId } : {}) };
+    }
+
+    const data = await res.json();
+    let content = typeof data.output_text === 'string' ? data.output_text : '';
+    const toolCalls: Array<{ id: string; name: string; args: Record<string, any> }> = [];
+
+    for (const item of data.output || []) {
+      if (item.type === 'message' && Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if (part.type === 'output_text' && part.text && !data.output_text) {
+            content += part.text;
+          }
+        }
+      } else if (item.type === 'function_call') {
+        let parsedArgs = {};
+        try {
+          parsedArgs = item.arguments ? JSON.parse(item.arguments) : {};
+        } catch {
+          parsedArgs = { raw: item.arguments };
+        }
+        toolCalls.push({
+          id: item.call_id || item.id || `call_${toolCalls.length}`,
+          name: item.name,
+          args: parsedArgs
+        });
+      }
+    }
+
+    return {
+      content,
+      toolCalls,
+      usage: normalizeResponsesUsage(data.usage),
+      ...(data.id ? { responseId: data.id } : {})
     };
   }
 

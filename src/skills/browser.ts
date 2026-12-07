@@ -64,7 +64,7 @@ export function validateBrowserUrl(rawUrl: string, context: SkillContext = {}): 
   return parsed;
 }
 
-async function ensureBrowserSession(): Promise<BrowserSession> {
+async function ensureBrowserSession(cdpUrl?: string): Promise<BrowserSession> {
   if (activeSession?.page && !activeSession.page.isClosed()) {
     return activeSession;
   }
@@ -74,9 +74,19 @@ async function ensureBrowserSession(): Promise<BrowserSession> {
   } catch (err: any) {
     throw new Error(`Playwright is not available (${err.message}). Install playwright to use browser verification tools.`);
   }
-  const browser = await pw.chromium.launch({ headless: true });
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
-  const page = await context.newPage();
+  const effectiveCdp = cdpUrl || process.env.OM_CHROME_CDP_URL;
+  let browser: any;
+  let context: any;
+  let page: any;
+  if (effectiveCdp) {
+    browser = await pw.chromium.connectOverCDP(String(effectiveCdp));
+    context = browser.contexts?.()[0] || (await browser.newContext({ viewport: { width: 1280, height: 800 } }));
+    page = context.pages?.()[0] || (await context.newPage());
+  } else {
+    browser = await pw.chromium.launch({ headless: true });
+    context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+    page = await context.newPage();
+  }
 
   const session: BrowserSession = {
     browser,
@@ -167,15 +177,23 @@ export const browserSkills: SkillDefinition[] = [
         fullPage: {
           type: 'boolean',
           description: 'Capture full scrollable page when screenshot is true (default: false)'
+        },
+        cdpUrl: {
+          type: 'string',
+          description: 'Optional Chrome DevTools Protocol URL (e.g. http://127.0.0.1:9222) to attach to an existing authenticated browser session'
+        },
+        annotateRefs: {
+          type: 'boolean',
+          description: 'When true with screenshot, overlays numbered bounding boxes [1]..[N] on interactive elements and returns a ref-to-selector map'
         }
       }
     },
-    execute: async ({ url, waitForSelector, screenshot = false, fullPage = false }: Record<string, any>, context: SkillContext = {}) => {
+    execute: async ({ url, waitForSelector, screenshot = false, fullPage = false, cdpUrl, annotateRefs = false }: Record<string, any>, context: SkillContext = {}) => {
       try {
         if (url) {
           validateBrowserUrl(String(url), context);
         }
-        const session = await ensureBrowserSession();
+        const session = await ensureBrowserSession(cdpUrl);
         if (url) {
           session.consoleErrors = [];
           session.pageErrors = [];
@@ -189,7 +207,41 @@ export const browserSkills: SkillDefinition[] = [
 
         const state = await capturePageState(session);
         let screenshotPath: string | undefined;
-        if (screenshot) {
+        let annotatedRefs: Array<{ ref: number; tag: string; text: string; selector: string }> | undefined;
+
+        if (annotateRefs) {
+          annotatedRefs = await session.page.evaluate(() => {
+            const existing = document.getElementById('__om_vision_overlay__');
+            if (existing) existing.remove();
+            const overlay = document.createElement('div');
+            overlay.id = '__om_vision_overlay__';
+            overlay.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;';
+            document.body.appendChild(overlay);
+
+            const els = Array.from(document.querySelectorAll('a, button, input, select, textarea, [role="button"]')).slice(0, 40);
+            const refs: Array<{ ref: number; tag: string; text: string; selector: string }> = [];
+            let refId = 1;
+            for (const el of els) {
+              const rect = el.getBoundingClientRect();
+              if (rect.width <= 0 || rect.height <= 0) continue;
+              const id = refId++;
+              el.setAttribute('data-om-ref', String(id));
+              const badge = document.createElement('div');
+              badge.textContent = String(id);
+              badge.style.cssText = `position:fixed;left:${Math.max(0, rect.left)}px;top:${Math.max(0, rect.top)}px;background:#e11d48;color:#fff;font:bold 11px monospace;padding:1px 4px;border-radius:3px;border:1px solid #fff;`;
+              overlay.appendChild(badge);
+              refs.push({
+                ref: id,
+                tag: el.tagName.toLowerCase(),
+                text: ((el as HTMLElement).innerText || (el as HTMLInputElement).value || el.getAttribute('aria-label') || '').trim().slice(0, 60),
+                selector: `[data-om-ref="${id}"]`
+              });
+            }
+            return refs;
+          });
+        }
+
+        if (screenshot || annotateRefs) {
           const baseWorkspace = context.config?.workspaceDir || process.cwd();
           const shotsDir = resolveSafePath('.om-screenshots', baseWorkspace, context);
           fs.mkdirSync(shotsDir, { recursive: true });
@@ -198,10 +250,17 @@ export const browserSkills: SkillDefinition[] = [
           screenshotPath = path.relative(baseWorkspace, filePath);
         }
 
+        if (annotateRefs) {
+          await session.page.evaluate(() => {
+            document.getElementById('__om_vision_overlay__')?.remove();
+          }).catch(() => {});
+        }
+
         return {
           success: true,
           ...state,
-          ...(screenshotPath ? { screenshotPath } : {})
+          ...(screenshotPath ? { screenshotPath } : {}),
+          ...(annotatedRefs ? { annotatedRefs } : {})
         };
       } catch (err: any) {
         return { success: false, error: err.message };

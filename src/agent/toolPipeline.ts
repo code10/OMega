@@ -1,4 +1,5 @@
 import { OMSelfHealer, type SelfHealResult } from '../selfHeal.js';
+import { runDeclarativeHooks, type DeclarativeHooksConfig } from './declarativeHooks.js';
 import type { OMAgent } from '../agent.js';
 import type { ConfirmCommandHandler, SkillResult, ToolCall, ToolSideEffectClass } from '../types.js';
 
@@ -27,7 +28,10 @@ export const READ_ONLY_TOOLS = new Set<string>([
   'list_windows',
   'browser_inspect',
   'terminal_read',
-  'terminal_list'
+  'terminal_list',
+  'search_tools',
+  'load_tool',
+  'search_code'
 ]);
 
 export const WRITE_PATH_TOOLS = new Set<string>([
@@ -109,6 +113,7 @@ export interface ToolPipelineExecuteParams {
   onSelfHealAttempt: () => void;
   effectiveSelfHeal: Record<string, unknown>;
   transientRetryDelayMs?: number;
+  deferDiagnostics?: boolean;
 }
 
 export interface ToolPipelineResult {
@@ -190,7 +195,8 @@ export class ToolExecutionPipeline {
       canSelfHeal,
       onSelfHealAttempt,
       effectiveSelfHeal,
-      transientRetryDelayMs = 150
+      transientRetryDelayMs = 150,
+      deferDiagnostics = false
     } = params;
 
     const startTime = Date.now();
@@ -208,10 +214,30 @@ export class ToolExecutionPipeline {
       execution: agent.execution,
       signal,
       subagentDepth,
-      confirmCommand: resolvedConfirm
+      confirmCommand: resolvedConfirm,
+      deferDiagnostics
     });
 
     try {
+      const lifecycleHooks = (agent.config as Record<string, any>).lifecycleHooks as DeclarativeHooksConfig | undefined;
+      if (lifecycleHooks?.PreToolUse?.length) {
+        const preRes = await runDeclarativeHooks(
+          'PreToolUse',
+          { toolName: tc.name, args: tc.args, step, runId },
+          lifecycleHooks,
+          agent.execution,
+          agent.config.workspaceDir || process.cwd()
+        );
+        if (preRes.blocked) {
+          result = {
+            success: false,
+            blockedByHook: true,
+            error: preRes.reason || `Tool '${tc.name}' blocked by PreToolUse lifecycle hook.`
+          };
+          return { tc, result, durationMs: Date.now() - startTime, effectiveArgs };
+        }
+      }
+
       const confirmTools = Array.isArray(agent.config.security?.requireConfirmationForTools)
         ? agent.config.security.requireConfirmationForTools
         : [];
@@ -347,6 +373,29 @@ export class ToolExecutionPipeline {
         result
       });
       result = afterToolCtx.result as SkillResult;
+      const postLifecycleHooks = (agent.config as Record<string, any>).lifecycleHooks as DeclarativeHooksConfig | undefined;
+      if (postLifecycleHooks?.PostToolUse?.length) {
+        await runDeclarativeHooks(
+          'PostToolUse',
+          { toolName: tc.name, args: effectiveArgs, success: result?.success !== false, step, runId },
+          postLifecycleHooks,
+          agent.execution,
+          agent.config.workspaceDir || process.cwd()
+        );
+      }
+      if (
+        postLifecycleHooks?.OnEdit?.length &&
+        result?.success !== false &&
+        (tc.name === 'write_file' || tc.name === 'patch_file')
+      ) {
+        await runDeclarativeHooks(
+          'OnEdit',
+          { toolName: tc.name, args: effectiveArgs, path: String(result?.path || effectiveArgs?.path || ''), step, runId },
+          postLifecycleHooks,
+          agent.execution,
+          agent.config.workspaceDir || process.cwd()
+        );
+      }
     } catch (execErr: any) {
       if (canSelfHeal('tool_failure')) {
         const failureCause = agent.systemOne?.isConfigured?.()

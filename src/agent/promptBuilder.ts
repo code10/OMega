@@ -1,8 +1,87 @@
+import fs from 'node:fs';
 import os from 'node:os';
+import path from 'node:path';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('OMAgent:Prompt');
 const STATIC_HOST_INFO = `Host: ${os.platform()} (${os.arch()}), CPUs: ${os.cpus().length}`;
+
+/**
+ * Auto-discover project-level instruction files from OMega and other popular coding agents
+ * (AGENTS.md, CLAUDE.md, .cursorrules, .cursor/rules/*, .github/copilot-instructions.md, .omega/rules/*).
+ * Loaded into the static system prompt prefix so it stays KV prompt-cache hot.
+ */
+export function discoverProjectInstructions(
+  workspaceDir: string,
+  maxChars = 6000
+): { sources: string[]; content: string } {
+  if (!workspaceDir || !fs.existsSync(workspaceDir)) {
+    return { sources: [], content: '' };
+  }
+
+  const candidateFiles: Array<{ rel: string; abs: string }> = [];
+  const singleFiles = [
+    'AGENTS.md',
+    'CLAUDE.md',
+    '.github/copilot-instructions.md',
+    '.cursorrules'
+  ];
+  for (const rel of singleFiles) {
+    const abs = path.join(workspaceDir, rel);
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      candidateFiles.push({ rel, abs });
+    }
+  }
+
+  const ruleDirs = ['.omega/rules', '.cursor/rules'];
+  for (const dirRel of ruleDirs) {
+    const dirAbs = path.join(workspaceDir, dirRel);
+    if (fs.existsSync(dirAbs) && fs.statSync(dirAbs).isDirectory()) {
+      try {
+        const entries = fs.readdirSync(dirAbs).sort();
+        for (const name of entries) {
+          if (!/\.(md|mdc|txt)$/i.test(name)) continue;
+          const abs = path.join(dirAbs, name);
+          if (fs.statSync(abs).isFile()) {
+            candidateFiles.push({ rel: `${dirRel}/${name}`, abs });
+          }
+        }
+      } catch {
+        // ignore unreadable rule directory
+      }
+    }
+  }
+
+  if (candidateFiles.length === 0) {
+    return { sources: [], content: '' };
+  }
+
+  const sources: string[] = [];
+  const chunks: string[] = [];
+  let remaining = Math.max(500, maxChars);
+
+  for (const { rel, abs } of candidateFiles) {
+    if (remaining <= 80) break;
+    try {
+      const raw = fs.readFileSync(abs, 'utf8').trim();
+      if (!raw) continue;
+      const slice = raw.length > remaining ? `${raw.slice(0, remaining)}\n...[truncated]` : raw;
+      sources.push(rel);
+      chunks.push(`### ${rel}\n${slice}`);
+      remaining -= slice.length + rel.length + 12;
+    } catch {
+      // ignore unreadable file
+    }
+  }
+
+  if (chunks.length === 0) {
+    return { sources: [], content: '' };
+  }
+  return {
+    sources,
+    content: `\n\n<PROJECT_INSTRUCTIONS sources="${sources.join(', ')}">\n${chunks.join('\n\n')}\n</PROJECT_INSTRUCTIONS>`
+  };
+}
 
 /**
  * Retrieve semantic memory recall context for a query.
@@ -56,6 +135,11 @@ export function buildPromptParts(
       workflows.map((s) => `- ${s.name}: ${s.description}${s.triggers?.length ? ` [Triggers: ${s.triggers.join(', ')}]` : ''}`).join('\n')
     : '';
 
+  const workspaceDir = agent.config.workspaceDir || process.cwd();
+  const projectInstructions = agent.config.loadProjectInstructions === false
+    ? { sources: [], content: '' }
+    : discoverProjectInstructions(workspaceDir, Number(agent.config.maxProjectInstructionChars || 6000));
+
   const staticSystemPrompt = `${agent.config.systemPrompt}
 
 Current System Environment:
@@ -69,7 +153,7 @@ Operating Directives (Intelligence, Speed, Concision):
 2. Concise Communication: Lead with the answer or result. Omit conversational filler, preambles, and repetition. Keep intermediate tool intent notes to one short sentence.
 3. Adaptive Recovery: Never repeat an identical failing tool call; inspect the error, pivot strategy immediately, or report the root cause.
 4. Persistent Knowledge: Use 'save_memory' to store high-value user preferences, architecture decisions, and key facts.
-5. Runtime Identity: Active provider '${agent.config.provider}', model '${agent.config.model}'. Never claim to switch providers/models via 'save_memory' (handled exclusively by '/provider', '/model', '/cloud', '/local').`;
+5. Runtime Identity: Active provider '${agent.config.provider}', model '${agent.config.model}'. Never claim to switch providers/models via 'save_memory' (handled exclusively by '/provider', '/model', '/cloud', '/local').${projectInstructions.content}`;
 
   const dynamicContext = `${memoryContext}${recallContext}`.trim();
   return { staticSystemPrompt, dynamicContext };

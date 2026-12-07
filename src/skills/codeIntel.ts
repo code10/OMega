@@ -537,6 +537,295 @@ export async function getFileDiagnostics(
   }));
 }
 
+interface CachedFileParse {
+  mtimeMs: number;
+  size: number;
+  symbols: string[];
+  imports: string[];
+}
+
+const repoMapIndexCache = new Map<string, Map<string, CachedFileParse>>();
+const REPO_MAP_DISK_SCHEMA_VERSION = 1;
+
+export function clearRepoMapMemoryCache(): void {
+  repoMapIndexCache.clear();
+}
+
+function loadRepoMapDiskCache(targetDir: string): Map<string, CachedFileParse> {
+  const map = new Map<string, CachedFileParse>();
+  try {
+    const cacheFile = path.join(targetDir, '.omega', 'index.json');
+    if (!fs.existsSync(cacheFile)) return map;
+    const parsed = JSON.parse(fs.readFileSync(cacheFile, 'utf8'));
+    if (parsed?.version !== REPO_MAP_DISK_SCHEMA_VERSION || !parsed.files || typeof parsed.files !== 'object') {
+      return map;
+    }
+    for (const [rel, entry] of Object.entries(parsed.files as Record<string, any>)) {
+      if (
+        entry &&
+        typeof entry.mtimeMs === 'number' &&
+        typeof entry.size === 'number' &&
+        Array.isArray(entry.symbols) &&
+        Array.isArray(entry.imports)
+      ) {
+        map.set(rel, {
+          mtimeMs: entry.mtimeMs,
+          size: entry.size,
+          symbols: entry.symbols,
+          imports: entry.imports
+        });
+      }
+    }
+  } catch {
+    // non-fatal corrupted/unreadable disk cache
+  }
+  return map;
+}
+
+function saveRepoMapDiskCache(targetDir: string, dirCache: Map<string, CachedFileParse>): void {
+  try {
+    const omegaDir = path.join(targetDir, '.omega');
+    fs.mkdirSync(omegaDir, { recursive: true });
+    const filesObj: Record<string, CachedFileParse> = {};
+    for (const [k, v] of dirCache.entries()) {
+      filesObj[k] = v;
+    }
+    const cacheFile = path.join(omegaDir, 'index.json');
+    const tmpFile = `${cacheFile}.tmp.${process.pid}`;
+    fs.writeFileSync(
+      tmpFile,
+      JSON.stringify({ version: REPO_MAP_DISK_SCHEMA_VERSION, updatedAt: new Date().toISOString(), files: filesObj }),
+      'utf8'
+    );
+    fs.renameSync(tmpFile, cacheFile);
+  } catch {
+    // non-fatal if workspace is read-only
+  }
+}
+
+export interface IncrementalRepoMapResult {
+  success: true;
+  totalScanned: number;
+  returnedFiles: number;
+  cacheHits: number;
+  reparsedFiles: number;
+  files: Array<{ file: string; inboundRefs: number; symbols: string[] }>;
+  map: string;
+}
+
+function extractSymbolsAndImports(text: string, ext: string): { symbols: string[]; imports: string[] } {
+  const symbols: string[] = [];
+  const imports: string[] = [];
+  const addSym = (s: string) => {
+    if (s && !symbols.includes(s)) symbols.push(s);
+  };
+
+  if (ext === '.py') {
+    for (const m of text.matchAll(/^(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
+      if (!m[1].startsWith('_')) addSym(m[1]);
+    }
+    for (const m of text.matchAll(/^(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm)) {
+      imports.push((m[1] || m[2] || '').replace(/\./g, '/'));
+    }
+  } else if (ext === '.go') {
+    for (const m of text.matchAll(/^func\s+(?:\([^)]*\)\s*)?([A-Z][A-Za-z0-9_]*)|^type\s+([A-Z][A-Za-z0-9_]*)/gm)) {
+      addSym(m[1] || m[2]);
+    }
+    for (const m of text.matchAll(/"([^"]+)"/g)) {
+      if (m[1].includes('/')) imports.push(m[1]);
+    }
+  } else if (ext === '.rs') {
+    for (const m of text.matchAll(/^pub\s+(?:async\s+)?(?:fn|struct|enum|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
+      addSym(m[1]);
+    }
+    for (const m of text.matchAll(/^(?:use|mod)\s+([\w:]+)/gm)) {
+      imports.push(m[1].replace(/::/g, '/'));
+    }
+  } else {
+    // TS / JS / C++
+    for (const m of text.matchAll(/export\s+(?:default\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
+      addSym(m[1]);
+    }
+    for (const m of text.matchAll(/(?:import\s+[\s\S]*?\s+from\s+|require\s*\(\s*)['"]([^'"]+)['"]/g)) {
+      imports.push(m[1]);
+    }
+  }
+  return { symbols, imports };
+}
+
+/**
+ * Incrementally build a dependency-ranked structural repo map.
+ * Caches parsed symbols/imports per file keyed by (mtimeMs, size) so unchanged files
+ * are never re-read or re-parsed across calls or turns.
+ */
+export async function buildIncrementalRepoMap(
+  targetDir: string,
+  backend: ExecutionBackend = defaultLocalExecutionBackend,
+  options: { maxFiles?: number; maxSymbolsPerFile?: number; focusFiles?: string[]; persistCache?: boolean } = {}
+): Promise<IncrementalRepoMapResult> {
+  const maxFiles = options.maxFiles ?? 40;
+  const maxSymbolsPerFile = options.maxSymbolsPerFile ?? 12;
+  const focusFiles = options.focusFiles ?? [];
+  const persistCache = options.persistCache !== false && backend.name === 'local';
+
+  const IGNORED = new Set([
+    'node_modules', '.git', 'dist', 'build', '.next', '.nuxt', '.cache',
+    '.om_snapshots', '.om-worktrees', '.om_worktrees', 'offload_cache', 'coverage', '__pycache__', '.venv', 'target'
+  ]);
+  const MAP_EXT_RE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs|c|h|cc|cpp|hpp)$/i;
+  const MAX_SCAN_FILES = 600;
+  const MAX_FILE_BYTES = 512 * 1024;
+
+  const scannedFiles: string[] = [];
+  async function walk(cur: string) {
+    if (scannedFiles.length >= MAX_SCAN_FILES) return;
+    let entries;
+    try {
+      entries = await backend.readdir(cur);
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      if (scannedFiles.length >= MAX_SCAN_FILES) break;
+      if (IGNORED.has(entry.name) || entry.name.startsWith('.')) continue;
+      const full = path.join(cur, entry.name);
+      if (entry.isDirectory) {
+        await walk(full);
+      } else if (entry.isFile && MAP_EXT_RE.test(entry.name)) {
+        scannedFiles.push(full);
+      }
+    }
+  }
+
+  await walk(targetDir);
+
+  const cacheKey = `${backend.name}:${path.resolve(targetDir).toLowerCase()}`;
+  let dirCache = repoMapIndexCache.get(cacheKey);
+  if (!dirCache) {
+    dirCache = persistCache ? loadRepoMapDiskCache(targetDir) : new Map<string, CachedFileParse>();
+    repoMapIndexCache.set(cacheKey, dirCache);
+  }
+
+  interface FileMapNode {
+    relPath: string;
+    symbols: string[];
+    imports: string[];
+    inboundRefs: number;
+  }
+
+  const nodes = new Map<string, FileMapNode>();
+  const stemIndex = new Map<string, string[]>();
+  const seenRelPaths = new Set<string>();
+  let cacheHits = 0;
+  let reparsedFiles = 0;
+
+  for (const full of scannedFiles) {
+    try {
+      const stat = await backend.stat(full);
+      if (stat.size > MAX_FILE_BYTES) continue;
+      const relPath = path.relative(targetDir, full).replace(/\\/g, '/');
+      seenRelPaths.add(relPath);
+
+      const cached = dirCache.get(relPath);
+      let symbols: string[];
+      let imports: string[];
+      if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+        symbols = cached.symbols;
+        imports = cached.imports;
+        cacheHits++;
+      } else {
+        const text = await backend.readFile(full, 'utf8');
+        const ext = path.extname(full).toLowerCase();
+        const extracted = extractSymbolsAndImports(text, ext);
+        symbols = extracted.symbols;
+        imports = extracted.imports;
+        dirCache.set(relPath, { mtimeMs: stat.mtimeMs, size: stat.size, symbols, imports });
+        reparsedFiles++;
+      }
+
+      nodes.set(relPath, { relPath, symbols, imports, inboundRefs: 0 });
+
+      const noExt = relPath.replace(/\.[^.]+$/, '');
+      const base = path.basename(noExt);
+      for (const key of [noExt, base]) {
+        const arr = stemIndex.get(key) || [];
+        arr.push(relPath);
+        stemIndex.set(key, arr);
+      }
+    } catch {
+      // skip unreadable file
+    }
+  }
+
+  // Prune deleted files from incremental cache
+  let pruned = 0;
+  for (const cachedRel of Array.from(dirCache.keys())) {
+    if (!seenRelPaths.has(cachedRel)) {
+      dirCache.delete(cachedRel);
+      pruned++;
+    }
+  }
+
+  if (persistCache && (reparsedFiles > 0 || pruned > 0)) {
+    saveRepoMapDiskCache(targetDir, dirCache);
+  }
+
+  // Compute inbound dependency counts across local relative/module imports
+  for (const node of nodes.values()) {
+    const fromDir = path.posix.dirname(node.relPath);
+    for (const imp of node.imports) {
+      if (imp.startsWith('.')) {
+        const normalized = path.posix.normalize(path.posix.join(fromDir, imp)).replace(/\.(js|ts|mjs|cjs)$/, '');
+        const targets = stemIndex.get(normalized) || stemIndex.get(`${normalized}/index`) || [];
+        for (const t of targets) {
+          const targetNode = nodes.get(t);
+          if (targetNode && t !== node.relPath) targetNode.inboundRefs++;
+        }
+      } else {
+        const tail = imp.split('/').pop() || '';
+        const targets = stemIndex.get(tail) || [];
+        if (targets.length === 1 && targets[0] !== node.relPath) {
+          const targetNode = nodes.get(targets[0]);
+          if (targetNode) targetNode.inboundRefs++;
+        }
+      }
+    }
+  }
+
+  const focusSet = new Set(focusFiles.map((f) => String(f).replace(/\\/g, '/')));
+  const ranked = Array.from(nodes.values())
+    .sort((a, b) => {
+      const aFocus = focusSet.has(a.relPath) ? 1 : 0;
+      const bFocus = focusSet.has(b.relPath) ? 1 : 0;
+      if (aFocus !== bFocus) return bFocus - aFocus;
+      if (b.inboundRefs !== a.inboundRefs) return b.inboundRefs - a.inboundRefs;
+      return b.symbols.length - a.symbols.length;
+    })
+    .slice(0, Math.max(1, maxFiles));
+
+  const mapText = ranked
+    .map((n) => {
+      const syms = n.symbols.slice(0, maxSymbolsPerFile).join(', ');
+      const rankTag = n.inboundRefs > 0 ? ` [refs:${n.inboundRefs}]` : '';
+      return `${n.relPath}${rankTag}${syms ? `: ${syms}` : ''}`;
+    })
+    .join('\n');
+
+  return {
+    success: true,
+    totalScanned: nodes.size,
+    returnedFiles: ranked.length,
+    cacheHits,
+    reparsedFiles,
+    files: ranked.map((n) => ({
+      file: n.relPath,
+      inboundRefs: n.inboundRefs,
+      symbols: n.symbols.slice(0, maxSymbolsPerFile)
+    })),
+    map: mapText
+  };
+}
+
 export const codeIntelSkills = [
   {
     name: 'file_outline',
@@ -849,160 +1138,190 @@ export const codeIntelSkills = [
         return { success: false, error: `Directory not found: ${dir}` };
       }
 
-      const IGNORED = new Set([
-        'node_modules', '.git', 'dist', 'build', '.next', '.nuxt', '.cache',
-        '.om_snapshots', '.om-worktrees', '.om_worktrees', 'coverage', '__pycache__', '.venv', 'target'
-      ]);
-      const MAP_EXT_RE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|go|rs|c|h|cc|cpp|hpp)$/i;
-      const MAX_SCAN_FILES = 600;
-      const MAX_FILE_BYTES = 512 * 1024;
+      return buildIncrementalRepoMap(targetDir, backend, { maxFiles, maxSymbolsPerFile, focusFiles });
+    }
+  },
+  {
+    name: 'search_code',
+    description: 'Hybrid semantic + BM25 codebase search using the incremental symbol index and local embeddings (when available) to find relevant files and code snippets by concept or symbol.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Natural-language concept, symbol name, or code query' },
+        dir: { type: 'string', description: 'Optional subdirectory to search (defaults to workspace root)' },
+        maxResults: { type: 'number', description: 'Maximum ranked results to return (default: 10)' }
+      },
+      required: ['query']
+    },
+    execute: async (
+      { query, dir = '.', maxResults = 10 }: { query: string; dir?: string; maxResults?: number },
+      context: SkillContext = {}
+    ) => {
+      const workspaceDir = context.config?.workspaceDir || process.cwd();
+      const backend = getExecutionBackend(context);
+      let targetDir: string;
+      try {
+        targetDir = resolveSafePath(dir, workspaceDir, context);
+      } catch (err: any) {
+        return { success: false, error: err.message };
+      }
+      if (!(await backend.exists(targetDir))) {
+        return { success: false, error: `Directory not found: ${dir}` };
+      }
 
-      const scannedFiles: string[] = [];
-      async function walk(cur: string) {
-        if (scannedFiles.length >= MAX_SCAN_FILES) return;
-        let entries;
+      const tokenize = (s: string): string[] =>
+        s
+          .replace(/([a-z])([A-Z])/g, '$1 $2')
+          .toLowerCase()
+          .split(/[^a-z0-9_]+/)
+          .filter((t) => t.length >= 2);
+
+      const queryTerms = tokenize(query);
+      if (queryTerms.length === 0) {
+        return { success: false, error: 'Query must contain at least one searchable term.' };
+      }
+
+      const repoMap = await buildIncrementalRepoMap(targetDir, backend, { maxFiles: 300, maxSymbolsPerFile: 30 });
+      if (repoMap.files.length === 0) {
+        return { success: true, query, mode: 'bm25', count: 0, results: [] };
+      }
+
+      // Compute BM25 scores over (file path + exported symbols + lightweight snippet scan)
+      const docs = repoMap.files.map((f) => {
+        const docText = `${f.file} ${f.symbols.join(' ')}`;
+        const tokens = tokenize(docText);
+        const tf = new Map<string, number>();
+        for (const t of tokens) tf.set(t, (tf.get(t) || 0) + 1);
+        return { ...f, docText, tokens, tf };
+      });
+
+      const N = docs.length;
+      const avgDl = docs.reduce((acc, d) => acc + d.tokens.length, 0) / Math.max(1, N);
+      const df = new Map<string, number>();
+      for (const term of new Set(queryTerms)) {
+        let count = 0;
+        for (const d of docs) {
+          if (d.tf.has(term) || d.docText.toLowerCase().includes(term)) count++;
+        }
+        df.set(term, count);
+      }
+
+      const k1 = 1.5;
+      const b = 0.75;
+      const bm25Scores = docs.map((d) => {
+        let score = 0;
+        const lowerFile = d.file.toLowerCase();
+        const lowerSyms = d.symbols.join(' ').toLowerCase();
+        for (const term of queryTerms) {
+          const n = df.get(term) || 0;
+          const idf = Math.log(1 + (N - n + 0.5) / (n + 0.5));
+          const freq = d.tf.get(term) || (d.docText.toLowerCase().includes(term) ? 1 : 0);
+          if (freq > 0) {
+            score += idf * ((freq * (k1 + 1)) / (freq + k1 * (1 - b + (b * d.tokens.length) / Math.max(1, avgDl))));
+          }
+          if (lowerFile.includes(term)) score += 1.2;
+          if (lowerSyms.includes(term)) score += 1.8;
+        }
+        return score;
+      });
+
+      // Optional local semantic embedding rerank via shared EmbeddingService (RRF fusion)
+      let semanticScores: number[] | null = null;
+      const embService = (context.agent as any)?.embeddingService;
+      if (embService && typeof embService.embedMany === 'function') {
         try {
-          entries = await backend.readdir(cur);
-        } catch {
-          return;
-        }
-        for (const entry of entries) {
-          if (scannedFiles.length >= MAX_SCAN_FILES) break;
-          if (IGNORED.has(entry.name) || entry.name.startsWith('.')) continue;
-          const full = path.join(cur, entry.name);
-          if (entry.isDirectory) {
-            await walk(full);
-          } else if (entry.isFile && MAP_EXT_RE.test(entry.name)) {
-            scannedFiles.push(full);
-          }
-        }
-      }
-
-      await walk(targetDir);
-
-      interface FileMapNode {
-        relPath: string;
-        symbols: string[];
-        imports: string[];
-        inboundRefs: number;
-      }
-
-      const nodes = new Map<string, FileMapNode>();
-      const stemIndex = new Map<string, string[]>();
-
-      const extractSymbolsAndImports = (text: string, ext: string): { symbols: string[]; imports: string[] } => {
-        const symbols: string[] = [];
-        const imports: string[] = [];
-        const addSym = (s: string) => {
-          if (s && !symbols.includes(s)) symbols.push(s);
-        };
-
-        if (ext === '.py') {
-          for (const m of text.matchAll(/^(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
-            if (!m[1].startsWith('_')) addSym(m[1]);
-          }
-          for (const m of text.matchAll(/^(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm)) {
-            imports.push((m[1] || m[2] || '').replace(/\./g, '/'));
-          }
-        } else if (ext === '.go') {
-          for (const m of text.matchAll(/^func\s+(?:\([^)]*\)\s*)?([A-Z][A-Za-z0-9_]*)|^type\s+([A-Z][A-Za-z0-9_]*)/gm)) {
-            addSym(m[1] || m[2]);
-          }
-          for (const m of text.matchAll(/"([^"]+)"/g)) {
-            if (m[1].includes('/')) imports.push(m[1]);
-          }
-        } else if (ext === '.rs') {
-          for (const m of text.matchAll(/^pub\s+(?:async\s+)?(?:fn|struct|enum|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
-            addSym(m[1]);
-          }
-          for (const m of text.matchAll(/^(?:use|mod)\s+([\w:]+)/gm)) {
-            imports.push(m[1].replace(/::/g, '/'));
-          }
-        } else {
-          // TS / JS / C++
-          for (const m of text.matchAll(/export\s+(?:default\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
-            addSym(m[1]);
-          }
-          for (const m of text.matchAll(/(?:import\s+[\s\S]*?\s+from\s+|require\s*\(\s*)['"]([^'"]+)['"]/g)) {
-            imports.push(m[1]);
-          }
-        }
-        return { symbols, imports };
-      };
-
-      for (const full of scannedFiles) {
-        try {
-          const stat = await backend.stat(full);
-          if (stat.size > MAX_FILE_BYTES) continue;
-          const text = await backend.readFile(full, 'utf8');
-          const relPath = path.relative(targetDir, full).replace(/\\/g, '/');
-          const ext = path.extname(full).toLowerCase();
-          const { symbols, imports } = extractSymbolsAndImports(text, ext);
-          nodes.set(relPath, { relPath, symbols, imports, inboundRefs: 0 });
-
-          const noExt = relPath.replace(/\.[^.]+$/, '');
-          const base = path.basename(noExt);
-          for (const key of [noExt, base]) {
-            const arr = stemIndex.get(key) || [];
-            arr.push(relPath);
-            stemIndex.set(key, arr);
-          }
-        } catch {
-          // skip unreadable file
-        }
-      }
-
-      // Compute inbound dependency counts across local relative/module imports
-      for (const node of nodes.values()) {
-        const fromDir = path.posix.dirname(node.relPath);
-        for (const imp of node.imports) {
-          if (imp.startsWith('.')) {
-            const normalized = path.posix.normalize(path.posix.join(fromDir, imp)).replace(/\.(js|ts|mjs|cjs)$/, '');
-            const targets = stemIndex.get(normalized) || stemIndex.get(`${normalized}/index`) || [];
-            for (const t of targets) {
-              const targetNode = nodes.get(t);
-              if (targetNode && t !== node.relPath) targetNode.inboundRefs++;
-            }
-          } else {
-            const tail = imp.split('/').pop() || '';
-            const targets = stemIndex.get(tail) || [];
-            if (targets.length === 1 && targets[0] !== node.relPath) {
-              const targetNode = nodes.get(targets[0]);
-              if (targetNode) targetNode.inboundRefs++;
+          const topCandidates = docs
+            .map((d, idx) => ({ idx, text: d.docText.slice(0, 400) }))
+            .slice(0, 60);
+          const vectors = await embService.embedMany([query, ...topCandidates.map((c) => c.text)]);
+          if (Array.isArray(vectors) && vectors.length === topCandidates.length + 1 && Array.isArray(vectors[0])) {
+            const qVec = vectors[0] as number[];
+            const cosine = (a: number[], bVec: number[]) => {
+              let dot = 0;
+              let na = 0;
+              let nb = 0;
+              for (let i = 0; i < Math.min(a.length, bVec.length); i++) {
+                dot += a[i] * bVec[i];
+                na += a[i] * a[i];
+                nb += bVec[i] * bVec[i];
+              }
+              const denom = Math.sqrt(na) * Math.sqrt(nb);
+              return denom > 0 ? dot / denom : 0;
+            };
+            semanticScores = Array.from({ length: docs.length }, () => 0);
+            for (let i = 0; i < topCandidates.length; i++) {
+              const v = vectors[i + 1];
+              if (Array.isArray(v)) {
+                semanticScores[topCandidates[i].idx] = cosine(qVec, v);
+              }
             }
           }
+        } catch {
+          semanticScores = null;
         }
       }
 
-      const focusSet = new Set(focusFiles.map((f) => String(f).replace(/\\/g, '/')));
-      const ranked = Array.from(nodes.values())
-        .sort((a, b) => {
-          const aFocus = focusSet.has(a.relPath) ? 1 : 0;
-          const bFocus = focusSet.has(b.relPath) ? 1 : 0;
-          if (aFocus !== bFocus) return bFocus - aFocus;
-          if (b.inboundRefs !== a.inboundRefs) return b.inboundRefs - a.inboundRefs;
-          return b.symbols.length - a.symbols.length;
-        })
-        .slice(0, Math.max(1, maxFiles));
+      // Rank via Reciprocal Rank Fusion (RRF)
+      const bm25Order = docs.map((_, i) => i).sort((a, bIdx) => bm25Scores[bIdx] - bm25Scores[a]);
+      const bm25Rank = new Map<number, number>();
+      bm25Order.forEach((docIdx, r) => bm25Rank.set(docIdx, r + 1));
 
-      const mapText = ranked
-        .map((n) => {
-          const syms = n.symbols.slice(0, maxSymbolsPerFile).join(', ');
-          const rankTag = n.inboundRefs > 0 ? ` [refs:${n.inboundRefs}]` : '';
-          return `${n.relPath}${rankTag}${syms ? `: ${syms}` : ''}`;
+      const semRank = new Map<number, number>();
+      if (semanticScores) {
+        const semOrder = docs.map((_, i) => i).sort((a, bIdx) => semanticScores![bIdx] - semanticScores![a]);
+        semOrder.forEach((docIdx, r) => semRank.set(docIdx, r + 1));
+      }
+
+      const RRF_K = 60;
+      const scored = docs
+        .map((d, idx) => {
+          const bScore = bm25Scores[idx];
+          const sScore = semanticScores ? semanticScores[idx] : 0;
+          let rrf = 0;
+          if (bScore > 0) rrf += 1 / (RRF_K + (bm25Rank.get(idx) || N));
+          if (semanticScores && sScore > 0.15) rrf += 1 / (RRF_K + (semRank.get(idx) || N));
+          if (rrf > 0 && d.inboundRefs > 0) rrf += Math.min(0.005, d.inboundRefs * 0.0005);
+          return { doc: d, bm25: Number(bScore.toFixed(3)), semantic: Number(sScore.toFixed(3)), rrf: Number(rrf.toFixed(5)) };
         })
-        .join('\n');
+        .filter((x) => x.rrf > 0)
+        .sort((a, bItem) => bItem.rrf - a.rrf)
+        .slice(0, Math.max(1, Number(maxResults) || 10));
+
+      // Extract matching line snippets for top results
+      const results = await Promise.all(
+        scored.map(async (item) => {
+          const fullPath = path.join(targetDir, item.doc.file);
+          const snippets: Array<{ line: number; content: string }> = [];
+          try {
+            const text = await backend.readFile(fullPath, 'utf8');
+            const lines = text.split('\n');
+            for (let i = 0; i < lines.length && snippets.length < 3; i++) {
+              const lower = lines[i].toLowerCase();
+              if (queryTerms.some((t) => lower.includes(t))) {
+                snippets.push({ line: i + 1, content: lines[i].trim().slice(0, 140) });
+              }
+            }
+          } catch {
+            // ignore snippet read error
+          }
+          return {
+            file: item.doc.file,
+            symbols: item.doc.symbols.slice(0, 10),
+            inboundRefs: item.doc.inboundRefs,
+            score: item.rrf,
+            bm25: item.bm25,
+            ...(semanticScores ? { semantic: item.semantic } : {}),
+            snippets
+          };
+        })
+      );
 
       return {
         success: true,
-        totalScanned: nodes.size,
-        returnedFiles: ranked.length,
-        files: ranked.map((n) => ({
-          file: n.relPath,
-          inboundRefs: n.inboundRefs,
-          symbols: n.symbols.slice(0, maxSymbolsPerFile)
-        })),
-        map: mapText
+        query,
+        mode: semanticScores ? 'hybrid-rrf' : 'bm25',
+        count: results.length,
+        results
       };
     }
   }

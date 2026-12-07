@@ -23,7 +23,7 @@ OMega is committed to maintaining a respectful, safe, and welcoming environment 
 
 ## Scope & Reporting
 
-This Code of Conduct applies across all OMega spaces—including GitHub issues, pull requests, discussions, and related channels—as well as any public setting where someone represents the project.
+This Code of Conduct applies across all OMega spaces — including GitHub issues, pull requests, discussions, and related channels — as well as any public setting where someone represents the project.
 
 To report a violation, email **s.saadabbas@gmail.com**. All reports are handled promptly, fairly, and confidentially.
 

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { BaseProvider } from './base.js';
 import { ModelService } from '../modelService.js';
 import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs } from '../utils/http.js';
@@ -6,6 +7,9 @@ export class GeminiProvider extends BaseProvider {
   apiKey?: string;
   timeoutMs: number;
   idleTimeoutMs: number;
+  autoContextCache: boolean;
+  contextCacheTtlSeconds: number;
+  _contextCacheMap: Map<string, { name: string; expiresAt: number }>;
 
   constructor(options: Record<string, any> = {}) {
     super({
@@ -16,12 +20,85 @@ export class GeminiProvider extends BaseProvider {
     this.apiKey = options.apiKey || process.env.GEMINI_API_KEY;
     this.timeoutMs = options.timeoutMs || 30000;
     this.idleTimeoutMs = options.idleTimeoutMs || 25000;
+    this.autoContextCache = Boolean(
+      options.autoContextCache ?? (process.env.OM_GEMINI_AUTO_CONTEXT_CACHE === '1')
+    );
+    this.contextCacheTtlSeconds = Math.max(60, Number(options.contextCacheTtlSeconds || 1800));
+    this._contextCacheMap = new Map();
     if (!this.apiKey) {
       console.warn('[GeminiProvider] Warning: GEMINI_API_KEY not set.');
     }
   }
 
-  async chat({ messages, tools, systemPrompt, dynamicContext, cachedContent, temperature = 0.2, effort, maxTokens, responseFormat, onToken, signal }: Record<string, any>): Promise<any> {
+  /**
+   * Create or reuse a Gemini explicit Context Cache (`POST /cachedContents`) for large static
+   * system prompts + tool schemas so repeated turns pay cached-token rates.
+   */
+  async ensureContextCache({
+    systemPrompt,
+    tools,
+    model,
+    minChars = 12000,
+    signal
+  }: {
+    systemPrompt?: string;
+    tools?: any[];
+    model?: string;
+    minChars?: number;
+    signal?: AbortSignal;
+  }): Promise<string | undefined> {
+    if (!this.apiKey) return undefined;
+    const cleanModel = (model || this.model || '').replace(/^models\//, '');
+    const toolsJson = Array.isArray(tools) && tools.length > 0 ? JSON.stringify(tools) : '';
+    const sysText = systemPrompt || '';
+    if (sysText.length + toolsJson.length < minChars) return undefined;
+
+    const key = crypto
+      .createHash('sha256')
+      .update(`${cleanModel}\0${sysText}\0${toolsJson}`)
+      .digest('hex');
+
+    const now = Date.now();
+    const existing = this._contextCacheMap.get(key);
+    if (existing && existing.expiresAt > now + 15000) {
+      return existing.name;
+    }
+
+    try {
+      const body: Record<string, any> = {
+        model: `models/${cleanModel}`,
+        ttl: `${this.contextCacheTtlSeconds}s`
+      };
+      if (sysText) body.systemInstruction = { parts: [{ text: sysText }] };
+      if (Array.isArray(tools) && tools.length > 0) body.tools = tools;
+
+      const res = await fetchWithTimeout(
+        `${this.baseUrl}/cachedContents?key=${this.apiKey}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+          ...(signal ? { signal } : {})
+        },
+        Math.min(this.timeoutMs, 10000)
+      );
+      if (!res.ok) return undefined;
+      const data: any = await res.json();
+      if (typeof data?.name === 'string' && data.name) {
+        const expMs = data.expireTime ? Date.parse(data.expireTime) : now + this.contextCacheTtlSeconds * 1000;
+        this._contextCacheMap.set(key, {
+          name: data.name,
+          expiresAt: Number.isFinite(expMs) ? expMs : now + this.contextCacheTtlSeconds * 1000
+        });
+        return data.name;
+      }
+    } catch {
+      // Non-fatal: fall back cleanly to normal request without explicit cache
+    }
+    return undefined;
+  }
+
+  async chat({ messages, tools, systemPrompt, dynamicContext, cachedContent, temperature = 0.2, effort, maxTokens, responseFormat, onToken, onToolCallReady, signal }: Record<string, any>): Promise<any> {
     if (!this.apiKey) {
       throw new Error('GEMINI_API_KEY environment variable is required for Gemini provider');
     }
@@ -111,9 +188,15 @@ export class GeminiProvider extends BaseProvider {
           : effort === 'high'
             ? 8192
             : (isFlashLite ? 1024 : 4096);
+    const resolvedCachedContent =
+      cachedContent ||
+      (this.autoContextCache
+        ? await this.ensureContextCache({ systemPrompt, tools, model: this.model, signal })
+        : undefined);
+
     const payload: Record<string, any> = {
       contents,
-      ...(cachedContent ? { cachedContent } : {}),
+      ...(resolvedCachedContent ? { cachedContent: resolvedCachedContent } : {}),
       generationConfig: {
         temperature,
         ...(supportsThinking && effort ? { thinkingConfig: { thinkingBudget } } : {}),
@@ -125,13 +208,13 @@ export class GeminiProvider extends BaseProvider {
       }
     };
 
-    if (systemPrompt && !cachedContent) {
+    if (systemPrompt && !resolvedCachedContent) {
       payload.systemInstruction = {
         parts: [{ text: systemPrompt }]
       };
     }
 
-    if (tools && tools.length > 0 && !cachedContent) {
+    if (tools && tools.length > 0 && !resolvedCachedContent) {
       payload.tools = tools;
     }
 
@@ -231,12 +314,16 @@ export class GeminiProvider extends BaseProvider {
             onToken(part.text);
           }
           if (part.functionCall) {
-            toolCalls.push({
+            const parsedTc = {
               id: `call_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
               name: part.functionCall.name,
               args: part.functionCall.args || {},
               thoughtSignature: part.thoughtSignature || part.thought_signature
-            });
+            };
+            toolCalls.push(parsedTc);
+            if (typeof onToolCallReady === 'function') {
+              try { onToolCallReady(parsedTc); } catch { /* non-fatal */ }
+            }
           }
         }
       }, { idleTimeoutMs: this.idleTimeoutMs, signal });

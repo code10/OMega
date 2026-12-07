@@ -7,7 +7,7 @@
 [![npm version](https://img.shields.io/npm/v/omega-harness.svg)](https://www.npmjs.com/package/omega-harness)
 [![Downloads](https://img.shields.io/npm/dt/omega-harness.svg?label=downloads&color=brightgreen)](https://www.npmjs.com/package/omega-harness)
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D20.19.0-brightgreen.svg)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/tests-231%20passed-success.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-254%20passed-success.svg)](tests/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](README.md)
 
@@ -103,20 +103,20 @@ HF_TOKEN=hf_... npx omega-harness run hf:google/gemma-4-31B-it --cloud
 
 | Area | What's Built In |
 | :--- | :--- |
-| **Multi-Model Routing** | Native **Ollama (`/api/chat`)**, **OpenAI**, **Anthropic**, **Gemini**, **OpenRouter**, **Hugging Face**, **DeepSeek**, **Kimi**, **Qwen**, **GLM**, **LM Studio**, **vLLM**, and zero-port local models — with latency/TTFT routing, circuit breakers, hedging, and RPM spillover. |
-| **IDE & Launcher Ready** | Native **ACP v1 (`--acp`)** for Zed/JetBrains, deterministic config layering (`~/.omega/config.json` → `./om.config.json` → env → CLI flags), `--json` mode, and 32k–128k+ context-window awareness. |
-| **Coding Toolset** | Filesystem, shell, persistent terminals, Git + isolated worktrees, TypeScript AST/LSP (`go_to_definition`, `find_references`, `get_diagnostics`), web search/fetch, Streamable HTTP MCP, desktop GUI, and PDF tools. |
-| **Safety & Sandboxing** | Native OS sandboxes (`bwrap` on Linux, `sandbox-exec` on macOS, Job Objects + restricted tokens on Windows), pluggable HITL approvals, secret redaction, SSRF protection, and pre-mutation rollback snapshots (`/undo`). |
-| **Swarms & Daemons** | Shared `HarnessRuntime`, worktree-isolated subagents & detached swarms, cron/watch/webhook `TriggerScheduler`, opt-in self-healing (`om heal`), and native 24/7 OS service install (`om service install`). |
-| **Memory & Observability** | Git-inspectable Markdown memory (`MEMORY.md`, daily journals), local vector search, SHA-256 hash-chained audit & cost ledger (`audit-ledger.jsonl`), and offline deterministic replay (`SessionReplay` + `OMEvalRunner`). |
+| **Multi-Model & Phase Routing** | Native **Ollama (`/api/chat`)**, **OpenAI (Chat + Responses API with `prompt_cache_key` & `previous_response_id`)**, **Anthropic (Prompt Caching)**, **Gemini (Auto Context Caching)**, **OpenRouter**, **Hugging Face**, **DeepSeek**, **Kimi**, **Qwen**, **GLM**, **LM Studio**, **vLLM**, and zero-port local models — with **phase-based routing** (`explore \| plan \| edit \| verify`), TTFT hedging, circuit breakers, and RPM spillover. |
+| **Speed & Token Efficiency** | **Mid-stream speculative `read_only` execution**, **parallel disjoint-path writes** with **batched end-of-turn diagnostics**, **immutable sorted tool prefixes** + deferred `search_tools`/`load_tool`, **lossless stale-read eviction**, **per-tool output offloading** (`offload_cache`), and zero-token `FastPathRouter`. |
+| **Coding, Editing & Indexing** | **Hashline anchored editing** (`read_file` / `patch_file`), `.gitignore`-aware `rg` search, **disk-persisted incremental repo-map** (`.omega/index.json`), **hybrid BM25 + local embedding `search_code`**, multi-language LSP (`go_to_definition`, `find_references`, `get_diagnostics`), persistent terminals, Git + worktrees, **CDP vision-annotated browser**, and PDF/Doc tools. |
+| **IDE, TUI & Ecosystem Ready** | Zero-dependency raw-mode **interactive `/diff` hunk reviewer** (`[a]`/`[r]`/`[j/k]`), live braille tool-tree spinner (`⚡spec`, `∥N`), context-gauge HUD, Tab `@file`/`@diff` autocomplete, `<50ms` lazy CLI & standalone binary builds (`npm run build:binary`), **ACP v1 (`--acp`)**, **MCP `2025-03-26`** (`roots`, `sampling`, `elicitation`, OAuth 2.1), and auto-discovery of `AGENTS.md`, `CLAUDE.md`, `.cursor/rules/*`, and `.omega/rules/*`. |
+| **Safety, Hooks & Sandboxing** | Native OS sandboxes (`bwrap` on Linux, `sandbox-exec` on macOS, Job Objects + restricted tokens on Windows), declarative **`lifecycleHooks`** (`PreToolUse`/`PostToolUse`/`OnEdit`), pluggable HITL approvals, secret redaction, SSRF protection, and pre-mutation rollback snapshots (`/undo`). |
+| **Swarms, Review & Observability** | Shared `HarnessRuntime`, **async background subagents** (`spawn_subagent`, `message_subagent`, `await_subagents`, `merge_subagent_worktree`), fresh-context **`review_diff`**, cron/watch/webhook `TriggerScheduler`, opt-in self-healing (`om heal`), Git-inspectable memory (`MEMORY.md`, `/learn`, `/spec`), SHA-256 hash-chained audit ledger, offline `SessionReplay`, and live SWE-bench scorecard publisher. |
 
 <details>
 <summary>Deep-dive architecture & runtime internals</summary>
 
 - **Shared `HarnessRuntime` (`src/runtime.ts`)**: Shares `OMMemory`, `ModelRouter`, `OMSystemOne`, `SkillRegistry`, `MCPManager`, `OMAuditLedger`, `WorktreePool`, `TriggerScheduler`, `FastPathRouter`, and `RunEventBus` across lightweight `OMAgent` sessions with zero cold-start duplication.
 - **Unified `ExecutionBackend` (`src/execution/`)**: Swap between `LocalExecutionBackend`, `DockerExecutionBackend`, and `SSHExecutionBackend` to route file, shell, terminal, Git, snapshot, and LSP tools uniformly.
-- **Unified `ToolExecutionPipeline` (`src/agent/toolPipeline.ts`)**: Centralizes System 1 tool shortlisting, side-effect classification (`read_only` / `write_path` / `side_effecting`), pluggable `ApprovalChannel` (Web SSE, CLI TTY, headless policy), rollback snapshots, and idempotent retries.
-- **Offline Replay & Evals (`src/replay.ts`, `src/eval.ts`)**: Export runs to portable `SessionTape` files, replay 100% offline via `ReplayProvider`, and detect regressions with `OMEvalRunner.compareBaseline()`.
+- **Unified `ToolExecutionPipeline` (`src/agent/toolPipeline.ts`)**: Centralizes declarative `lifecycleHooks`, side-effect classification (`read_only` / `write_path` / `side_effecting`), pluggable `ApprovalChannel` (Web SSE, CLI TTY, headless policy), rollback snapshots, parallel disjoint writes with batched diagnostics, and idempotent retries.
+- **Offline Replay & Live SWE-bench Evals (`src/replay.ts`, `src/eval.ts`, `scripts/run-swebench.js`)**: Export runs to portable `SessionTape` files, replay 100% offline via `ReplayProvider`, detect regressions with `OMEvalRunner.compareBaseline()`, and publish live Pass@1, median latency, cache-hit %, and \$/resolved task scorecards to [docs/BENCHMARKS.md](docs/BENCHMARKS.md).
 
 </details>
 
@@ -222,6 +222,9 @@ await agent.close();
 | `/provider [name] [model]` | View or switch active provider (`ollama`, `openrouter`, `openai`, `anthropic`, `gemini`, `local`, `lmstudio`, `vllm`). |
 | `/models [provider]` / `/model <name>` | List or switch models. |
 | `/cloud [model]` / `/local [model]` | Quickly switch between cloud and local inference. |
+| `/diff` | Launch the interactive hunk-by-hunk diff reviewer (`[a]` accept/stage, `[r]` reject/revert, `[j/k]` navigate). |
+| `/spec <goal>` / `/learn <rule>` | Scaffold a tracked `.omega/specs/` workflow, or persist a learned project convention to `.omega/rules/learned.md`. |
+| `/plan [on\|off]` / `/execute` | Toggle read-only Plan Mode or switch back to execution mode. |
 | `/skills` / `/memory` / `/journal` | Inspect loaded skills, `MEMORY.md`, or today's log. |
 | `/new` / `/clear` | Start a new session or clear context. |
 | `/undo [runId]` / `/fork <step>` | Rollback file-tool mutations from a run, or fork the session from a step. |
@@ -230,7 +233,7 @@ await agent.close();
 
 ---
 
-## Testing
+## Testing & Building
 
 ```bash
 npm test                     # Build + unit & integration suite
@@ -238,9 +241,11 @@ npm run check:types          # Strict TypeScript check (internal + public)
 npm run lint                 # Zero-warning oxlint check across src/
 npm run test:e2e             # Playwright UI E2E tests
 npm run benchmark            # Autonomous evaluation & benchmark suite
+npm run benchmark:swebench   # Live SWE-bench Lite runner + scorecard publisher
+npm run build:binary         # Compile standalone native binary (Bun / Node SEA)
 ```
 
-All 231 unit & integration tests pass using Node's built-in `node:test` runner across Linux, macOS, and Windows CI (`.github/workflows/ci.yml`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the benchmark scorecard.
+All 254 unit & integration tests pass using Node's built-in `node:test` runner across Linux, macOS, and Windows CI (`.github/workflows/ci.yml`). See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for the benchmark scorecard.
 
 ---
 

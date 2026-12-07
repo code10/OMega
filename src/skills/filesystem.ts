@@ -57,6 +57,28 @@ export function resolveSafePath(filePath: string, baseDir = process.cwd(), conte
 
 export const EXECUTABLE_SKILL_EXTENSIONS = ['.js', '.mjs', '.cjs', '.ts'] as const;
 
+/**
+ * Compute a compact 2-char hex content hash for a single source line (trimmed).
+ * Used for hashline anchored edits (`line:hash| content` -> `startAnchor`/`endAnchor`).
+ */
+export function computeLineHash(line: string): string {
+  const s = line.replace(/\r$/, '').trim();
+  let h = 2166136261;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) & 0xff).toString(16).padStart(2, '0');
+}
+
+function parseLineAnchor(anchor: string): { line: number; hash: string } | null {
+  const m = /^(\d+):([0-9a-fA-F]{2})$/.exec(String(anchor || '').trim());
+  if (!m) return null;
+  const line = Number(m[1]);
+  if (!Number.isInteger(line) || line < 1) return null;
+  return { line, hash: m[2].toLowerCase() };
+}
+
 export function isExecutableSkillFilename(filename: string): boolean {
   const lower = String(filename || '').toLowerCase();
   return EXECUTABLE_SKILL_EXTENSIONS.some((ext) => lower.endsWith(ext));
@@ -101,11 +123,15 @@ export const filesystemSkills = [
       properties: {
         path: { type: 'string', description: 'Path to the file to read' },
         startLine: { type: 'number', description: 'Optional 1-based start line number' },
-        endLine: { type: 'number', description: 'Optional 1-based end line number' }
+        endLine: { type: 'number', description: 'Optional 1-based end line number' },
+        hashlines: { type: 'boolean', description: 'Include 2-char content hashes per line (e.g. "12:a3| code") for anchored patch_file edits' }
       },
       required: ['path']
     },
-    execute: async ({ path: filePath, startLine, endLine }: { path: string; startLine?: number; endLine?: number }, context: SkillContext = {}) => {
+    execute: async ({ path: filePath, startLine, endLine, hashlines }: { path: string; startLine?: number; endLine?: number; hashlines?: boolean }, context: SkillContext = {}) => {
+      const useHashlines = hashlines ?? Boolean((context.config as Record<string, any> | undefined)?.hashlineEdits);
+      const formatLine = (lineNum: number, lineText: string) =>
+        useHashlines ? `${lineNum}:${computeLineHash(lineText)}| ${lineText}` : `${lineNum}: ${lineText}`;
       const backend = getExecutionBackend(context);
       let target;
       try {
@@ -128,12 +154,13 @@ export const filesystemSkills = [
       if (startLine !== undefined || endLine !== undefined) {
         const s = Math.max(1, startLine || 1);
         const e = Math.min(lines.length, endLine || lines.length);
-        const sliced = lines.slice(s - 1, e).map((l, i) => `${s + i}: ${l}`).join('\n');
+        const sliced = lines.slice(s - 1, e).map((l, i) => formatLine(s + i, l)).join('\n');
         return {
           success: true,
           path: target,
           totalLines: lines.length,
           displayedLines: `${s}-${e}`,
+          ...(useHashlines ? { hashlines: true } : {}),
           content: sliced
         };
       }
@@ -146,7 +173,7 @@ export const filesystemSkills = [
       let lastLine = 0;
 
       for (let i = 0; i < lines.length; i++) {
-        const formatted = `${i + 1}: ${lines[i]}`;
+        const formatted = formatLine(i + 1, lines[i]);
         const lineBytes = Buffer.byteLength(formatted, 'utf8') + (i > 0 ? 1 : 0);
         if (totalBytes + lineBytes > MAX_BYTES && numberedLines.length > 0) {
           truncated = true;
@@ -164,6 +191,7 @@ export const filesystemSkills = [
           path: target,
           totalLines: lines.length,
           displayedLines: `1-${lastLine}`,
+          ...(useHashlines ? { hashlines: true } : {}),
           truncated: true,
           content: numberedContent + `\n\n... [Content truncated at ${MAX_BYTES} bytes (line ${lastLine}/${lines.length}). Use startLine/endLine to view more]`
         };
@@ -174,6 +202,7 @@ export const filesystemSkills = [
         path: target,
         totalLines: lines.length,
         displayedLines: `1-${lines.length}`,
+        ...(useHashlines ? { hashlines: true } : {}),
         content: numberedContent
       };
     }
@@ -206,14 +235,16 @@ export const filesystemSkills = [
       }
 
       await backend.writeFile(target, content, 'utf8');
-      const diagnostics = await getFileDiagnostics(
-        target,
-        context.config?.workspaceDir || process.cwd(),
-        10,
-        undefined,
-        undefined,
-        (context.agent as { runtime?: { lspManager?: any } } | undefined)?.runtime?.lspManager
-      );
+      const diagnostics = context.deferDiagnostics
+        ? []
+        : await getFileDiagnostics(
+            target,
+            context.config?.workspaceDir || process.cwd(),
+            10,
+            undefined,
+            undefined,
+            (context.agent as { runtime?: { lspManager?: any } } | undefined)?.runtime?.lspManager
+          );
       return {
         success: true,
         path: target,
@@ -262,37 +293,43 @@ export const filesystemSkills = [
 
   {
     name: 'patch_file',
-    description: 'Replace one or more exact target snippets in a file without overwriting the whole file. Rejects ambiguous multi-occurrence matches unless replaceAll is true.',
+    description: 'Replace one or more target snippets or hashline anchor ranges (startAnchor/endAnchor from read_file hashlines) in a file without overwriting the whole file. Rejects ambiguous multi-occurrence matches unless replaceAll is true.',
     parameters: {
       type: 'object',
       properties: {
         path: { type: 'string', description: 'Path of the file to modify' },
-        targetText: { type: 'string', description: 'Exact string in the file to replace (for single edit)' },
-        replacementText: { type: 'string', description: 'New string to insert in place of targetText' },
+        targetText: { type: 'string', description: 'Exact string in the file to replace (for single text edit)' },
+        startAnchor: { type: 'string', description: 'Optional hashline start anchor (e.g. "12:a3") from read_file with hashlines: true' },
+        endAnchor: { type: 'string', description: 'Optional hashline end anchor (e.g. "15:f1"); defaults to startAnchor when omitted' },
+        replacementText: { type: 'string', description: 'New string to insert in place of targetText or anchor range' },
         replaceAll: { type: 'boolean', description: 'Replace all occurrences when targetText appears multiple times (default: false)' },
         edits: {
           type: 'array',
-          description: 'Optional list of { targetText, replacementText, replaceAll? } hunks to apply atomically',
+          description: 'Optional list of { targetText?, startAnchor?, endAnchor?, replacementText, replaceAll? } hunks to apply atomically',
           items: {
             type: 'object',
             properties: {
               targetText: { type: 'string' },
+              startAnchor: { type: 'string' },
+              endAnchor: { type: 'string' },
               replacementText: { type: 'string' },
               replaceAll: { type: 'boolean' }
             },
-            required: ['targetText', 'replacementText']
+            required: ['replacementText']
           }
         }
       },
       required: ['path']
     },
     execute: async (
-      { path: filePath, targetText, replacementText, replaceAll = false, edits }: {
+      { path: filePath, targetText, startAnchor, endAnchor, replacementText, replaceAll = false, edits }: {
         path: string;
         targetText?: string;
+        startAnchor?: string;
+        endAnchor?: string;
         replacementText?: string;
         replaceAll?: boolean;
-        edits?: Array<{ targetText: string; replacementText: string; replaceAll?: boolean }>;
+        edits?: Array<{ targetText?: string; startAnchor?: string; endAnchor?: string; replacementText: string; replaceAll?: boolean }>;
       },
       context: SkillContext = {}
     ) => {
@@ -308,14 +345,21 @@ export const filesystemSkills = [
         return { success: false, error: `File not found: ${filePath}` };
       }
 
-      const hunks: Array<{ targetText: string; replacementText: string; replaceAll?: boolean }> = Array.isArray(edits) && edits.length > 0
+      type PatchHunk = {
+        targetText?: string;
+        startAnchor?: string;
+        endAnchor?: string;
+        replacementText: string;
+        replaceAll?: boolean;
+      };
+      const hunks: PatchHunk[] = Array.isArray(edits) && edits.length > 0
         ? edits
-        : typeof targetText === 'string' && typeof replacementText === 'string'
-          ? [{ targetText, replacementText, replaceAll }]
+        : typeof replacementText === 'string' && (typeof targetText === 'string' || typeof startAnchor === 'string')
+          ? [{ targetText, startAnchor, endAnchor, replacementText, replaceAll }]
           : [];
 
       if (hunks.length === 0) {
-        return { success: false, error: 'Either targetText/replacementText or a non-empty edits array is required.' };
+        return { success: false, error: 'Either targetText/replacementText, startAnchor/replacementText, or a non-empty edits array is required.' };
       }
 
       const countOccurrences = (haystack: string, needle: string): number => {
@@ -388,84 +432,145 @@ export const filesystemSkills = [
       let working = raw;
       let totalReplacements = 0;
       let usedWhitespaceFallback = false;
+      let usedHashlineAnchor = false;
 
-      for (let i = 0; i < hunks.length; i++) {
-        const { targetText: tText, replacementText: rText, replaceAll: hunkReplaceAll } = hunks[i];
-        const allowMulti = Boolean(hunkReplaceAll ?? replaceAll);
-        const hunkLabel = hunks.length > 1 ? ` (edit #${i + 1})` : '';
-
-        if (!tText) {
-          return { success: false, error: `targetText cannot be empty${hunkLabel}` };
-        }
-
-        const exactCount = countOccurrences(working, tText);
-        if (exactCount > 0) {
-          if (exactCount > 1 && !allowMulti) {
+      // Fast path: if all hunks are hashline anchored, validate all against original lines and apply bottom-up atomically
+      const anchoredHunks = hunks.filter((h) => typeof h.startAnchor === 'string' && h.startAnchor.trim().length > 0);
+      if (anchoredHunks.length > 0 && anchoredHunks.length === hunks.length) {
+        const normLines = raw.replace(/\r\n/g, '\n').split('\n');
+        const resolvedRanges: Array<{ startIdx: number; endIdx: number; replacementLines: string[] }> = [];
+        for (let i = 0; i < anchoredHunks.length; i++) {
+          const h = anchoredHunks[i];
+          const hunkLabel = anchoredHunks.length > 1 ? ` (edit #${i + 1})` : '';
+          const parsedStart = parseLineAnchor(h.startAnchor || '');
+          const parsedEnd = h.endAnchor ? parseLineAnchor(h.endAnchor) : parsedStart;
+          if (!parsedStart || !parsedEnd) {
+            return { success: false, error: `Invalid hashline anchor format${hunkLabel}. Expected "line:hex" (e.g. "12:a3").` };
+          }
+          if (parsedStart.line > normLines.length || parsedEnd.line > normLines.length || parsedEnd.line < parsedStart.line) {
+            return { success: false, error: `Hashline anchor out of bounds in ${filePath}${hunkLabel} (file has ${normLines.length} lines).` };
+          }
+          const actualStartHash = computeLineHash(normLines[parsedStart.line - 1]);
+          if (actualStartHash !== parsedStart.hash) {
             return {
               success: false,
-              error: `Ambiguous match in ${filePath}${hunkLabel}: targetText matched ${exactCount} times. Provide more surrounding context to uniquely identify the target, or set replaceAll: true.`
+              error: `Hashline mismatch at line ${parsedStart.line} in ${filePath}${hunkLabel}: expected ${parsedStart.hash}, actual ${actualStartHash} ("${normLines[parsedStart.line - 1].trim().slice(0, 80)}"). Re-read the file with hashlines: true.`
             };
           }
-          working = allowMulti ? working.split(tText).join(rText) : working.replace(tText, () => rText);
-          totalReplacements += allowMulti ? exactCount : 1;
-        } else {
-          // Retry with normalized line endings so LF snippets match CRLF files cleanly
-          const normWorking = working.replace(/\r\n/g, '\n');
-          const normTarget = tText.replace(/\r\n/g, '\n');
-          const normReplacement = rText.replace(/\r\n/g, '\n');
-          const normCount = countOccurrences(normWorking, normTarget);
-          if (normCount > 0) {
-            if (normCount > 1 && !allowMulti) {
+          const actualEndHash = computeLineHash(normLines[parsedEnd.line - 1]);
+          if (actualEndHash !== parsedEnd.hash) {
+            return {
+              success: false,
+              error: `Hashline mismatch at line ${parsedEnd.line} in ${filePath}${hunkLabel}: expected ${parsedEnd.hash}, actual ${actualEndHash} ("${normLines[parsedEnd.line - 1].trim().slice(0, 80)}"). Re-read the file with hashlines: true.`
+            };
+          }
+          const repNorm = h.replacementText.replace(/\r\n/g, '\n');
+          resolvedRanges.push({
+            startIdx: parsedStart.line - 1,
+            endIdx: parsedEnd.line - 1,
+            replacementLines: repNorm === '' ? [] : repNorm.split('\n')
+          });
+        }
+
+        // Check for overlapping ranges
+        const sortedAsc = [...resolvedRanges].sort((a, b) => a.startIdx - b.startIdx);
+        for (let i = 1; i < sortedAsc.length; i++) {
+          if (sortedAsc[i].startIdx <= sortedAsc[i - 1].endIdx) {
+            return { success: false, error: `Overlapping hashline anchor ranges in ${filePath}.` };
+          }
+        }
+
+        // Apply bottom-up so earlier line indices remain valid
+        const updatedLines = [...normLines];
+        for (let i = sortedAsc.length - 1; i >= 0; i--) {
+          const r = sortedAsc[i];
+          updatedLines.splice(r.startIdx, r.endIdx - r.startIdx + 1, ...r.replacementLines);
+          totalReplacements++;
+        }
+        const joined = updatedLines.join('\n');
+        working = usesCRLF ? joined.replace(/\n/g, '\r\n') : joined;
+        usedHashlineAnchor = true;
+      } else {
+        for (let i = 0; i < hunks.length; i++) {
+          const { targetText: tText, replacementText: rText, replaceAll: hunkReplaceAll } = hunks[i];
+          const allowMulti = Boolean(hunkReplaceAll ?? replaceAll);
+          const hunkLabel = hunks.length > 1 ? ` (edit #${i + 1})` : '';
+
+          if (!tText) {
+            return { success: false, error: `targetText cannot be empty${hunkLabel}` };
+          }
+
+          const exactCount = countOccurrences(working, tText);
+          if (exactCount > 0) {
+            if (exactCount > 1 && !allowMulti) {
               return {
                 success: false,
-                error: `Ambiguous match in ${filePath}${hunkLabel}: targetText matched ${normCount} times. Provide more surrounding context to uniquely identify the target, or set replaceAll: true.`
+                error: `Ambiguous match in ${filePath}${hunkLabel}: targetText matched ${exactCount} times. Provide more surrounding context to uniquely identify the target, or set replaceAll: true.`
               };
             }
-            const replaced = allowMulti
-              ? normWorking.split(normTarget).join(normReplacement)
-              : normWorking.replace(normTarget, () => normReplacement);
-            working = usesCRLF ? replaced.replace(/\n/g, '\r\n') : replaced;
-            totalReplacements += allowMulti ? normCount : 1;
+            working = allowMulti ? working.split(tText).join(rText) : working.replace(tText, () => rText);
+            totalReplacements += allowMulti ? exactCount : 1;
           } else {
-            // Fallback: whitespace/indentation-tolerant line-block match (still enforces uniqueness)
-            const wsMatches = findNormalizedIndentMatches(normWorking, normTarget);
-            if (wsMatches.length === 0) {
-              return { success: false, error: `targetText not found in ${filePath}${hunkLabel}` };
+            // Retry with normalized line endings so LF snippets match CRLF files cleanly
+            const normWorking = working.replace(/\r\n/g, '\n');
+            const normTarget = tText.replace(/\r\n/g, '\n');
+            const normReplacement = rText.replace(/\r\n/g, '\n');
+            const normCount = countOccurrences(normWorking, normTarget);
+            if (normCount > 0) {
+              if (normCount > 1 && !allowMulti) {
+                return {
+                  success: false,
+                  error: `Ambiguous match in ${filePath}${hunkLabel}: targetText matched ${normCount} times. Provide more surrounding context to uniquely identify the target, or set replaceAll: true.`
+                };
+              }
+              const replaced = allowMulti
+                ? normWorking.split(normTarget).join(normReplacement)
+                : normWorking.replace(normTarget, () => normReplacement);
+              working = usesCRLF ? replaced.replace(/\n/g, '\r\n') : replaced;
+              totalReplacements += allowMulti ? normCount : 1;
+            } else {
+              // Fallback: whitespace/indentation-tolerant line-block match (still enforces uniqueness)
+              const wsMatches = findNormalizedIndentMatches(normWorking, normTarget);
+              if (wsMatches.length === 0) {
+                return { success: false, error: `targetText not found in ${filePath}${hunkLabel}` };
+              }
+              if (wsMatches.length > 1 && !allowMulti) {
+                return {
+                  success: false,
+                  error: `Ambiguous whitespace-tolerant match in ${filePath}${hunkLabel}: targetText matched ${wsMatches.length} times. Provide more surrounding context or set replaceAll: true.`
+                };
+              }
+              const toApply = allowMulti ? [...wsMatches].reverse() : [wsMatches[0]];
+              let updated = normWorking;
+              for (const m of toApply) {
+                const adjusted = reindentReplacement(normReplacement, normTarget, m.baseIndent);
+                updated = updated.slice(0, m.start) + adjusted + updated.slice(m.end);
+              }
+              working = usesCRLF ? updated.replace(/\n/g, '\r\n') : updated;
+              totalReplacements += toApply.length;
+              usedWhitespaceFallback = true;
             }
-            if (wsMatches.length > 1 && !allowMulti) {
-              return {
-                success: false,
-                error: `Ambiguous whitespace-tolerant match in ${filePath}${hunkLabel}: targetText matched ${wsMatches.length} times. Provide more surrounding context or set replaceAll: true.`
-              };
-            }
-            const toApply = allowMulti ? [...wsMatches].reverse() : [wsMatches[0]];
-            let updated = normWorking;
-            for (const m of toApply) {
-              const adjusted = reindentReplacement(normReplacement, normTarget, m.baseIndent);
-              updated = updated.slice(0, m.start) + adjusted + updated.slice(m.end);
-            }
-            working = usesCRLF ? updated.replace(/\n/g, '\r\n') : updated;
-            totalReplacements += toApply.length;
-            usedWhitespaceFallback = true;
           }
         }
       }
 
       await backend.writeFile(target, working, 'utf8');
-      const diagnostics = await getFileDiagnostics(
-        target,
-        context.config?.workspaceDir || process.cwd(),
-        10,
-        undefined,
-        undefined,
-        (context.agent as { runtime?: { lspManager?: any } } | undefined)?.runtime?.lspManager
-      );
+      const diagnostics = context.deferDiagnostics
+        ? []
+        : await getFileDiagnostics(
+            target,
+            context.config?.workspaceDir || process.cwd(),
+            10,
+            undefined,
+            undefined,
+            (context.agent as { runtime?: { lspManager?: any } } | undefined)?.runtime?.lspManager
+          );
       return {
         success: true,
         path: target,
         editsApplied: hunks.length,
         replacements: totalReplacements,
-        ...(usedWhitespaceFallback ? { matchMode: 'whitespace-tolerant' } : {}),
+        ...(usedHashlineAnchor ? { matchMode: 'hashline-anchor' } : usedWhitespaceFallback ? { matchMode: 'whitespace-tolerant' } : {}),
         message: 'File successfully patched.',
         ...(diagnostics.length > 0 ? { diagnostics } : {})
       };
@@ -482,11 +587,12 @@ export const filesystemSkills = [
         dir: { type: 'string', description: 'Directory to search inside (default: current workspace)' },
         filePattern: { type: 'string', description: 'Optional filename/extension filter (e.g. "*.ts" or "router")' },
         regex: { type: 'boolean', description: 'Interpret query as a regular expression (default: false)' },
-        maxResults: { type: 'number', description: 'Max matches to return (default: 20)' }
+        maxResults: { type: 'number', description: 'Max matches to return (default: 20)' },
+        includeIgnored: { type: 'boolean', description: 'Search files normally excluded by .gitignore (default: false)' }
       },
       required: ['query']
     },
-    execute: async ({ query, dir = '.', filePattern, regex = false, maxResults = 20 }: { query: string; dir?: string; filePattern?: string; regex?: boolean; maxResults?: number }, context: SkillContext = {}) => {
+    execute: async ({ query, dir = '.', filePattern, regex = false, maxResults = 20, includeIgnored = false }: { query: string; dir?: string; filePattern?: string; regex?: boolean; maxResults?: number; includeIgnored?: boolean }, context: SkillContext = {}) => {
       const backend = getExecutionBackend(context);
       let targetDir: string;
       try {
@@ -552,7 +658,7 @@ export const filesystemSkills = [
             '--line-number',
             '--color=never',
             '--ignore-case',
-            '--no-ignore',
+            ...(includeIgnored ? ['--no-ignore'] : []),
             '--max-filesize=2M',
             `--max-count=${maxResults}`
           ];

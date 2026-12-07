@@ -21,6 +21,7 @@
   ],
   "scripts": {
     "build": "tsc && tsc -p tsconfig.public.json",
+    "build:binary": "npm run build && node scripts/build-binary.js",
     "prepare": "npm run build",
     "start": "node bin/om.js",
     "init": "node bin/om.js init",

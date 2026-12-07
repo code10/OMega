@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { detectSystemHardware } from '../deviceSpecs.js';
 import {
   buildLocalRecommendationReport,
@@ -112,6 +114,58 @@ export function handleSlashControl(agent: any, trimmedPrompt: string) {
       steps: [],
       success: true
     };
+    agent.emit('done', completion);
+    return completion;
+  }
+
+  const specMatch = trimmedPrompt.match(/^\/spec(?:\s+([\s\S]*))?$/i);
+  if (specMatch) {
+    const arg = (specMatch[1] || '').trim();
+    const wsDir = agent.config.workspaceDir || process.cwd();
+    const specsDir = path.join(wsDir, '.omega', 'specs');
+
+    if (!arg || arg.toLowerCase() === 'status' || arg.toLowerCase() === 'list') {
+      const files = fs.existsSync(specsDir)
+        ? fs.readdirSync(specsDir).filter((f) => f.endsWith('.md')).sort()
+        : [];
+      const content = files.length > 0
+        ? `**Active Specs (\`.omega/specs/\`):**\n${files.map((f) => `- ${f}`).join('\n')}`
+        : 'No specs found in `.omega/specs/`. Create one with `/spec <feature or goal>`.';
+      const completion = { content, answer: content, provider: agent.config.provider, model: agent.config.model, sessionId: agent.sessionId, steps: [], success: true };
+      agent.emit('done', completion);
+      return completion;
+    }
+
+    fs.mkdirSync(specsDir, { recursive: true });
+    const slug = arg.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || `spec-${Date.now().toString(36)}`;
+    const specFile = path.join(specsDir, `${slug}.md`);
+    if (!fs.existsSync(specFile)) {
+      const template = `# Spec: ${arg}\n\n## 1. Requirements\n- [ ] Clarify acceptance criteria and non-goals\n\n## 2. Design\n- [ ] Identify target files, interfaces, and edge cases\n\n## 3. Tasks\n- [ ] Implement minimal, surgical changes\n- [ ] Add unit/integration tests\n\n## 4. Verification\n- [ ] Run type-check, lint, and test suite\n`;
+      fs.writeFileSync(specFile, template, 'utf8');
+    }
+    const content = `Created Spec-Driven workflow at \`.omega/specs/${slug}.md\` (stages: **Requirements → Design → Tasks → Verification**). Run your next prompt referencing this spec to execute it.`;
+    const completion = { content, answer: content, specPath: specFile, provider: agent.config.provider, model: agent.config.model, sessionId: agent.sessionId, steps: [], success: true };
+    agent.emit('done', completion);
+    return completion;
+  }
+
+  const learnMatch = trimmedPrompt.match(/^\/learn(?:\s+([\s\S]*))?$/i);
+  if (learnMatch) {
+    const ruleText = (learnMatch[1] || '').trim();
+    const wsDir = agent.config.workspaceDir || process.cwd();
+    const rulesDir = path.join(wsDir, '.omega', 'rules');
+    if (!ruleText) {
+      const content = 'Usage: `/learn <rule or convention>` — persists a scoped project rule into `.omega/rules/learned.md` so OMega follows it across all future sessions.';
+      const completion = { content, answer: content, provider: agent.config.provider, model: agent.config.model, sessionId: agent.sessionId, steps: [], success: true };
+      agent.emit('done', completion);
+      return completion;
+    }
+    fs.mkdirSync(rulesDir, { recursive: true });
+    const ruleFile = path.join(rulesDir, 'learned.md');
+    const header = fs.existsSync(ruleFile) ? '' : '# Learned Project Conventions\n\n';
+    fs.appendFileSync(ruleFile, `${header}- [${new Date().toISOString().slice(0, 10)}] ${ruleText}\n`, 'utf8');
+    const content = `Saved project rule to \`.omega/rules/learned.md\`: "${ruleText}". It will be automatically loaded on all future sessions.`;
+    const completion = { content, answer: content, rulePath: ruleFile, provider: agent.config.provider, model: agent.config.model, sessionId: agent.sessionId, steps: [], success: true };
     agent.emit('done', completion);
     return completion;
   }

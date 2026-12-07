@@ -148,6 +148,7 @@ export interface SkillContext {
   subagentDepth?: number;
   confirmCommand?: ConfirmCommandHandler | null;
   onStreamEvent?: (event: SSEParsedEvent) => void;
+  deferDiagnostics?: boolean;
 }
 
 export interface SkillResult {

@@ -45,8 +45,10 @@ To measure real model + harness performance on a standard public benchmark, use 
 # 1. Verify subset manifest & provider config (no API spend)
 node scripts/run-swebench.js --dry-run --provider=gemini --model=gemini-3.5-flash
 
-# 2. Generate live predictions (requires real provider API key & local SWE-bench Lite JSONL)
-npm run benchmark:swebench -- --provider=gemini --model=gemini-3.5-flash --dataset=swebench_lite.jsonl
+# 2. Generate live predictions + latency/cache/cost telemetry (cloud API or $0 local Ollama)
+npm run benchmark:swebench -- --provider=gemini --model=gemini-3.5-flash --dataset=swebench_lite.jsonl --write-scorecard
+# Or $0 local model (no API key required):
+npm run benchmark:swebench -- --provider=ollama --model=qwen3:8b --dataset=swebench_lite.jsonl --limit=3 --write-scorecard
 
 # 3. Grade with the official SWE-bench Docker evaluator
 python -m swebench.harness.run_evaluation \
@@ -54,4 +56,16 @@ python -m swebench.harness.run_evaluation \
   --predictions_path benchmarks/swebench-lite/gemini_gemini-3.5-flash.predictions.jsonl \
   --max_workers 4 \
   --run_id omega-gemini-3.5-flash
+
+# 4. Merge official Pass@1 report with telemetry and auto-publish Live Scorecard below
+node scripts/run-swebench.js \
+  --grade-report=omega-gemini-3.5-flash.json \
+  --metrics=benchmarks/swebench-lite/gemini_gemini-3.5-flash.metrics.json \
+  --write-scorecard
 ```
+
+<!-- LIVE_SWEBENCH_SCORECARD_START -->
+### Latest Live Run — *Pending Live Execution*
+
+Run steps 2–4 above to populate this section automatically with **Pass@1**, **Median Wall-Clock Latency**, **Prompt Cache-Hit %**, and **\$/Resolved Task**.
+<!-- LIVE_SWEBENCH_SCORECARD_END -->

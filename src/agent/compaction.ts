@@ -1,7 +1,138 @@
+import path from 'node:path';
 import { estimateMessagesTokens, getModelContextLimit } from '../tokenizer.js';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('OMAgent:Compaction');
+
+/**
+ * Lossless micro-compaction: replace older `read_file` tool outputs in `history`
+ * when a later turn re-reads the same file/range or mutates the same file.
+ * Preserves prompt structure and avoids triggering lossy history summarization.
+ */
+export function evictStaleFileReads(
+  history: any[],
+  workspaceDir = process.cwd()
+): { evictedCount: number; savedChars: number } {
+  if (!Array.isArray(history) || history.length < 4) {
+    return { evictedCount: 0, savedChars: 0 };
+  }
+
+  const normPath = (raw: unknown): string | null => {
+    if (typeof raw !== 'string' || !raw.trim()) return null;
+    return path.resolve(workspaceDir, raw.trim()).toLowerCase();
+  };
+
+  // Map toolCallId -> { name, path, rangeKey }
+  const callMeta = new Map<string, { name: string; filePath: string | null; rangeKey: string }>();
+  for (const msg of history) {
+    if (msg?.role === 'assistant' && Array.isArray(msg.toolCalls)) {
+      for (const tc of msg.toolCalls) {
+        if (!tc?.id) continue;
+        const p = normPath(tc.args?.path || tc.args?.from || tc.args?.to);
+        const startLine = tc.args?.startLine ?? '';
+        const endLine = tc.args?.endLine ?? '';
+        callMeta.set(tc.id, {
+          name: tc.name,
+          filePath: p,
+          rangeKey: `${startLine}:${endLine}`
+        });
+      }
+    }
+  }
+
+  const MUTATING_FILE_TOOLS = new Set(['write_file', 'patch_file', 'delete_file', 'move_file']);
+  // Track the latest index where each file was mutated or read (full or specific range)
+  const latestMutateIdx = new Map<string, number>();
+  const latestFullReadIdx = new Map<string, number>();
+  const latestRangeReadIdx = new Map<string, number>();
+
+  for (let i = 0; i < history.length; i++) {
+    const msg = history[i];
+    if (msg?.role !== 'tool') continue;
+    const meta = msg.toolCallId ? callMeta.get(msg.toolCallId) : undefined;
+    const toolName = msg.name || meta?.name;
+    let filePath = meta?.filePath || null;
+
+    if (!filePath && typeof msg.content === 'string' && msg.content.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(msg.content);
+        if (parsed?.path) filePath = normPath(parsed.path);
+      } catch {
+        // ignore non-JSON
+      }
+    }
+    if (!filePath) continue;
+
+    const failed = typeof msg.content === 'string' && msg.content.includes('"success":false');
+    if (failed) continue;
+
+    if (MUTATING_FILE_TOOLS.has(toolName)) {
+      latestMutateIdx.set(filePath, i);
+    } else if (toolName === 'read_file') {
+      const rKey = meta?.rangeKey || ':';
+      if (rKey === ':') {
+        latestFullReadIdx.set(filePath, i);
+      }
+      latestRangeReadIdx.set(`${filePath}|${rKey}`, i);
+    }
+  }
+
+  let evictedCount = 0;
+  let savedChars = 0;
+  // Never evict the last 2 messages so immediate context stays intact
+  const safeCutoff = history.length - 2;
+
+  for (let i = 0; i < safeCutoff; i++) {
+    const msg = history[i];
+    if (msg?.role !== 'tool') continue;
+    const meta = msg.toolCallId ? callMeta.get(msg.toolCallId) : undefined;
+    const toolName = msg.name || meta?.name;
+    if (toolName !== 'read_file') continue;
+
+    const contentStr = typeof msg.content === 'string' ? msg.content : '';
+    if (contentStr.length < 400 || contentStr.includes('"evicted":true')) continue;
+
+    let filePath = meta?.filePath || null;
+    let rawDisplayPath = '';
+    if (contentStr.startsWith('{')) {
+      try {
+        const parsed = JSON.parse(contentStr);
+        if (parsed?.path) {
+          rawDisplayPath = String(parsed.path);
+          if (!filePath) filePath = normPath(parsed.path);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!filePath) continue;
+
+    const rKey = meta?.rangeKey || ':';
+    const newerMutation = (latestMutateIdx.get(filePath) ?? -1) > i;
+    const newerFullRead = (latestFullReadIdx.get(filePath) ?? -1) > i;
+    const newerSameRange = (latestRangeReadIdx.get(`${filePath}|${rKey}`) ?? -1) > i;
+
+    if (newerMutation || newerFullRead || newerSameRange) {
+      const reason = newerMutation
+        ? 'File was modified in a later step; re-read if needed.'
+        : 'Superseded by a newer read_file of this file in a later step.';
+      const stub = JSON.stringify({
+        success: true,
+        path: rawDisplayPath || filePath,
+        evicted: true,
+        reason
+      });
+      savedChars += Math.max(0, contentStr.length - stub.length);
+      msg.content = stub;
+      evictedCount++;
+    }
+  }
+
+  if (evictedCount > 0) {
+    log.debug(`Evicted ${evictedCount} stale file read(s), reclaiming ~${savedChars} chars`);
+  }
+  return { evictedCount, savedChars };
+}
 
 /**
  * Compute the split point for history compaction, preserving assistant/tool pairs.
@@ -45,6 +176,7 @@ function findCompactionSplit(agent: any): { older: any[]; recent: any[]; totalTo
  * and legacy `compactionThresholdChars`.
  */
 export function compactHistoryIfNeeded(agent: any) {
+  evictStaleFileReads(agent.history, agent.config?.workspaceDir);
   const split = findCompactionSplit(agent);
   if (!split) return;
   const { older, recent, totalTokens } = split;
@@ -108,6 +240,7 @@ export async function compactHistory(
   agent: any,
   options: { useLLM?: boolean; model?: string } = {}
 ): Promise<{ compacted: boolean; mode?: 'llm' | 'heuristic' }> {
+  evictStaleFileReads(agent.history, agent.config?.workspaceDir);
   const split = findCompactionSplit(agent);
   if (!split) {
     return { compacted: false };

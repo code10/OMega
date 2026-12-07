@@ -33,6 +33,15 @@ export interface RouterFallbackCandidate {
   providerInstance?: RouterProviderLike | null;
 }
 
+export type ExecutionPhase = 'explore' | 'plan' | 'edit' | 'verify' | 'synthesize';
+
+export interface PhaseRouteTarget {
+  provider: string;
+  model?: string;
+  effort?: 'none' | 'minimal' | 'low' | 'medium' | 'high';
+  providerInstance?: RouterProviderLike | null;
+}
+
 export interface RouterResolvedConfig {
   enabled: boolean;
   strategy: 'priority' | 'latency' | 'round_robin' | string;
@@ -51,6 +60,7 @@ export interface RouterResolvedConfig {
   fallbackChain: Array<string | RouterFallbackCandidate>;
   hedging: RouterHedgingConfig;
   rpmGuard: RouterRpmGuardConfig;
+  phases?: Partial<Record<ExecutionPhase, PhaseRouteTarget>>;
   [key: string]: any;
 }
 
@@ -806,6 +816,80 @@ export class ModelRouter {
   /**
    * Execute chat with intelligent routing, retry, context-overflow detection, and fallback
    */
+  /**
+   * Classify the current agent ReAct step into an execution phase for phase-based routing.
+   */
+  static classifyExecutionPhase(ctx: {
+    step?: number;
+    isPlanMode?: boolean;
+    prompt?: string;
+    history?: Array<Record<string, any>>;
+    mutatedFilesCount?: number;
+    lastVerificationFailed?: boolean;
+  } = {}): ExecutionPhase {
+    if (ctx.isPlanMode) return 'plan';
+    if (ctx.lastVerificationFailed) return 'verify';
+
+    const step = Number(ctx.step || 1);
+    const history = Array.isArray(ctx.history) ? ctx.history : [];
+    const lastAssistant = [...history].reverse().find((m) => m?.role === 'assistant');
+    const lastToolCalls = Array.isArray(lastAssistant?.toolCalls) ? lastAssistant.toolCalls : [];
+
+    if (step === 1) {
+      const p = String(ctx.prompt || '');
+      if (/\b(architect|architecture|design|plan|rfc|migration|refactor strategy|root cause|investigate)\b/i.test(p)) {
+        return 'plan';
+      }
+      return 'explore';
+    }
+
+    const READ_TOOLS = new Set([
+      'read_file', 'list_dir', 'search_files', 'file_outline', 'go_to_definition',
+      'find_references', 'repo_map', 'git_status', 'git_diff', 'read_memory', 'search_memory'
+    ]);
+    const WRITE_TOOLS = new Set(['write_file', 'patch_file', 'delete_file', 'move_file']);
+
+    if (lastToolCalls.length > 0) {
+      const names = lastToolCalls.map((tc: any) => String(tc?.name || ''));
+      if (names.some((n) => n === 'exec_command' || n === 'get_diagnostics' || n === 'get_workspace_diagnostics')) {
+        return 'verify';
+      }
+      if (names.some((n) => WRITE_TOOLS.has(n))) {
+        return 'edit';
+      }
+      if (names.every((n) => READ_TOOLS.has(n)) && !ctx.mutatedFilesCount) {
+        return 'explore';
+      }
+    }
+
+    if ((ctx.mutatedFilesCount || 0) > 0) return 'edit';
+    return 'synthesize';
+  }
+
+  /**
+   * Resolve a configured phase-specific provider/model/effort target if healthy and usable.
+   */
+  resolvePhaseTarget(phase?: ExecutionPhase): { provider: string; model: string; effort?: string; providerInstance: RouterProviderLike } | null {
+    if (!phase) return null;
+    const phaseSpec = this.routingConfig.phases?.[phase];
+    if (!phaseSpec || !phaseSpec.provider) return null;
+    const provName = String(phaseSpec.provider).toLowerCase();
+    const modelName = phaseSpec.model || this.getDefaultModelForProvider(provName);
+    if (!phaseSpec.providerInstance && !this.canUseCandidate({ provider: provName, model: modelName })) {
+      return null;
+    }
+    if (!phaseSpec.providerInstance && this.health.isInCooldown(provName, modelName)) {
+      return null;
+    }
+    const inst = phaseSpec.providerInstance || this._getOrCreateProvider({ provider: provName, model: modelName });
+    return {
+      provider: provName,
+      model: modelName,
+      effort: phaseSpec.effort,
+      providerInstance: inst
+    };
+  }
+
   async chat(primaryProvider: any, chatParams: Record<string, any>, options: Record<string, any> = {}): Promise<Record<string, any>> {
     this.stats.totalCalls++;
     const primaryName = primaryProvider.name || this.config.provider || 'unknown';
@@ -869,6 +953,43 @@ export class ModelRouter {
         const res = await cloudProv.chat({ ...chatParams, tools: adaptedTools });
         this._recordUsage(options.sessionId, target.provider, target.model, res.usage);
         return { ...res, routedProvider: target.provider, routedModel: target.model, routedProviderInstance: cloudProv, fallbackUsed: false, complexityRouted: true };
+      }
+    }
+
+    // 0b-2. Phase-based model routing (explore / plan / edit / verify / synthesize)
+    const phaseTarget = options.phase ? this.resolvePhaseTarget(options.phase as ExecutionPhase) : null;
+    if (phaseTarget) {
+      let adaptedTools = chatParams.tools;
+      if (options.getToolsForProvider && phaseTarget.provider !== primaryName) {
+        adaptedTools = options.getToolsForProvider(phaseTarget.provider);
+      }
+      const phaseParams = {
+        ...chatParams,
+        tools: adaptedTools,
+        ...(phaseTarget.effort ? { effort: phaseTarget.effort } : {})
+      };
+      this.onEvent('route_decision', {
+        reason: 'phase_route',
+        phase: options.phase,
+        fromProvider: primaryName,
+        toProvider: phaseTarget.provider,
+        toModel: phaseTarget.model,
+        effort: phaseTarget.effort
+      });
+      try {
+        const res = await phaseTarget.providerInstance.chat(phaseParams);
+        this._recordUsage(options.sessionId, phaseTarget.provider, phaseTarget.model, res.usage);
+        return {
+          ...res,
+          routedProvider: phaseTarget.provider,
+          routedModel: phaseTarget.model,
+          routedProviderInstance: phaseTarget.providerInstance,
+          fallbackUsed: false,
+          phaseRouted: options.phase
+        };
+      } catch (phaseErr: any) {
+        if (phaseErr?.name === 'AbortError' || chatParams.signal?.aborted) throw phaseErr;
+        // Fall through cleanly to normal primary/fallback routing on phase-target error
       }
     }
 

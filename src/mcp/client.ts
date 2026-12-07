@@ -30,12 +30,26 @@ export class MCPClient {
   _connected: boolean;
   _closing: boolean;
   _sessionHeader: string | null;
+  roots: Array<{ uri: string; name?: string }>;
+  onSampling?: (params: Record<string, any>) => Promise<Record<string, any>> | Record<string, any>;
+  onElicitation?: (params: Record<string, any>) => Promise<Record<string, any>> | Record<string, any>;
+  onProgress?: (params: Record<string, any>) => void;
+  oauth?: { accessToken?: string; tokenEnv?: string; discoveryUrl?: string };
 
   constructor(name: string, serverConfig: Record<string, any> = {}) {
     this.name = name;
     this.transport = serverConfig.transport || (serverConfig.url ? 'http' : 'stdio');
     this.url = serverConfig.url || '';
-    this.headers = serverConfig.headers || {};
+    this.headers = { ...serverConfig.headers };
+    this.oauth = serverConfig.oauth;
+    const oauthToken = serverConfig.oauth?.accessToken || (serverConfig.oauth?.tokenEnv ? process.env[serverConfig.oauth.tokenEnv] : undefined);
+    if (oauthToken && !this.headers.Authorization) {
+      this.headers.Authorization = `Bearer ${oauthToken}`;
+    }
+    this.roots = Array.isArray(serverConfig.roots) ? serverConfig.roots : [];
+    this.onSampling = serverConfig.onSampling;
+    this.onElicitation = serverConfig.onElicitation;
+    this.onProgress = serverConfig.onProgress;
     this.command = serverConfig.command;
     this.args = Array.isArray(serverConfig.args) ? serverConfig.args : [];
     this.env = serverConfig.env || {};
@@ -52,6 +66,49 @@ export class MCPClient {
     this._sessionHeader = null;
   }
 
+  _buildClientCapabilities(): Record<string, any> {
+    return {
+      ...(this.roots.length > 0 ? { roots: { listChanged: true } } : {}),
+      ...(typeof this.onSampling === 'function' ? { sampling: {} } : {}),
+      ...(typeof this.onElicitation === 'function' ? { elicitation: {} } : {})
+    };
+  }
+
+  /**
+   * Discover OAuth 2.1 protected resource & authorization server metadata (RFC 9728 / RFC 8414)
+   * for remote Streamable HTTP MCP servers.
+   */
+  async discoverOAuthMetadata(): Promise<{
+    resourceMetadataUrl: string;
+    authorizationServers: string[];
+    authorizationEndpoint?: string;
+    tokenEndpoint?: string;
+  } | null> {
+    if (!this.url) return null;
+    try {
+      const origin = new URL(this.url).origin;
+      const resourceMetadataUrl = this.oauth?.discoveryUrl || `${origin}/.well-known/oauth-protected-resource`;
+      const res = await fetchWithTimeout(resourceMetadataUrl, { method: 'GET' }, Math.min(this.timeoutMs, 8000));
+      if (!res.ok) return null;
+      const meta: any = await res.json();
+      const authServers: string[] = Array.isArray(meta?.authorization_servers) ? meta.authorization_servers : [];
+      let authorizationEndpoint: string | undefined;
+      let tokenEndpoint: string | undefined;
+      if (authServers.length > 0) {
+        const asUrl = `${String(authServers[0]).replace(/\/+$/, '')}/.well-known/oauth-authorization-server`;
+        const asRes = await fetchWithTimeout(asUrl, { method: 'GET' }, Math.min(this.timeoutMs, 8000)).catch(() => null);
+        if (asRes?.ok) {
+          const asMeta: any = await asRes.json();
+          authorizationEndpoint = asMeta?.authorization_endpoint;
+          tokenEndpoint = asMeta?.token_endpoint;
+        }
+      }
+      return { resourceMetadataUrl, authorizationServers: authServers, authorizationEndpoint, tokenEndpoint };
+    } catch {
+      return null;
+    }
+  }
+
   async connect() {
     if (this._connected) return;
     this._closing = false;
@@ -61,8 +118,8 @@ export class MCPClient {
         throw new Error(`HTTP MCP server '${this.name}' requires a 'url'`);
       }
       await this.request('initialize', {
-        protocolVersion: '2024-11-05',
-        capabilities: {},
+        protocolVersion: '2025-03-26',
+        capabilities: this._buildClientCapabilities(),
         clientInfo: { name: 'OMega', version: PACKAGE_VERSION }
       });
       await this.notify('notifications/initialized', {});
@@ -96,8 +153,8 @@ export class MCPClient {
     });
 
     await this.request('initialize', {
-      protocolVersion: '2024-11-05',
-      capabilities: {},
+      protocolVersion: '2025-03-26',
+      capabilities: this._buildClientCapabilities(),
       clientInfo: { name: 'OMega', version: PACKAGE_VERSION }
     });
     this.notify('notifications/initialized', {});
@@ -113,6 +170,15 @@ export class MCPClient {
       if (!line) continue;
       try {
         const msg = JSON.parse(line);
+        if (msg.method && msg.id !== undefined) {
+          // Server-initiated JSON-RPC request (roots/list, sampling/createMessage, elicitation/create)
+          void this._handleServerRequest(msg);
+          continue;
+        }
+        if (msg.method === 'notifications/progress' && typeof this.onProgress === 'function') {
+          try { this.onProgress(msg.params || {}); } catch { /* non-fatal */ }
+          continue;
+        }
         if (msg.id !== undefined && this._pending.has(msg.id)) {
           const { resolve, reject, timer } = this._pending.get(msg.id);
           this._pending.delete(msg.id);
@@ -126,6 +192,33 @@ export class MCPClient {
       } catch (err: any) {
         log.warn(`Malformed JSON-RPC message from MCP '${this.name}': ${err.message}`);
       }
+    }
+  }
+
+  async _handleServerRequest(msg: { id: number | string; method: string; params?: Record<string, any> }) {
+    const reply = (payload: Record<string, any>) => {
+      if (this.proc?.stdin?.writable) {
+        this.proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: msg.id, ...payload }) + '\n');
+      }
+    };
+    try {
+      if (msg.method === 'roots/list') {
+        reply({ result: { roots: this.roots } });
+        return;
+      }
+      if (msg.method === 'sampling/createMessage' && typeof this.onSampling === 'function') {
+        const result = await this.onSampling(msg.params || {});
+        reply({ result });
+        return;
+      }
+      if (msg.method === 'elicitation/create' && typeof this.onElicitation === 'function') {
+        const result = await this.onElicitation(msg.params || {});
+        reply({ result });
+        return;
+      }
+      reply({ error: { code: -32601, message: `Method not supported by OMega MCP client: ${msg.method}` } });
+    } catch (err: any) {
+      reply({ error: { code: -32000, message: err?.message || String(err) } });
     }
   }
 

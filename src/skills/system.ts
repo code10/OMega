@@ -159,5 +159,66 @@ $n.Dispose()
         return { success: false, error: err instanceof Error ? err.message : String(err) };
       }
     }
+  },
+
+  {
+    name: 'search_tools',
+    description: 'Search all registered tools (including deferred MCP and secondary tools) by keyword without bloating the prompt schema.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Keyword or capability to search for (e.g. "github", "pdf", "browser")' },
+        limit: { type: 'number', description: 'Max matching tools to return (default: 15)' }
+      },
+      required: ['query']
+    },
+    execute: async ({ query, limit = 15 }: Record<string, any>, context: SkillContext = {}) => {
+      const skills = context.agent?.skills?.list?.() || [];
+      const q = String(query || '').trim().toLowerCase();
+      const loadedSet: Set<string> = (context.agent as any)?._loadedDeferredTools || new Set<string>();
+      const matches = skills
+        .filter((s: any) => s.type !== 'workflow')
+        .filter((s: any) => !q || String(s.name || '').toLowerCase().includes(q) || String(s.description || '').toLowerCase().includes(q))
+        .slice(0, Math.max(1, Number(limit) || 15))
+        .map((s: any) => ({
+          name: s.name,
+          description: String(s.description || '').slice(0, 160),
+          source: s.source || 'builtin',
+          loaded: loadedSet.has(s.name)
+        }));
+      return { success: true, query: q, count: matches.length, tools: matches };
+    }
+  },
+
+  {
+    name: 'load_tool',
+    description: 'Load a deferred or MCP tool schema by exact name so you can inspect its parameters and invoke it on the next turn.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Exact tool name returned by search_tools' }
+      },
+      required: ['name']
+    },
+    execute: async ({ name }: Record<string, any>, context: SkillContext = {}) => {
+      const toolName = String(name || '').trim();
+      const skill = context.agent?.skills?.get?.(toolName);
+      if (!skill) {
+        return { success: false, error: `Tool '${toolName}' not found. Use search_tools to discover available tools.` };
+      }
+      const agentAny = context.agent as any;
+      if (agentAny) {
+        if (!agentAny._loadedDeferredTools) agentAny._loadedDeferredTools = new Set<string>();
+        agentAny._loadedDeferredTools.add(toolName);
+        agentAny._toolsCache?.clear?.();
+      }
+      return {
+        success: true,
+        name: skill.name,
+        description: skill.description,
+        parameters: skill.parameters || { type: 'object', properties: {} },
+        loaded: true
+      };
+    }
   }
 ];
