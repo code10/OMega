@@ -8,7 +8,7 @@ OMega is committed to maintaining a respectful, safe, and welcoming environment 
 
 **Expected behavior:**
 
-- Treat others with patience, courtesy, and respect—even when disagreeing.
+- Treat others with patience, courtesy, and respect — even when disagreeing.
 - Offer constructive feedback and remain open to receiving it.
 - Take responsibility for mistakes and work in good faith to resolve them.
 - Act in the best interest of the OMega project and its community.
