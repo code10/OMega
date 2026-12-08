@@ -68,8 +68,9 @@ describe('OMega Security Hardening Audit Fixes', () => {
       });
       assert.equal(macSpec.backend, 'sandbox-exec');
       const sbProfile = fs.readFileSync(macSpec.args[1], 'utf8');
-      assert.ok(!sbProfile.includes('(allow file-read*)\n'));
-      assert.ok(sbProfile.includes('(allow file-read* (subpath "/usr")'));
+      assert.ok(sbProfile.includes('(deny file-read*'));
+      assert.ok(sbProfile.includes('.ssh'));
+      assert.ok(sbProfile.includes('.aws'));
       macSpec.cleanup();
 
       const dockerSpec = buildSandboxedCommand('echo', ['hi'], tmp, { mode: 'container' }, {

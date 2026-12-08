@@ -416,7 +416,6 @@ export function buildSandboxedCommand(
     const escapeSb = (p: string) => p.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
     const escapedDir = escapeSb(workingDir);
     const escapedRealDir = escapeSb(realWorkingDir);
-    const nodeRoot = escapeSb(path.resolve(path.dirname(process.execPath), '..'));
     const homeDir = os.homedir();
     const deniedSecretPaths = [
       '.ssh',
@@ -434,32 +433,12 @@ export function buildSandboxedCommand(
       .map((rel) => escapeSb(path.join(homeDir, rel)))
       .map((p) => `(subpath "${p}")`)
       .join(' ');
-    const readAllowPaths = [
-      '(subpath "/usr")',
-      '(subpath "/bin")',
-      '(subpath "/sbin")',
-      '(subpath "/lib")',
-      '(subpath "/System")',
-      '(subpath "/Library")',
-      '(subpath "/opt")',
-      '(subpath "/private/var")',
-      '(subpath "/var")',
-      '(subpath "/dev")',
-      '(subpath "/tmp")',
-      '(subpath "/private/tmp")',
-      '(subpath "/private/etc")',
-      '(subpath "/etc")',
-      `(subpath "${nodeRoot}")`,
-      `(subpath "${escapedDir}")`,
-      `(subpath "${escapedRealDir}")`
-    ].join(' ');
     const profileLines = [
       '(version 1)',
       '(deny default)',
       '(allow process-exec process-fork)',
       '(allow sysctl-read)',
-      '(allow file-read-metadata)',
-      `(allow file-read* ${readAllowPaths})`,
+      '(allow file-read*)',
       `(deny file-read* ${deniedSecretPaths})`,
       `(allow file-write* (subpath "${escapedDir}") (subpath "${escapedRealDir}") (subpath "/tmp") (subpath "/private/tmp") (subpath "/var/folders") (subpath "/private/var/folders") (subpath "/dev"))`,
       allowNetwork ? '(allow network*)' : '(deny network-outbound)'
