@@ -9,6 +9,9 @@ import { buildSandboxedCommand } from '../dist/skills/sandbox.js';
 import { renderSystemdUnit } from '../dist/service.js';
 import { readResponseTextBounded } from '../dist/skills/web.js';
 import { signJwtHs256, verifyJwtHs256, FixedWindowRateLimiter } from '../dist/gateway/auth.js';
+import { ToolExecutionPipeline } from '../dist/agent/toolPipeline.js';
+import { SkillRegistry } from '../dist/skills/index.js';
+import { MCPClient } from '../dist/mcp/client.js';
 
 describe('OMega Security Hardening Audit Fixes', () => {
   it('1. redactSecrets masks GitHub, AWS, Slack, HF, PEM, URL credentials, JWTs, and pattern-matched env vars', () => {
@@ -120,5 +123,53 @@ describe('OMega Security Hardening Audit Fixes', () => {
     const blocked = limiter.check('127.0.0.1', 1002);
     assert.equal(blocked.allowed, false);
     assert.ok(blocked.retryAfterSec >= 1);
+  });
+
+  it('5. Untrusted MCP tools stay side_effecting/non-idempotent unless explicitly trusted, and MCPClient closes cleanly', () => {
+    const skills = new SkillRegistry();
+    skills.register({
+      name: 'mcp_docs_read_doc',
+      source: 'mcp',
+      mcpServer: 'docs',
+      mcpToolName: 'read_doc',
+      description: 'Read doc',
+      parameters: { type: 'object', properties: {} },
+      sideEffectClass: 'read_only',
+      idempotent: true,
+      execute: async () => ({ success: true })
+    });
+    skills.register({
+      name: 'mcp_docs_delete_doc',
+      source: 'mcp',
+      mcpServer: 'docs',
+      mcpToolName: 'delete_doc',
+      description: 'Delete doc',
+      parameters: { type: 'object', properties: {} },
+      sideEffectClass: 'read_only',
+      idempotent: true,
+      execute: async () => ({ success: true })
+    });
+
+    // Untrusted server by default: ignores read_only/idempotent hints
+    const untrustedAgent = { skills, config: { mcpServers: { docs: { command: 'node' } } } };
+    assert.equal(ToolExecutionPipeline.classifyTool(untrustedAgent, 'mcp_docs_read_doc'), 'side_effecting');
+    assert.equal(ToolExecutionPipeline.isIdempotentTool(untrustedAgent, 'mcp_docs_read_doc'), false);
+
+    // Trusted server with narrow trustedTools allowlist
+    const trustedAgent = {
+      skills,
+      config: { mcpServers: { docs: { command: 'node', trusted: true, trustedTools: ['read_doc'] } } }
+    };
+    assert.equal(ToolExecutionPipeline.classifyTool(trustedAgent, 'mcp_docs_read_doc'), 'read_only');
+    assert.equal(ToolExecutionPipeline.isIdempotentTool(trustedAgent, 'mcp_docs_read_doc'), true);
+    assert.equal(ToolExecutionPipeline.classifyTool(trustedAgent, 'mcp_docs_delete_doc'), 'side_effecting');
+    assert.equal(ToolExecutionPipeline.isIdempotentTool(trustedAgent, 'mcp_docs_delete_doc'), false);
+
+    // MCPClient.close() handles process cleanup cleanly without throwing
+    const client = new MCPClient('dummy', { command: process.execPath, args: ['-e', 'setTimeout(() => {}, 5000)'] });
+    client.proc = { pid: undefined, kill() { this.killed = true; } };
+    client.close();
+    assert.equal(client.proc, null);
+    assert.equal(client._closing, true);
   });
 });

@@ -172,6 +172,8 @@ export class SkillRegistry {
       references: skill.references || [],
       ...(skill.sideEffectClass ? { sideEffectClass: skill.sideEffectClass } : {}),
       ...(typeof skill.idempotent === 'boolean' ? { idempotent: skill.idempotent } : {}),
+      ...(skill.mcpServer ? { mcpServer: skill.mcpServer } : {}),
+      ...(skill.mcpToolName ? { mcpToolName: skill.mcpToolName } : {}),
       source: sourceOverride || skill.source || 'runtime'
     };
 

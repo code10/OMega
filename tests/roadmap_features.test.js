@@ -117,7 +117,9 @@ test('OMGitManager links node_modules into worktree and includes untracked files
     // Main node_modules must still exist untouched
     assert.equal(fs.existsSync(path.join(tmpRepo, 'node_modules', 'demo-pkg', 'index.js')), true);
   } finally {
-    fs.rmSync(tmpRepo, { recursive: true, force: true });
+    try {
+      fs.rmSync(tmpRepo, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch { /* ignore transient Windows handle lock */ }
   }
 });
 

@@ -171,6 +171,8 @@ export interface SkillDefinition<TArgs = Record<string, any>> {
   disableModelInvocation?: boolean;
   sideEffectClass?: ToolSideEffectClass;
   idempotent?: boolean;
+  mcpServer?: string;
+  mcpToolName?: string;
   execute: (args: TArgs, context?: SkillContext) => Promise<SkillResult | unknown> | SkillResult | unknown;
 }
 
@@ -324,6 +326,10 @@ export interface MCPServerConfig {
   headers?: Record<string, string>;
   enabled?: boolean;
   timeoutMs?: number;
+  /** Honor server-supplied tool annotations (sideEffectClass/idempotent). Defaults to false. */
+  trusted?: boolean;
+  /** Optional per-server allowlist of leaf tool names; honored only when trusted is true. */
+  trustedTools?: string[];
   [key: string]: unknown;
 }
 

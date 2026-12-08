@@ -134,6 +134,8 @@ export class MCPClient {
     this.proc = spawn(this.command, this.args, {
       cwd: this.cwd,
       env: buildSafeChildEnv(process.env, this.env, this.inheritSensitiveEnv),
+      detached: process.platform !== 'win32',
+      windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
     });
 
@@ -335,12 +337,31 @@ export class MCPClient {
     this._closing = true;
     this._connected = false;
     if (this.proc) {
+      const proc = this.proc;
+      this.proc = null;
+      const pid = proc.pid;
       try {
-        this.proc.kill();
+        if (pid && process.platform === 'win32') {
+          const killer = spawn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+            stdio: 'ignore',
+            windowsHide: true
+          });
+          killer.on('error', () => {
+            try { proc.kill(); } catch { /* ignore */ }
+          });
+          killer.unref();
+        } else if (pid && process.platform !== 'win32') {
+          try {
+            process.kill(-pid, 'SIGTERM');
+          } catch {
+            proc.kill('SIGTERM');
+          }
+        } else {
+          proc.kill();
+        }
       } catch (err: any) {
         log.debug(`Error killing MCP process '${this.name}': ${err.message}`);
       }
-      this.proc = null;
     }
   }
 }
@@ -374,6 +395,8 @@ export class MCPManager {
             skillRegistry.register({
               name: skillName,
               source: 'mcp',
+              mcpServer: serverName,
+              mcpToolName: tool.name,
               description: `[MCP:${serverName}] ${cleanDesc}`,
               parameters: tool.inputSchema || { type: 'object', properties: {} },
               execute: async (args: Record<string, any>) => {

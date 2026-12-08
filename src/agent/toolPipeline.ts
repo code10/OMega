@@ -125,11 +125,46 @@ export interface ToolPipelineResult {
 }
 
 export class ToolExecutionPipeline {
+  private static isUntrustedMcpTool(
+    agent: OMAgent | null | undefined,
+    toolName: string
+  ): boolean {
+    const skill = agent?.skills?.get?.(toolName);
+    const isMcp = skill?.source === 'mcp' || toolName.startsWith('mcp_');
+    if (!isMcp) return false;
+
+    const mcpServers = agent?.config?.mcpServers;
+    let serverId = skill?.mcpServer;
+    if (!serverId && mcpServers) {
+      for (const candidate of Object.keys(mcpServers)) {
+        const prefix = `mcp_${candidate.replace(/[^a-zA-Z0-9_-]/g, '_')}_`;
+        if (toolName.startsWith(prefix)) {
+          serverId = candidate;
+          break;
+        }
+      }
+    }
+    if (!serverId) return true;
+
+    const server = mcpServers?.[serverId];
+    if (!server || server.trusted !== true) return true;
+
+    if (Array.isArray(server.trustedTools) && server.trustedTools.length > 0) {
+      const leaf = skill?.mcpToolName
+        || toolName.slice(`mcp_${serverId.replace(/[^a-zA-Z0-9_-]/g, '_')}_`.length);
+      return !server.trustedTools.includes(leaf);
+    }
+    return false;
+  }
+
   static classifyTool(
     agent: OMAgent | null | undefined,
     toolName: string,
     args?: Record<string, unknown>
   ): ToolSideEffectClass {
+    if (ToolExecutionPipeline.isUntrustedMcpTool(agent, toolName)) {
+      return 'side_effecting';
+    }
     const skill = agent?.skills?.get?.(toolName);
     if (skill?.sideEffectClass) {
       return skill.sideEffectClass;
@@ -148,6 +183,9 @@ export class ToolExecutionPipeline {
     toolName: string,
     args?: Record<string, unknown>
   ): boolean {
+    if (ToolExecutionPipeline.isUntrustedMcpTool(agent, toolName)) {
+      return false;
+    }
     const skill = agent?.skills?.get?.(toolName);
     if (typeof skill?.idempotent === 'boolean') {
       return skill.idempotent;
