@@ -51,6 +51,20 @@ Environment=OM_MEMORY_DIR=${opts.memoryDir}
 ExecStart="${opts.nodePath}" "${opts.cliPath}" ${opts.mode}
 Restart=always
 RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=2G
+TasksMax=512
+ReadWritePaths=${opts.workspaceDir} ${opts.memoryDir}
 
 [Install]
 WantedBy=default.target

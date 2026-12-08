@@ -9,27 +9,49 @@ const SENSITIVE_ENV_KEYS = new Set([
   'DASHSCOPE_API_KEY',
   'GLM_API_KEY',
   'ZHIPU_API_KEY',
+  'HF_TOKEN',
+  'HUGGINGFACE_API_KEY',
+  'HUGGINGFACEHUB_API_TOKEN',
+  'OPENROUTER_API_KEY',
   'OM_GATEWAY_TOKEN',
-  'OM_EMBEDDING_API_KEY'
+  'OM_JWT_SECRET',
+  'OM_EMBEDDING_API_KEY',
+  'AWS_SECRET_ACCESS_KEY',
+  'AWS_SESSION_TOKEN',
+  'GITHUB_TOKEN',
+  'GH_TOKEN',
+  'NPM_TOKEN',
+  'DATABASE_URL',
+  'SLACK_TOKEN'
 ]);
+
+const SENSITIVE_ENV_KEY_RE = /(TOKEN|SECRET|API_?KEY|PASS(?:WORD)?|PWD|CREDENTIAL|AUTH|DSN|DATABASE_URL|CONN(?:ECTION)?_STRING|PRIVATE_KEY)/i;
 
 const SECRET_PATTERNS: RegExp[] = [
   /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g,
   /\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b/g,
   /\bAIza[0-9A-Za-z_-]{20,}\b/g,
-  /\b(Bearer\s+)[A-Za-z0-9._-]{24,}\b/gi
+  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b/g,
+  /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}\b/g,
+  /\bhf_[A-Za-z0-9]{20,}\b/g,
+  /\b(Bearer\s+)[A-Za-z0-9._-]{24,}\b/gi,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+  /\b([a-z][a-z0-9+.-]*:\/\/)[^\s:@/]+:[^\s@/]+@/gi,
+  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g
 ];
 
 /**
- * Redact known API keys, gateway tokens, and common secret token formats from text.
+ * Redact known API keys, sensitive environment values (by allowlist + name pattern),
+ * gateway/JWT tokens, cloud credentials, PEM private keys, and URL credentials from text.
  */
 export function redactSecrets(input: string): string {
   if (!input || typeof input !== 'string') return input;
   let out = input;
 
-  for (const key of SENSITIVE_ENV_KEYS) {
-    const val = process.env[key];
-    if (val && val.length >= 8 && out.includes(val)) {
+  for (const [key, val] of Object.entries(process.env)) {
+    if (!val || val.length < 8) continue;
+    if ((SENSITIVE_ENV_KEYS.has(key) || SENSITIVE_ENV_KEY_RE.test(key)) && out.includes(val)) {
       out = out.split(val).join(`[REDACTED:${key}]`);
     }
   }

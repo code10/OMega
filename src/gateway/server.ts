@@ -18,8 +18,10 @@ import { handleAgentsRoutes } from './routes/agents.js';
 import { handleDaemonRoutes } from './routes/daemon.js';
 import { PluginManager } from '../plugins.js';
 import { handlePluginRoutes } from './routes/plugins.js';
+import { detectSandboxBackend } from '../skills/sandbox.js';
 import {
   authenticateRequest,
+  FixedWindowRateLimiter,
   getRequiredRole,
   hasRole,
   type AuthenticatedUser,
@@ -63,6 +65,10 @@ export async function startGateway(options: Record<string, any> = {}) {
     ...options.auth
   };
   const isMultiUser = authConfig.mode === 'multiuser';
+  const apiRateLimiter = new FixedWindowRateLimiter(
+    Number(options.rateLimitPerMinute ?? (config.gateway as Record<string, any>)?.rateLimitPerMinute ?? 300),
+    60_000
+  );
 
   const getAllowedOrigins = (): string[] => {
     if (Array.isArray(config.gateway?.allowedOrigins)) {
@@ -212,6 +218,19 @@ export async function startGateway(options: Record<string, any> = {}) {
 
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = url.pathname;
+
+    if (pathname.startsWith('/api/')) {
+      const clientIp = req.socket?.remoteAddress || 'unknown';
+      const rl = apiRateLimiter.check(clientIp);
+      if (!rl.allowed) {
+        res.writeHead(429, {
+          'Content-Type': 'application/json',
+          'Retry-After': String(rl.retryAfterSec)
+        });
+        res.end(JSON.stringify({ error: 'Too Many Requests: rate limit exceeded.' }));
+        return;
+      }
+    }
 
     // Enforce Bearer token authentication & RBAC on /api/*
     let authUser: AuthenticatedUser | null = null;
@@ -874,6 +893,13 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
       const actualPort = typeof addr === 'object' && addr ? addr.port : port;
       const url = `http://${host}:${actualPort}`;
       console.log(`\n[OMega] Running live at: \x1b[36m${url}\x1b[0m`);
+      const sbMode = agent.config.security?.sandbox?.mode || 'auto';
+      const sbBackend = detectSandboxBackend(sbMode);
+      if (sbMode !== 'off' && sbBackend === 'none') {
+        console.log(`\x1b[33m[OMega Security] Warning: No OS sandbox backend detected (sandboxBackend=none). Install bubblewrap (Linux) or set security.sandbox.strict=true to enforce isolation.\x1b[0m`);
+      } else {
+        console.log(`[OMega Security] Sandbox backend: \x1b[32m${sbBackend}\x1b[0m`);
+      }
       if (isEphemeralToken) {
         console.log(`[OMega Security] Gateway token: \x1b[33m${authToken}\x1b[0m\n`);
       } else {

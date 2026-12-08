@@ -1040,6 +1040,18 @@ Launcher & Provider Options:
   // Interactive REPL Mode
   agent.startWatching();
   printBanner(agent.config, agent.skills.list(), true, agent.sessionId);
+  try {
+    const sbMode = agent.config.security?.sandbox?.mode || 'auto';
+    if (sbMode !== 'off') {
+      const { detectSandboxBackend } = await import('../dist/skills/sandbox.js');
+      const sbBackend = detectSandboxBackend(sbMode);
+      if (sbBackend === 'none') {
+        console.log(`${C.yellow}[Sandbox Notice]${C.reset} ${C.dim}No OS sandbox backend detected (sandboxBackend=none). Install bubblewrap (Linux) or set security.sandbox.strict=true to enforce isolation.${C.reset}`);
+      }
+    }
+  } catch {
+    // non-fatal sandbox probe
+  }
   console.log(`${C.white}Welcome to OMega!${C.reset} ${C.dim}Type your task below, or ${C.reset}${C.skyBlue}/help${C.reset}${C.dim} for commands. Press Ctrl+C to exit.${C.reset}\n`);
 
   agent.on('config_updated', ({ provider, model }) => {

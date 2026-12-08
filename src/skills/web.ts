@@ -9,6 +9,43 @@ import type { HttpFileInput, HttpImageInput, SkillContext, SkillDefinition, SSEP
 import { consumeSSEStream, extractSSEToken } from '../utils/http.js';
 import { resolveSafePath } from './filesystem.js';
 
+const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10MB cap to prevent OOM on huge responses
+
+export async function readResponseBufferBounded(res: Response, maxBytes = DEFAULT_MAX_RESPONSE_BYTES): Promise<Buffer> {
+  const contentLength = Number(res.headers?.get?.('content-length') || 0);
+  if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+    throw new Error(`Response body (${contentLength} bytes) exceeds maximum allowed size (${maxBytes} bytes).`);
+  }
+  const reader = res.body?.getReader?.();
+  if (!reader) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) {
+      throw new Error(`Response body (${buf.length} bytes) exceeds maximum allowed size (${maxBytes} bytes).`);
+    }
+    return buf;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new Error(`Response body exceeded maximum allowed size (${maxBytes} bytes).`);
+      }
+      chunks.push(value);
+    }
+  }
+  return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+}
+
+export async function readResponseTextBounded(res: Response, maxBytes = DEFAULT_MAX_RESPONSE_BYTES): Promise<string> {
+  const buf = await readResponseBufferBounded(res, maxBytes);
+  return buf.toString('utf8');
+}
+
 function normalizeIpv4Mapped(ip: string): string {
   const low = ip.trim().toLowerCase();
   // Dotted form: ::ffff:127.0.0.1
@@ -265,7 +302,7 @@ export const webSkills: SkillDefinition[] = [
           return { success: false, status: res.status, error: `HTTP ${res.status}: ${res.statusText}` };
         }
 
-        const raw = await res.text();
+        const raw = await readResponseTextBounded(res);
         const cleaned = htmlToMarkdown(raw);
         const truncated = cleaned.slice(0, maxChars);
 
@@ -441,7 +478,7 @@ export const webSkills: SkillDefinition[] = [
         }
 
         if (/^(image|audio|video)\/|application\/(octet-stream|pdf)/i.test(contentType)) {
-          const buf = Buffer.from(await res.arrayBuffer());
+          const buf = await readResponseBufferBounded(res);
           return {
             success: res.ok,
             status: res.status,
@@ -453,9 +490,10 @@ export const webSkills: SkillDefinition[] = [
           };
         }
 
+        const rawText = await readResponseTextBounded(res);
         const data = contentType.includes('application/json')
-          ? await res.json()
-          : await res.text();
+          ? JSON.parse(rawText)
+          : rawText;
 
         return {
           success: res.ok,

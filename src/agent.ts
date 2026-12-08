@@ -532,7 +532,7 @@ export class OMAgent extends EventEmitter {
           const name = String(t?.name || t?.function?.name || '');
           if (this._loadedDeferredTools?.has(name)) return true;
           if (name === 'search_tools' || name === 'load_tool') return true;
-          if (deferMcp && name.startsWith('mcp__')) return false;
+          if (deferMcp && (name.startsWith('mcp__') || name.startsWith('mcp_'))) return false;
           if (deferredPatterns.some((pat) => name.includes(pat))) return false;
           return true;
         });

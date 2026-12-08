@@ -313,7 +313,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const sid = getCurrentSessionId();
     const stream = activeStreams.get(sid);
     if (stream) {
-      try { stream.abortController.abort(); } catch (_) {}
+      try { stream.abortController.abort(); } catch (_) { }
     }
     try {
       await fetch('/api/chat/stop', {
@@ -909,7 +909,7 @@ document.addEventListener('DOMContentLoaded', () => {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ effort })
-      }).catch(() => {});
+      }).catch(() => { });
     }
   }
 
@@ -981,10 +981,10 @@ document.addEventListener('DOMContentLoaded', () => {
       const files: Array<{ path: string; status: string }> = Array.isArray(data?.files)
         ? data.files.map((f: any) => (typeof f === 'string' ? { path: f, status: 'M' } : { path: f.path || f.file || String(f), status: f.status || 'M' }))
         : [
-            ...(Array.isArray(data?.modified) ? data.modified.map((p: string) => ({ path: p, status: 'M' })) : []),
-            ...(Array.isArray(data?.untracked) ? data.untracked.map((p: string) => ({ path: p, status: '?' })) : []),
-            ...(Array.isArray(data?.staged) ? data.staged.map((p: string) => ({ path: p, status: 'A' })) : [])
-          ];
+          ...(Array.isArray(data?.modified) ? data.modified.map((p: string) => ({ path: p, status: 'M' })) : []),
+          ...(Array.isArray(data?.untracked) ? data.untracked.map((p: string) => ({ path: p, status: '?' })) : []),
+          ...(Array.isArray(data?.staged) ? data.staged.map((p: string) => ({ path: p, status: 'A' })) : [])
+        ];
 
       if (diffFilesCountBadge) {
         if (files.length > 0) {
@@ -1607,7 +1607,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Voice Input (Speech-to-Text via Web Speech API)
   let voiceRecognition: any = null;
   let isVoiceRecording = false;
-  let stopVoiceRecordingFn = () => {};
+  let stopVoiceRecordingFn = () => { };
   const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
 
   if (voiceBtn) {
@@ -1678,7 +1678,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
       voiceBtn.addEventListener('click', () => {
         if (isVoiceRecording) {
-          try { voiceRecognition.stop(); } catch (_) {}
+          try { voiceRecognition.stop(); } catch (_) { }
           stopVoiceRecording();
         } else {
           try {
@@ -1702,7 +1702,7 @@ document.addEventListener('DOMContentLoaded', () => {
   async function sendMessage() {
     if (isVoiceRecording) {
       if (voiceRecognition) {
-        try { voiceRecognition.stop(); } catch (_) {}
+        try { voiceRecognition.stop(); } catch (_) { }
       }
       stopVoiceRecordingFn();
     }
@@ -1772,10 +1772,90 @@ document.addEventListener('DOMContentLoaded', () => {
     syncCurrentSessionRunUI();
     void loadSessions();
 
-    // Running badge
+    // Thinking badge (3D rotating Fibonacci dotted sphere)
+    const createThinkingSphere = (size = 24): HTMLCanvasElement => {
+      const canvas = document.createElement('canvas');
+      canvas.className = 'thinking-sphere';
+      const dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.round(size * dpr);
+      canvas.height = Math.round(size * dpr);
+      canvas.style.width = `${size}px`;
+      canvas.style.height = `${size}px`;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return canvas;
+
+      // 46 Fibonacci lattice points on unit sphere
+      const N = 46;
+      const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+      const points: Array<{ x: number; y: number; z: number }> = [];
+      for (let i = 0; i < N; i++) {
+        const y = 1 - (i / (N - 1)) * 2;
+        const r = Math.sqrt(Math.max(0, 1 - y * y));
+        const theta = goldenAngle * i;
+        points.push({ x: Math.cos(theta) * r, y, z: Math.sin(theta) * r });
+      }
+
+      const cx = (size * dpr) / 2;
+      const cy = (size * dpr) / 2;
+      const radius = size * dpr * 0.41;
+      const startTime = performance.now();
+
+      const drawFrame = (now: number) => {
+        if (!canvas.isConnected) return;
+        const t = (now - startTime) * 0.001;
+        const rotY = t * 1.15;
+        const rotX = 0.36 + Math.sin(t * 0.7) * 0.14;
+        const cosY = Math.cos(rotY);
+        const sinY = Math.sin(rotY);
+        const cosX = Math.cos(rotX);
+        const sinX = Math.sin(rotX);
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        const projected: Array<{ sx: number; sy: number; z: number; depth: number }> = [];
+        for (const p of points) {
+          // Rotate around Y then X
+          const x1 = p.x * cosY - p.z * sinY;
+          const z1 = p.x * sinY + p.z * cosY;
+          const y2 = p.y * cosX - z1 * sinX;
+          const z2 = p.y * sinX + z1 * cosX;
+
+          const perspective = 2.5 / (2.5 - z2 * 0.75);
+          const sx = cx + x1 * radius * perspective;
+          const sy = cy + y2 * radius * perspective;
+          const depth = (z2 + 1) * 0.5; // 0 (back) .. 1 (front)
+          projected.push({ sx, sy, z: z2, depth });
+        }
+
+        projected.sort((a, b) => a.z - b.z);
+
+        for (const pt of projected) {
+          const dotR = (0.42 + pt.depth * 0.88) * dpr;
+          const alpha = 0.12 + Math.pow(pt.depth, 1.55) * 0.88;
+          const rCol = Math.round(229 + pt.depth * 26);
+          const gCol = Math.round(169 + pt.depth * 48);
+          const bCol = Math.round(60 + pt.depth * 85);
+          ctx.fillStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${alpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.arc(pt.sx, pt.sy, dotR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        requestAnimationFrame(drawFrame);
+      };
+
+      requestAnimationFrame(drawFrame);
+      return canvas;
+    };
+
     const runningBadge = document.createElement('div');
     runningBadge.className = 'running-badge';
-    runningBadge.innerHTML = `<div class="spinner"></div><span class="running-status-text">Thinking...</span>`;
+    const sphereEl = createThinkingSphere(24);
+    const statusTextEl = document.createElement('span');
+    statusTextEl.className = 'running-status-text';
+    statusTextEl.textContent = 'Thinking...';
+    runningBadge.appendChild(sphereEl);
+    runningBadge.appendChild(statusTextEl);
     bubble.appendChild(runningBadge);
 
     const streamState: { thoughts: any[]; tools: any[]; fallbacks: any[] } = {

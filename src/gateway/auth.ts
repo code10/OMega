@@ -51,12 +51,20 @@ function base64UrlDecode(input: string): string {
   return Buffer.from(input, 'base64url').toString('utf8');
 }
 
+const DEFAULT_JWT_TTL_SECONDS = 12 * 3600;
+
 export function signJwtHs256(
-  payload: { sub: string; role: UserRole; exp?: number },
+  payload: { sub: string; role: UserRole; exp?: number; iat?: number; nbf?: number },
   secret: string
 ): string {
+  const nowSec = Math.floor(Date.now() / 1000);
+  const fullPayload = {
+    ...payload,
+    iat: typeof payload.iat === 'number' ? payload.iat : nowSec,
+    exp: typeof payload.exp === 'number' ? payload.exp : nowSec + DEFAULT_JWT_TTL_SECONDS
+  };
   const header = base64UrlEncode(JSON.stringify({ alg: 'HS256', typ: 'JWT' }));
-  const body = base64UrlEncode(JSON.stringify(payload));
+  const body = base64UrlEncode(JSON.stringify(fullPayload));
   const signingInput = `${header}.${body}`;
   const sig = crypto.createHmac('sha256', secret).update(signingInput).digest('base64url');
   return `${signingInput}.${sig}`;
@@ -75,7 +83,11 @@ export function verifyJwtHs256(token: string, secret: string): AuthenticatedUser
     const header = JSON.parse(base64UrlDecode(headerB64));
     if (header?.alg !== 'HS256') return null;
     const payload = JSON.parse(base64UrlDecode(bodyB64));
-    if (typeof payload?.exp === 'number' && Math.floor(Date.now() / 1000) >= payload.exp) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (typeof payload?.exp === 'number' && nowSec >= payload.exp) {
+      return null;
+    }
+    if (typeof payload?.nbf === 'number' && nowSec < payload.nbf) {
       return null;
     }
     const id = String(payload?.sub || payload?.id || '').trim();
@@ -87,6 +99,42 @@ export function verifyJwtHs256(token: string, secret: string): AuthenticatedUser
     return { id, role };
   } catch {
     return null;
+  }
+}
+
+/**
+ * Lightweight fixed-window in-memory rate limiter for Gateway /api/* endpoints.
+ */
+export class FixedWindowRateLimiter {
+  private _buckets = new Map<string, { count: number; resetAt: number }>();
+  readonly maxRequests: number;
+  readonly windowMs: number;
+
+  constructor(maxRequests = 240, windowMs = 60_000) {
+    this.maxRequests = Math.max(1, maxRequests);
+    this.windowMs = Math.max(1000, windowMs);
+  }
+
+  check(key: string, now = Date.now()): { allowed: boolean; remaining: number; retryAfterSec: number } {
+    if (this._buckets.size > 2000) {
+      for (const [k, v] of this._buckets.entries()) {
+        if (now >= v.resetAt) this._buckets.delete(k);
+      }
+    }
+    const cur = this._buckets.get(key);
+    if (!cur || now >= cur.resetAt) {
+      this._buckets.set(key, { count: 1, resetAt: now + this.windowMs });
+      return { allowed: true, remaining: this.maxRequests - 1, retryAfterSec: 0 };
+    }
+    if (cur.count >= this.maxRequests) {
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSec: Math.max(1, Math.ceil((cur.resetAt - now) / 1000))
+      };
+    }
+    cur.count++;
+    return { allowed: true, remaining: this.maxRequests - cur.count, retryAfterSec: 0 };
   }
 }
 

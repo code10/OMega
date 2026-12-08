@@ -70,7 +70,12 @@ export function matchesDenyCommandRule(command: string, rules: string[]): boolea
 
   for (const seg of segments) {
     for (const rule of normalizedRules) {
-      if (seg === rule || seg.startsWith(`${rule} `)) {
+      if (
+        seg === rule ||
+        seg.startsWith(`${rule} `) ||
+        seg.startsWith(`${rule}/`) ||
+        (rule.endsWith('/') && seg.startsWith(rule))
+      ) {
         return true;
       }
     }

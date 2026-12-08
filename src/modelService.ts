@@ -57,7 +57,7 @@ export class ModelService {
       const isOllamaCloud = m.provider === 'ollama' && (/:cloud$/i.test(m.id) || m.target === 'cloud');
       return {
         ...m,
-        target: isOllamaCloud ? 'cloud' : 'local',
+        target: 'local',
         installed: m.installed ?? installed,
         hardwareFit: isOllamaCloud
           ? {

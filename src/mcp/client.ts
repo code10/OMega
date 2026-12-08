@@ -162,6 +162,12 @@ export class MCPClient {
   }
 
   _onData(chunk: string) {
+    const MAX_MCP_BUFFER_CHARS = 16 * 1024 * 1024;
+    if (this._buffer.length + chunk.length > MAX_MCP_BUFFER_CHARS) {
+      log.warn(`MCP '${this.name}' stdout buffer exceeded ${MAX_MCP_BUFFER_CHARS} chars; resetting buffer to prevent OOM.`);
+      this._buffer = '';
+      return;
+    }
     this._buffer += chunk;
     let idx;
     while ((idx = this._buffer.indexOf('\n')) !== -1) {
@@ -357,12 +363,18 @@ export class MCPManager {
 
         const tools = await client.listTools();
         for (const tool of tools) {
-          const skillName = `mcp_${serverName}_${tool.name}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const safeToolName = String(tool.name || '').replace(/[^a-zA-Z0-9_.-]/g, '_').slice(0, 64);
+          const skillName = `mcp_${serverName}_${safeToolName}`.replace(/[^a-zA-Z0-9_-]/g, '_');
+          const cleanDesc = String(tool.description || safeToolName)
+            .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ')
+            .replace(/\r/g, ' ')
+            .trim()
+            .slice(0, 1500);
           if (skillRegistry) {
             skillRegistry.register({
               name: skillName,
               source: 'mcp',
-              description: `[MCP:${serverName}] ${tool.description || tool.name}`,
+              description: `[MCP:${serverName}] ${cleanDesc}`,
               parameters: tool.inputSchema || { type: 'object', properties: {} },
               execute: async (args: Record<string, any>) => {
                 const res = await client.callTool(tool.name, args);
