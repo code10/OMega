@@ -13,6 +13,7 @@ import { OMGitManager } from './git.js';
 import { createLogger } from './utils/logger.js';
 import { handleSlashControl } from './agent/slashCommands.js';
 import { compactHistoryIfNeeded } from './agent/compaction.js';
+import { compressToolOutput } from './agent/toolCompression.js';
 import { buildPromptParts as buildAgentPromptParts, buildRecallContext, buildSystemPrompt as buildAgentSystemPrompt } from './agent/promptBuilder.js';
 import { executeAgentRun } from './agent/runner.js';
 import { OMSystemOne } from './systemOne.js';
@@ -588,7 +589,7 @@ export class OMAgent extends EventEmitter {
     return `${text.slice(0, headLen)}\n...[truncated ${removed} chars for token efficiency.${offloadNote}]${errBlock}\n${text.slice(text.length - tailLen)}`;
   }
 
-  _compactToolOutput(rawOutput: any, meta?: { toolName?: string; runId?: string }) {
+  _compactToolOutput(rawOutput: any, meta?: { toolName?: string; runId?: string; toolArgs?: Record<string, any> }) {
     const globalLimit = Number((this.config as Record<string, any>).maxToolOutputChars) || MAX_TOOL_OUTPUT_CHARS;
     const customToolLimits = ((this.config as Record<string, any>).toolOutputLimits || {}) as Record<string, number>;
     const perToolLimit = meta?.toolName
@@ -597,21 +598,51 @@ export class OMAgent extends EventEmitter {
     const limit = typeof perToolLimit === 'number' && perToolLimit > 0
       ? Math.min(globalLimit, perToolLimit)
       : globalLimit;
-    if (typeof rawOutput === 'string') {
-      if (rawOutput.length <= limit) return rawOutput;
-      const offloadedPath = this._offloadLargeOutput(rawOutput, meta);
-      return this._headTailWithErrors(rawOutput, limit, offloadedPath);
+
+    // Lossless-first, command-aware pre-compression (ANSI strip, test/build noise filter,
+    // repeated-line collapse, and tabular JSON array compaction). Never mutates read_file/patch_file.
+    const compressionCfg = (this.config as Record<string, any>).toolCompression;
+    const compRes = compressToolOutput(rawOutput, meta, compressionCfg);
+    const compressed = compRes.output;
+
+    if (typeof compressed === 'string') {
+      const rawLen = typeof rawOutput === 'string' ? rawOutput.length : compressed.length;
+      if (compressed.length <= limit) {
+        if (rawLen > limit && compRes.savedChars > 0) {
+          const offloadedPath = this._offloadLargeOutput(typeof rawOutput === 'string' ? rawOutput : compressed, meta);
+          if (offloadedPath) {
+            return `${compressed}\n[Compressed from ${rawLen} chars; full output saved to ${offloadedPath}]`;
+          }
+        }
+        return compressed;
+      }
+      const offloadedPath = this._offloadLargeOutput(typeof rawOutput === 'string' ? rawOutput : compressed, meta);
+      return this._headTailWithErrors(compressed, limit, offloadedPath);
     }
 
-    const str = JSON.stringify(rawOutput);
-    if (str.length <= limit) return str;
+    const str = JSON.stringify(compressed);
+    const rawStr = compressed === rawOutput ? str : JSON.stringify(rawOutput);
+    if (str.length <= limit) {
+      // If the raw payload exceeded `limit` before compression, still preserve the full raw
+      // output in offload_cache and annotate the compressed object so nothing is ever lost.
+      if (rawStr.length > limit && compRes.savedChars > 0 && compressed && typeof compressed === 'object' && !Array.isArray(compressed)) {
+        const offloadedPath = this._offloadLargeOutput(rawStr, meta);
+        return JSON.stringify({
+          ...compressed,
+          outputTruncated: true,
+          outputCompressed: true,
+          ...(offloadedPath ? { offloadedPath } : {})
+        });
+      }
+      return str;
+    }
 
-    const offloadedPath = this._offloadLargeOutput(str, meta);
+    const offloadedPath = this._offloadLargeOutput(rawStr, meta);
 
     // Preserve valid JSON by truncating large string fields inside object results
-    if (rawOutput && typeof rawOutput === 'object' && !Array.isArray(rawOutput)) {
+    if (compressed && typeof compressed === 'object' && !Array.isArray(compressed)) {
       const cloned: Record<string, any> = {
-        ...rawOutput,
+        ...compressed,
         outputTruncated: true,
         ...(offloadedPath ? { offloadedPath } : {})
       };
@@ -646,7 +677,7 @@ export class OMAgent extends EventEmitter {
     }
 
     return JSON.stringify({
-      success: rawOutput?.success !== false,
+      success: compressed?.success !== false,
       outputTruncated: true,
       ...(offloadedPath ? { offloadedPath } : {}),
       preview: `${str.slice(0, Math.max(512, limit - 250))}...[truncated ${str.length - Math.max(512, limit - 250)} chars for token efficiency]`

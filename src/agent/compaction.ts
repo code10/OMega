@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { estimateMessagesTokens, getModelContextLimit } from '../tokenizer.js';
 import { createLogger } from '../utils/logger.js';
+import { evictDuplicateToolOutputs, resolveToolCompressionConfig } from './toolCompression.js';
 
 const log = createLogger('OMAgent:Compaction');
 
@@ -177,6 +178,9 @@ function findCompactionSplit(agent: any): { older: any[]; recent: any[]; totalTo
  */
 export function compactHistoryIfNeeded(agent: any) {
   evictStaleFileReads(agent.history, agent.config?.workspaceDir);
+  if (resolveToolCompressionConfig(agent.config?.toolCompression).dedupCrossTurn) {
+    evictDuplicateToolOutputs(agent.history);
+  }
   const split = findCompactionSplit(agent);
   if (!split) return;
   const { older, recent, totalTokens } = split;
@@ -241,6 +245,9 @@ export async function compactHistory(
   options: { useLLM?: boolean; model?: string } = {}
 ): Promise<{ compacted: boolean; mode?: 'llm' | 'heuristic' }> {
   evictStaleFileReads(agent.history, agent.config?.workspaceDir);
+  if (resolveToolCompressionConfig(agent.config?.toolCompression).dedupCrossTurn) {
+    evictDuplicateToolOutputs(agent.history);
+  }
   const split = findCompactionSplit(agent);
   if (!split) {
     return { compacted: false };
