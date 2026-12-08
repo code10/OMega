@@ -573,6 +573,8 @@ Usage:
   om heal "<error>" [--test "<cmd>"]    Run explicit self-heal diagnosis & patch (--auto-commit optional)
   om distill                            Distill session memory into MEMORY.md
   om service <action>                   Manage 24/7 native OS service (install|uninstall|status)
+  om mcp <auth|status|logout> [server]  Authenticate remote MCP servers via OAuth 2.1 PKCE (~/.omega/credentials)
+  om telemetry [--days=7] [--json]      Inspect local dogfooding metrics & tuning recommendations
 
 Launcher & Provider Options:
   --provider <name>                     Provider (ollama, openai, anthropic, gemini, openrouter, lmstudio, vllm, openai-compatible, local)
@@ -925,6 +927,112 @@ Launcher & Provider Options:
       const res = getServiceStatus(serviceOpts);
       console.log(JSON.stringify(res, null, 2));
     }
+    return;
+  }
+
+  if (args[0] === 'mcp') {
+    const sub = (args[1] || 'status').toLowerCase();
+    const { loadConfig } = await import('../dist/config.js');
+    const { MCPCredentialStore } = await import('../dist/mcp/credentials.js');
+    const { runInteractiveMcpOAuthFlow } = await import('../dist/mcp/oauth.js');
+    const cfg = loadConfig(overrides);
+    const store = new MCPCredentialStore();
+
+    if (sub === 'status' || sub === 'list') {
+      const tokens = store.list();
+      if (jsonOutput || args.includes('--json')) {
+        console.log(JSON.stringify({ credentialsDir: store.dir, tokens }, null, 2));
+        return;
+      }
+      console.log(`${C.bold}MCP OAuth Credentials${C.reset} (${C.dim}${store.filePath}${C.reset})`);
+      if (tokens.length === 0) {
+        console.log(`  ${C.dim}No stored MCP OAuth tokens. Run 'om mcp auth <server>' to authenticate.${C.reset}`);
+      } else {
+        for (const t of tokens) {
+          const stateTag = t.expired ? `${C.yellow}expired${C.reset}` : `${C.green}active${C.reset}`;
+          const refreshTag = t.hasRefreshToken ? 'refreshable' : 'no-refresh';
+          console.log(`  - ${C.skyBlue}${t.serverId}${C.reset} (${t.resourceUrl}) [${stateTag}, ${refreshTag}]`);
+        }
+      }
+      return;
+    }
+
+    if (sub === 'logout' || sub === 'revoke') {
+      const serverName = args[2];
+      if (!serverName) {
+        console.error(`${C.red}Usage: om mcp logout <server-name>${C.reset}`);
+        process.exit(1);
+      }
+      const removed = store.delete(serverName);
+      console.log(removed
+        ? `${C.green}Removed stored OAuth token(s) for MCP server '${serverName}'.${C.reset}`
+        : `${C.yellow}No stored OAuth token found for MCP server '${serverName}'.${C.reset}`);
+      return;
+    }
+
+    if (sub === 'auth' || sub === 'login') {
+      const serverName = args[2];
+      if (!serverName) {
+        console.error(`${C.red}Usage: om mcp auth <server-name> [--url=<resource-url>] [--no-browser]${C.reset}`);
+        process.exit(1);
+      }
+      const serverCfg = cfg.mcpServers?.[serverName] || {};
+      const urlFlag = args.find((a) => a.startsWith('--url='));
+      const resourceUrl = (urlFlag ? urlFlag.slice('--url='.length) : '') || serverCfg.url;
+      if (!resourceUrl) {
+        console.error(`${C.red}MCP server '${serverName}' has no 'url' configured. Pass --url=https://... or add it to mcpServers in omega.config.json.${C.reset}`);
+        process.exit(1);
+      }
+      const oauthCfg = serverCfg.oauth || {};
+      const record = await runInteractiveMcpOAuthFlow({
+        serverId: serverName,
+        resourceUrl,
+        discoveryUrl: oauthCfg.discoveryUrl,
+        clientId: oauthCfg.clientId,
+        clientSecret: oauthCfg.clientSecret,
+        scopes: Array.isArray(oauthCfg.scopes) ? oauthCfg.scopes : undefined,
+        credentialStore: store,
+        openBrowser: !args.includes('--no-browser'),
+        onAuthUrl: (authUrl) => {
+          console.log(`\n${C.skyBlue}Authorize MCP server '${serverName}' in your browser:${C.reset}\n  ${authUrl}\n`);
+          console.log(`${C.dim}Waiting for loopback OAuth 2.1 PKCE callback...${C.reset}`);
+        }
+      });
+      console.log(`${C.green}Authenticated '${record.serverId}'${C.reset} (${record.resourceUrl}). Token saved to ${C.dim}${store.filePath}${C.reset}.`);
+      return;
+    }
+
+    console.error(`${C.red}Unknown mcp subcommand '${sub}'. Use: om mcp auth <server> | om mcp status | om mcp logout <server>${C.reset}`);
+    process.exit(1);
+  }
+
+  if (args[0] === 'telemetry') {
+    const {
+      readTelemetryRecords,
+      summarizeTelemetry,
+      formatTelemetryReport,
+      resetTelemetry,
+      resolveTelemetryPath
+    } = await import('../dist/telemetry.js');
+
+    if (args.includes('--reset')) {
+      const removed = resetTelemetry();
+      console.log(removed
+        ? `${C.green}Cleared local telemetry log (${resolveTelemetryPath()}).${C.reset}`
+        : `${C.yellow}No local telemetry log found at ${resolveTelemetryPath()}.${C.reset}`);
+      return;
+    }
+
+    const daysFlag = args.find((a) => a.startsWith('--days='));
+    const sinceDays = daysFlag ? Number(daysFlag.slice('--days='.length)) : 7;
+    const records = readTelemetryRecords({ sinceDays: Number.isFinite(sinceDays) ? sinceDays : 7 });
+    const summary = summarizeTelemetry(records);
+    if (jsonOutput || args.includes('--json')) {
+      console.log(JSON.stringify({ filePath: resolveTelemetryPath(), sinceDays, summary }, null, 2));
+      return;
+    }
+    console.log(formatTelemetryReport(summary));
+    console.log(`\n${C.dim}Local file: ${resolveTelemetryPath()} (window: last ${sinceDays} day(s))${C.reset}`);
     return;
   }
 

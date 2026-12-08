@@ -664,10 +664,24 @@ export class OMAgent extends EventEmitter {
 
   _accumulateUsage(usage: TokenUsage | Record<string, unknown> | undefined) {
     if (!usage || typeof usage !== 'object') return;
-    const u = usage as Record<string, unknown>;
+    const u = usage as Record<string, any>;
     const prompt = Number(u.prompt_tokens ?? u.input_tokens ?? u.promptTokenCount ?? u.promptTokens ?? 0) || 0;
     const completion = Number(u.completion_tokens ?? u.output_tokens ?? u.candidatesTokenCount ?? u.completionTokens ?? 0) || 0;
     const total = Number(u.total_tokens ?? u.totalTokenCount ?? u.totalTokens ?? (prompt + completion)) || (prompt + completion);
+    const cached = Number(
+      u.cachedTokens ??
+      u.cached_tokens ??
+      u.cache_read_input_tokens ??
+      u.cachedContentTokenCount ??
+      u.prompt_tokens_details?.cached_tokens ??
+      u.input_tokens_details?.cached_tokens ??
+      0
+    ) || 0;
+    const cacheCreation = Number(
+      u.cacheCreationTokens ??
+      u.cache_creation_input_tokens ??
+      0
+    ) || 0;
     this.usageStats.promptTokens += prompt;
     this.usageStats.completionTokens += completion;
     this.usageStats.totalTokens += total;
@@ -681,7 +695,13 @@ export class OMAgent extends EventEmitter {
         model: this.config.model
       };
     }
-    return { promptTokens: prompt, completionTokens: completion, totalTokens: total };
+    return {
+      promptTokens: prompt,
+      completionTokens: completion,
+      totalTokens: total,
+      cachedTokens: cached,
+      cacheCreationTokens: cacheCreation
+    };
   }
 
   /**

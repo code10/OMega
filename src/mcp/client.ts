@@ -3,6 +3,8 @@ import { createLogger } from '../utils/logger.js';
 import { fetchWithTimeout } from '../utils/http.js';
 import { buildSafeChildEnv } from '../utils/redact.js';
 import { PACKAGE_VERSION } from '../config.js';
+import { MCPCredentialStore } from './credentials.js';
+import { discoverOAuthServerMetadata, refreshOAuthToken } from './oauth.js';
 
 const log = createLogger('MCPClient');
 
@@ -34,7 +36,16 @@ export class MCPClient {
   onSampling?: (params: Record<string, any>) => Promise<Record<string, any>> | Record<string, any>;
   onElicitation?: (params: Record<string, any>) => Promise<Record<string, any>> | Record<string, any>;
   onProgress?: (params: Record<string, any>) => void;
-  oauth?: { accessToken?: string; tokenEnv?: string; discoveryUrl?: string };
+  oauth?: {
+    accessToken?: string;
+    tokenEnv?: string;
+    discoveryUrl?: string;
+    clientId?: string;
+    clientSecret?: string;
+    scopes?: string[];
+  };
+  credentialStore: MCPCredentialStore;
+  _hasStaticAuth: boolean;
 
   constructor(name: string, serverConfig: Record<string, any> = {}) {
     this.name = name;
@@ -42,10 +53,14 @@ export class MCPClient {
     this.url = serverConfig.url || '';
     this.headers = { ...serverConfig.headers };
     this.oauth = serverConfig.oauth;
+    this.credentialStore = serverConfig.credentialStore instanceof MCPCredentialStore
+      ? serverConfig.credentialStore
+      : new MCPCredentialStore(serverConfig.credentialsDir);
     const oauthToken = serverConfig.oauth?.accessToken || (serverConfig.oauth?.tokenEnv ? process.env[serverConfig.oauth.tokenEnv] : undefined);
     if (oauthToken && !this.headers.Authorization) {
       this.headers.Authorization = `Bearer ${oauthToken}`;
     }
+    this._hasStaticAuth = Boolean(this.headers.Authorization);
     this.roots = Array.isArray(serverConfig.roots) ? serverConfig.roots : [];
     this.onSampling = serverConfig.onSampling;
     this.onElicitation = serverConfig.onElicitation;
@@ -83,30 +98,38 @@ export class MCPClient {
     authorizationServers: string[];
     authorizationEndpoint?: string;
     tokenEndpoint?: string;
+    registrationEndpoint?: string;
   } | null> {
     if (!this.url) return null;
-    try {
-      const origin = new URL(this.url).origin;
-      const resourceMetadataUrl = this.oauth?.discoveryUrl || `${origin}/.well-known/oauth-protected-resource`;
-      const res = await fetchWithTimeout(resourceMetadataUrl, { method: 'GET' }, Math.min(this.timeoutMs, 8000));
-      if (!res.ok) return null;
-      const meta: any = await res.json();
-      const authServers: string[] = Array.isArray(meta?.authorization_servers) ? meta.authorization_servers : [];
-      let authorizationEndpoint: string | undefined;
-      let tokenEndpoint: string | undefined;
-      if (authServers.length > 0) {
-        const asUrl = `${String(authServers[0]).replace(/\/+$/, '')}/.well-known/oauth-authorization-server`;
-        const asRes = await fetchWithTimeout(asUrl, { method: 'GET' }, Math.min(this.timeoutMs, 8000)).catch(() => null);
-        if (asRes?.ok) {
-          const asMeta: any = await asRes.json();
-          authorizationEndpoint = asMeta?.authorization_endpoint;
-          tokenEndpoint = asMeta?.token_endpoint;
-        }
+    return discoverOAuthServerMetadata(this.url, {
+      discoveryUrl: this.oauth?.discoveryUrl,
+      timeoutMs: Math.min(this.timeoutMs, 8000)
+    });
+  }
+
+  /**
+   * Load and (if needed) refresh the stored OAuth 2.1 access token for this remote MCP server.
+   */
+  async _ensureValidOAuthHeader(forceRefresh = false): Promise<boolean> {
+    if (this.transport !== 'http' || !this.url || this._hasStaticAuth) return false;
+    let record = this.credentialStore.get(this.name, this.url);
+    if (!record) return false;
+    if ((forceRefresh || MCPCredentialStore.isExpired(record)) && record.refreshToken && record.tokenEndpoint) {
+      try {
+        record = await refreshOAuthToken(record, {
+          timeoutMs: Math.min(this.timeoutMs, 15000),
+          credentialStore: this.credentialStore
+        });
+      } catch (err: any) {
+        log.warn(`OAuth token refresh failed for MCP '${this.name}': ${err.message}`);
+        if (forceRefresh) return false;
       }
-      return { resourceMetadataUrl, authorizationServers: authServers, authorizationEndpoint, tokenEndpoint };
-    } catch {
-      return null;
     }
+    if (record?.accessToken) {
+      this.headers.Authorization = `${record.tokenType || 'Bearer'} ${record.accessToken}`;
+      return true;
+    }
+    return false;
   }
 
   async connect() {
@@ -254,7 +277,8 @@ export class MCPClient {
   async request(method: string, params: Record<string, any> = {}) {
     const id = this._nextId++;
     if (this.transport === 'http') {
-      const res = await fetchWithTimeout(this.url, {
+      await this._ensureValidOAuthHeader();
+      const doHttpPost = () => fetchWithTimeout(this.url, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -264,6 +288,14 @@ export class MCPClient {
         },
         body: JSON.stringify({ jsonrpc: '2.0', id, method, params })
       }, this.timeoutMs);
+
+      let res = await doHttpPost();
+      if (res.status === 401 && !this._hasStaticAuth) {
+        const refreshed = await this._ensureValidOAuthHeader(true);
+        if (refreshed) {
+          res = await doHttpPost();
+        }
+      }
       const sid = res.headers?.get?.('mcp-session-id');
       if (sid) this._sessionHeader = sid;
       if (!res.ok) {

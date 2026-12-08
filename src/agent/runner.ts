@@ -5,6 +5,7 @@ import { buildIncrementalRepoMap, getFileDiagnostics } from '../skills/codeIntel
 import { ModelRouter } from '../providers/router.js';
 import { OMSelfHealer, type SelfHealResult } from '../selfHeal.js';
 import { ToolExecutionPipeline, type ApprovalChannel } from './toolPipeline.js';
+import { computeCacheHitRate, recordRunTelemetry, type ToolTelemetryStats } from '../telemetry.js';
 import {
   captureWorkspaceState,
   detectWorkspaceDrift,
@@ -218,13 +219,56 @@ export async function executeAgentRun(
     }
   }
   let promptNeedsRefresh = false;
-  const runUsage: { promptTokens: number; completionTokens: number; totalTokens: number } = resumeCp?.usage
+  const runUsage: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+    cachedTokens: number;
+    cacheCreationTokens: number;
+  } = resumeCp?.usage
     ? {
         promptTokens: Number(resumeCp.usage.promptTokens || 0),
         completionTokens: Number(resumeCp.usage.completionTokens || 0),
-        totalTokens: Number(resumeCp.usage.totalTokens || 0)
+        totalTokens: Number(resumeCp.usage.totalTokens || 0),
+        cachedTokens: Number((resumeCp.usage as any).cachedTokens || 0),
+        cacheCreationTokens: Number((resumeCp.usage as any).cacheCreationTokens || 0)
       }
-    : { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
+    : { promptTokens: 0, completionTokens: 0, totalTokens: 0, cachedTokens: 0, cacheCreationTokens: 0 };
+
+  let telemetryCompactionCount = 0;
+  let telemetryStaleReadsEvicted = 0;
+  let telemetryPeakContextChars = 0;
+  let telemetryToolCalls = 0;
+  let telemetryToolFailures = 0;
+  let telemetryToolRetries = 0;
+  const telemetryPerTool: Record<string, ToolTelemetryStats> = {};
+
+  const flushRunTelemetry = (success: boolean, aborted = false) => {
+    recordRunTelemetry({
+      runId,
+      timestamp: new Date().toISOString(),
+      provider: activeTurnProvider || agent.config.provider,
+      model: activeTurnModel || agent.config.model,
+      workspaceDir: agent.config.workspaceDir,
+      durationMs: Math.max(0, Date.now() - runWallStart),
+      steps: currentStep,
+      success,
+      ...(aborted ? { aborted: true } : {}),
+      promptTokens: runUsage.promptTokens,
+      cachedTokens: runUsage.cachedTokens,
+      cacheCreationTokens: runUsage.cacheCreationTokens,
+      completionTokens: runUsage.completionTokens,
+      totalTokens: runUsage.totalTokens,
+      cacheHitRate: computeCacheHitRate(runUsage.promptTokens, runUsage.cachedTokens),
+      compactionCount: telemetryCompactionCount,
+      staleReadsEvicted: telemetryStaleReadsEvicted,
+      peakContextChars: telemetryPeakContextChars,
+      toolCalls: telemetryToolCalls,
+      toolFailures: telemetryToolFailures,
+      toolRetries: telemetryToolRetries,
+      perTool: telemetryPerTool
+    });
+  };
 
   const startPayload = { prompt: prompt || effectivePrompt, sessionId: agent.sessionId, provider: agent.config.provider, model: agent.config.model };
   agent.emit('start', startPayload);
@@ -431,6 +475,17 @@ export async function executeAgentRun(
       const compactionRes = await compactHistory(agent);
       if (compactionRes?.compacted) {
         lastResponseId = undefined;
+        telemetryCompactionCount += 1;
+      }
+      if (typeof (compactionRes as any)?.staleEvicted === 'number') {
+        telemetryStaleReadsEvicted += (compactionRes as any).staleEvicted;
+      }
+      const histChars = agent.history.reduce(
+        (sum, m) => sum + (typeof m.content === 'string' ? m.content.length : 0),
+        0
+      );
+      if (histChars > telemetryPeakContextChars) {
+        telemetryPeakContextChars = histChars;
       }
 
       const shouldStream = options.stream !== false && !options.responseFormat;
@@ -551,12 +606,15 @@ export async function executeAgentRun(
           runUsage.promptTokens += stepUsage.promptTokens;
           runUsage.completionTokens += stepUsage.completionTokens;
           runUsage.totalTokens += stepUsage.totalTokens;
+          runUsage.cachedTokens += stepUsage.cachedTokens || 0;
+          runUsage.cacheCreationTokens += stepUsage.cacheCreationTokens || 0;
           agent.eventBus?.publish('llm_call', {
             provider: activeTurnProvider,
             model: activeTurnModel,
             promptTokens: stepUsage.promptTokens,
             completionTokens: stepUsage.completionTokens,
             totalTokens: stepUsage.totalTokens,
+            cachedTokens: stepUsage.cachedTokens || 0,
             step: currentStep
           }, { sessionId: agent.sessionId, runId, provider: activeTurnProvider, model: activeTurnModel });
         }
@@ -906,6 +964,19 @@ export async function executeAgentRun(
           durationMs,
           success: result?.success !== false
         };
+        telemetryToolCalls += 1;
+        const toolStat = telemetryPerTool[tc.name] || { calls: 0, failures: 0, retries: 0, totalDurationMs: 0 };
+        toolStat.calls += 1;
+        toolStat.totalDurationMs += Number(durationMs || 0);
+        if (result?.success === false) {
+          telemetryToolFailures += 1;
+          toolStat.failures += 1;
+        }
+        if ((result as any)?.transientRetried) {
+          telemetryToolRetries += 1;
+          toolStat.retries += 1;
+        }
+        telemetryPerTool[tc.name] = toolStat;
         agent.emit('tool_end', toolEndPayload);
         agent._recordActivity('tool_end', toolEndPayload);
 
@@ -1021,6 +1092,8 @@ export async function executeAgentRun(
         worktreeResult = { ...activeWorktree, error: wtErr.message };
       }
     }
+
+    flushRunTelemetry(true);
 
     const completion = {
       content: finalAnswer,
