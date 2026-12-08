@@ -75,7 +75,10 @@ export class ModelService {
     const [ollamaRes, lmStudioRes, vllmRes] = await Promise.allSettled([
       (async () => {
         const ollamaUrl = options.ollamaBaseUrl || config.providers?.ollama?.baseUrl || process.env.OLLAMA_BASE_URL || process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
-        return (await ModelService.listOllamaModels({ baseUrl: ollamaUrl, onlyGenerative: true })).map((m) => annotate(m, true));
+        const ollamaModels = await ModelService.listOllamaModels({ baseUrl: ollamaUrl, onlyGenerative: true });
+        return ollamaModels
+          .filter((m) => m.target !== 'cloud' && !/:cloud$/i.test(m.id))
+          .map((m) => annotate(m, true));
       })(),
       (async () => {
         const lmUrl = options.lmStudioBaseUrl || config.providers?.lmstudio?.baseUrl || process.env.LMSTUDIO_BASE_URL || 'http://127.0.0.1:1234/v1';

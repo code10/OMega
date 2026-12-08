@@ -414,6 +414,12 @@ export async function listOllamaModels({
         }
       }
 
+      const isCloudProxy = Boolean(
+        m.remote_host ||
+        m.remote_model ||
+        /:cloud$/i.test(id) ||
+        (/-cloud$/i.test(id) && Number(m.size || 0) < 1024 * 1024)
+      );
       const isEmbedOnly =
         (Array.isArray(capabilities) && capabilities.length > 0 && !capabilities.includes('completion') && capabilities.includes('embedding')) ||
         /embed|bge-|e5-|nomic-embed|mxbai-embed/i.test(id);
@@ -425,14 +431,14 @@ export async function listOllamaModels({
         id,
         name: id,
         displayName: id,
-        description: `Ollama model${paramSize ? ` (${paramSize}${quant})` : ''}${capSuffix}`,
+        description: `${isCloudProxy ? 'Ollama Cloud proxy model' : 'Ollama model'}${paramSize ? ` (${paramSize}${quant})` : ''}${capSuffix}`,
         supportedGenerationMethods: isEmbedOnly ? ['embed'] : ['generateContent', 'chat'],
         canGenerate: !isEmbedOnly,
         ...(inputTokenLimit ? { inputTokenLimit } : {}),
         ...(capabilities ? { capabilities } : {}),
         provider: 'ollama',
-        target: 'local',
-        installed: true
+        target: isCloudProxy ? 'cloud' : 'local',
+        installed: !isCloudProxy
       };
     })
   );

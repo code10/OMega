@@ -1803,8 +1803,8 @@ document.addEventListener('DOMContentLoaded', () => {
       const drawFrame = (now: number) => {
         if (!canvas.isConnected) return;
         const t = (now - startTime) * 0.001;
-        const rotY = t * 1.15;
-        const rotX = 0.36 + Math.sin(t * 0.7) * 0.14;
+        const rotY = t * 1.85;
+        const rotX = 0.36 + Math.sin(t * 1.05) * 0.14;
         const cosY = Math.cos(rotY);
         const sinY = Math.sin(rotY);
         const cosX = Math.cos(rotX);
