@@ -6,6 +6,7 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import type { ExecutionBackend, SkillContext } from '../types.js';
 import { defaultLocalExecutionBackend, getExecutionBackend } from '../execution/backend.js';
 import { resolveSafePath } from './filesystem.js';
+import { extractAstSymbolsAndImports } from './astParser.js';
 
 const CODE_EXT_RE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|pyi|go|rs|c|h|cc|cpp|cxx|hpp|hh)$/i;
 
@@ -545,7 +546,7 @@ interface CachedFileParse {
 }
 
 const repoMapIndexCache = new Map<string, Map<string, CachedFileParse>>();
-const REPO_MAP_DISK_SCHEMA_VERSION = 1;
+const REPO_MAP_DISK_SCHEMA_VERSION = 2;
 
 export function clearRepoMapMemoryCache(): void {
   repoMapIndexCache.clear();
@@ -614,43 +615,14 @@ export interface IncrementalRepoMapResult {
 }
 
 function extractSymbolsAndImports(text: string, ext: string): { symbols: string[]; imports: string[] } {
-  const symbols: string[] = [];
-  const imports: string[] = [];
-  const addSym = (s: string) => {
-    if (s && !symbols.includes(s)) symbols.push(s);
-  };
-
-  if (ext === '.py') {
-    for (const m of text.matchAll(/^(?:async\s+)?(?:def|class)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
-      if (!m[1].startsWith('_')) addSym(m[1]);
-    }
-    for (const m of text.matchAll(/^(?:from\s+([\w.]+)\s+import|import\s+([\w.]+))/gm)) {
-      imports.push((m[1] || m[2] || '').replace(/\./g, '/'));
-    }
-  } else if (ext === '.go') {
-    for (const m of text.matchAll(/^func\s+(?:\([^)]*\)\s*)?([A-Z][A-Za-z0-9_]*)|^type\s+([A-Z][A-Za-z0-9_]*)/gm)) {
-      addSym(m[1] || m[2]);
-    }
-    for (const m of text.matchAll(/"([^"]+)"/g)) {
-      if (m[1].includes('/')) imports.push(m[1]);
-    }
-  } else if (ext === '.rs') {
-    for (const m of text.matchAll(/^pub\s+(?:async\s+)?(?:fn|struct|enum|trait|type)\s+([A-Za-z_][A-Za-z0-9_]*)/gm)) {
-      addSym(m[1]);
-    }
-    for (const m of text.matchAll(/^(?:use|mod)\s+([\w:]+)/gm)) {
-      imports.push(m[1].replace(/::/g, '/'));
-    }
-  } else {
-    // TS / JS / C++
-    for (const m of text.matchAll(/export\s+(?:default\s+)?(?:async\s+)?(?:function|class|interface|type|enum|const|let)\s+([A-Za-z_$][A-Za-z0-9_$]*)/g)) {
-      addSym(m[1]);
-    }
-    for (const m of text.matchAll(/(?:import\s+[\s\S]*?\s+from\s+|require\s*\(\s*)['"]([^'"]+)['"]/g)) {
-      imports.push(m[1]);
-    }
-  }
-  return { symbols, imports };
+  const res = extractAstSymbolsAndImports(text, ext);
+  const compactSymbols = res.symbols.map((s) =>
+    s.replace(/^(?:class|method|function|interface|type|enum|const|def|func|fn|struct|trait)\s+/, '')
+  );
+  const normalizedImports = res.imports.map((imp) =>
+    ext === '.py' ? imp.replace(/\./g, '/') : ext === '.rs' ? imp.replace(/::/g, '/') : imp
+  );
+  return { symbols: compactSymbols, imports: normalizedImports };
 }
 
 /**

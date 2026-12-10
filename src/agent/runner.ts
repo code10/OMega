@@ -1,7 +1,5 @@
-import os from 'node:os';
-import path from 'node:path';
 import { compactHistory } from './compaction.js';
-import { buildIncrementalRepoMap, getFileDiagnostics } from '../skills/codeIntel.js';
+import { buildIncrementalRepoMap } from '../skills/codeIntel.js';
 import { ModelRouter } from '../providers/router.js';
 import { OMSelfHealer, type SelfHealResult } from '../selfHeal.js';
 import { ToolExecutionPipeline, type ApprovalChannel } from './toolPipeline.js';
@@ -14,7 +12,12 @@ import {
   type CheckpointBudgets,
   type CheckpointStatus
 } from './checkpoint.js';
-import { buildSafeChildEnv, redactSecrets } from '../utils/redact.js';
+import { redactSecrets } from '../utils/redact.js';
+import {
+  tryExecuteFastPath,
+  runPostEditVerificationGate,
+  executeToolBatch
+} from './runnerHelpers.js';
 import type { OMAgent } from '../agent.js';
 import type { AgentRunOptions, AgentRunResult, ChatMessage, ToolCall } from '../types.js';
 
@@ -42,62 +45,8 @@ export async function executeAgentRun(
     && !(Array.isArray(options.attachments) && options.attachments.length > 0)
     && Boolean(agent.fastPath?.isEnabled?.());
   if (allowFastPath) {
-    const fastRunId = `fp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-    const fpOutcome = await agent.fastPath.tryHandle(agent, trimmedPrompt, {
-      runId: fastRunId,
-      confirmCommand: options.confirmCommand,
-      approvalChannel: (options as Record<string, any>).approvalChannel as ApprovalChannel | undefined
-    });
-    if (fpOutcome.handled) {
-      const answerText = fpOutcome.content || '';
-      const nowIso = new Date().toISOString();
-      agent.history.push({ role: 'user', content: trimmedPrompt });
-      agent.history.push({
-        role: 'assistant',
-        content: answerText,
-        provider: 'fast-path',
-        model: fpOutcome.routeId || 'deterministic',
-        target: 'local',
-        timestamp: nowIso
-      });
-      agent.answers.push({
-        prompt: trimmedPrompt,
-        answer: answerText,
-        provider: 'fast-path',
-        model: fpOutcome.routeId || 'deterministic',
-        timestamp: nowIso
-      });
-      const fpCompletion: AgentRunResult = {
-        content: answerText,
-        answer: answerText,
-        provider: 'fast-path',
-        model: fpOutcome.routeId || 'deterministic',
-        target: 'local',
-        usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-        steps: [],
-        totalSteps: 0,
-        sessionId: agent.sessionId,
-        runId: fastRunId,
-        fastPathUsed: true,
-        fastPathRouteId: fpOutcome.routeId,
-        fastPathConfidence: fpOutcome.confidence,
-        zeroToken: true,
-        answers: agent.answers,
-        success: fpOutcome.success !== false
-      };
-      agent.emit('done', fpCompletion);
-      agent._recordActivity('fast_path_hit', {
-        sessionId: agent.sessionId,
-        runId: fastRunId,
-        routeId: fpOutcome.routeId,
-        strategy: fpOutcome.strategy,
-        confidence: fpOutcome.confidence,
-        durationMs: fpOutcome.durationMs,
-        zeroToken: true
-      });
-      await agent.eventBus?.flush?.();
-      return fpCompletion;
-    }
+    const fpCompletion = await tryExecuteFastPath(agent, trimmedPrompt, options);
+    if (fpCompletion) return fpCompletion;
   }
 
   // Resolve workflow slash directives (e.g. /state, /no-overthinking, /deepapi)
@@ -712,44 +661,16 @@ export async function executeAgentRun(
         // Deterministic Post-Edit Verification Gate: run configured checks before allowing completion
         if (verificationEnabled && mutatedFiles.size > 0 && verificationAttempts <= maxVerificationRetries) {
           verificationAttempts++;
-          const shell = os.platform() === 'win32' ? 'powershell.exe' : '/bin/bash';
-          const verifyEnv = buildSafeChildEnv(process.env);
-          const verifyResults: Array<{ command: string; exitCode: number; output: string }> = [];
-          let allPassed = true;
-
-          agent.emit('verification_start', {
-            step: currentStep,
+          lastVerificationSummary = await runPostEditVerificationGate(agent, {
+            currentStep,
             attempt: verificationAttempts,
             commands: verificationCommands,
-            mutatedFiles: Array.from(mutatedFiles)
-          });
-          agent._recordActivity('verification_start', {
-            step: currentStep,
-            attempt: verificationAttempts,
-            commands: verificationCommands
+            mutatedFiles,
+            timeoutMs: verificationTimeoutMs
           });
 
-          for (const cmd of verificationCommands) {
-            const execRes = await agent.execution.exec(cmd, {
-              cwd: agent.config.workspaceDir || process.cwd(),
-              shell,
-              env: verifyEnv,
-              timeoutMs: verificationTimeoutMs
-            });
-            const combinedOut = redactSecrets([execRes.stdout, execRes.stderr].filter(Boolean).join('\n').trim()).slice(0, 4000);
-            verifyResults.push({ command: cmd, exitCode: execRes.exitCode, output: combinedOut });
-            if (execRes.exitCode !== 0 || execRes.timedOut) {
-              allPassed = false;
-              break;
-            }
-          }
-
-          lastVerificationSummary = { passed: allPassed, attempts: verificationAttempts, results: verifyResults };
-          agent.emit('verification_result', { step: currentStep, ...lastVerificationSummary });
-          agent._recordActivity('verification_result', { step: currentStep, ...lastVerificationSummary });
-
-          if (!allPassed && verificationAttempts <= maxVerificationRetries) {
-            const failed = verifyResults[verifyResults.length - 1];
+          if (!lastVerificationSummary.passed && verificationAttempts <= maxVerificationRetries) {
+            const failed = lastVerificationSummary.results[lastVerificationSummary.results.length - 1];
             agent.history.push({
               role: 'assistant',
               content: cleanThought || '(Attempting to conclude after edits)',
@@ -821,109 +742,14 @@ export async function executeAgentRun(
         return runToolCall(tc, deferDiagnostics);
       };
 
-      const extractWritePaths = (tc: ToolCall, baseDir: string): string[] => {
-        const args = tc.args || {};
-        const raw: string[] = [];
-        for (const key of ['path', 'from', 'to', 'outputPath']) {
-          if (typeof args[key] === 'string' && args[key].trim()) {
-            raw.push(path.resolve(baseDir, args[key].trim()).toLowerCase());
-          }
-        }
-        return raw;
-      };
-
-      const confirmToolsSet = new Set<string>(
-        Array.isArray(agent.config.security?.requireConfirmationForTools)
-          ? agent.config.security.requireConfirmationForTools
-          : []
-      );
-      const workspaceBase = agent.config.workspaceDir || process.cwd();
-
       if (options.checkpoint !== false && agent.config?.memoryDir) {
         markPendingStep(agent.config.memoryDir, agent.sessionId, currentStep);
       }
 
-      const executionResults: Array<{ tc: any; result: any; durationMs: number; repeated: boolean }> = [];
-      if (useParallel && toolCalls.length > 1) {
-        // Run contiguous read_only batches in parallel, AND contiguous write_path calls
-        // targeting disjoint file paths in parallel with a single end-of-batch diagnostics pass.
-        let idx = 0;
-        while (idx < toolCalls.length) {
-          const tc = toolCalls[idx];
-          const sideEffect = ToolExecutionPipeline.classifyTool(agent, tc.name, tc.args);
-          if (sideEffect === 'read_only') {
-            const readBatch = [tc];
-            idx++;
-            while (
-              idx < toolCalls.length &&
-              ToolExecutionPipeline.classifyTool(agent, toolCalls[idx].name, toolCalls[idx].args) === 'read_only'
-            ) {
-              readBatch.push(toolCalls[idx]);
-              idx++;
-            }
-            if (readBatch.length > 1) {
-              executionResults.push(...(await Promise.all(readBatch.map((c) => resolveToolCall(c, false)))));
-            } else {
-              executionResults.push(await resolveToolCall(readBatch[0], false));
-            }
-          } else if (sideEffect === 'write_path' && !confirmToolsSet.has(tc.name)) {
-            const writeBatch: ToolCall[] = [tc];
-            const claimedPaths = new Set<string>(extractWritePaths(tc, workspaceBase));
-            idx++;
-            while (idx < toolCalls.length) {
-              const nextTc = toolCalls[idx];
-              if (
-                ToolExecutionPipeline.classifyTool(agent, nextTc.name, nextTc.args) !== 'write_path' ||
-                confirmToolsSet.has(nextTc.name)
-              ) {
-                break;
-              }
-              const nextPaths = extractWritePaths(nextTc, workspaceBase);
-              if (nextPaths.length === 0 || nextPaths.some((p) => claimedPaths.has(p))) {
-                break;
-              }
-              for (const p of nextPaths) claimedPaths.add(p);
-              writeBatch.push(nextTc);
-              idx++;
-            }
-            if (writeBatch.length > 1) {
-              const batchResults = await Promise.all(writeBatch.map((c) => resolveToolCall(c, true)));
-              // Single end-of-batch diagnostics pass across all successfully mutated files
-              const diagTargets = batchResults.filter(
-                (r) =>
-                  r.result?.success !== false &&
-                  (r.tc.name === 'write_file' || r.tc.name === 'patch_file') &&
-                  typeof r.result?.path === 'string'
-              );
-              if (diagTargets.length > 0) {
-                const lspMgr = (agent.runtime as { lspManager?: any } | undefined)?.lspManager;
-                await Promise.all(
-                  diagTargets.map(async (entry) => {
-                    try {
-                      const diags = await getFileDiagnostics(entry.result.path, workspaceBase, 10, undefined, undefined, lspMgr);
-                      if (diags.length > 0) {
-                        entry.result = { ...entry.result, diagnostics: diags };
-                      }
-                    } catch {
-                      // non-fatal diagnostics error
-                    }
-                  })
-                );
-              }
-              executionResults.push(...batchResults);
-            } else {
-              executionResults.push(await resolveToolCall(writeBatch[0], false));
-            }
-          } else {
-            executionResults.push(await resolveToolCall(tc, false));
-            idx++;
-          }
-        }
-      } else {
-        for (const tc of toolCalls) {
-          executionResults.push(await resolveToolCall(tc, false));
-        }
-      }
+      const executionResults = await executeToolBatch(agent, toolCalls, {
+        useParallel: Boolean(useParallel),
+        resolveToolCall
+      });
 
       const stepRecord: {
         step: number;

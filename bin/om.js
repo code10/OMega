@@ -31,6 +31,7 @@ const loadService = () => import('../dist/service.js');
 const loadACP = () => import('../dist/acp/server.js');
 const loadTui = () => import('../dist/cli/tui.js');
 const loadKeyVault = () => import('../dist/utils/keyVault.js');
+const loadOnboarding = () => import('../dist/cli/onboarding.js');
 
 const __cliFilename = fileURLToPath(import.meta.url);
 const __cliDirname = path.dirname(__cliFilename);
@@ -668,6 +669,13 @@ Launcher & Provider Options:
     const dirArg = args[1] && !args[1].startsWith('-') ? args[1] : process.cwd();
     const force = args.includes('--force') || args.includes('-f');
     await runInitCommand({ targetDir: dirArg, force });
+    return;
+  }
+
+  // Subcommand: setup / onboard (interactive first-run provider & encrypted key wizard)
+  if (args[0] === 'setup' || args[0] === 'onboard') {
+    const { runOnboardingWizard } = await loadOnboarding();
+    await runOnboardingWizard();
     return;
   }
 

@@ -65,8 +65,22 @@ node scripts/run-swebench.js \
 ```
 
 <!-- LIVE_SWEBENCH_SCORECARD_START -->
-### Latest Live Run — `glm/glm-4.5-flash` (2026-12-10, `benchmarks/swe-suite.json`)
+### Latest Live Runs (2026-12-10, `benchmarks/swe-suite.json`)
 
+#### 1. `openrouter/openrouter/free` (`--strict-provider`)
+- **Pass@1:** **83.3%** (5 / 6 public + hidden holdout; 6 / 6 public)
+- **Avg Steps:** 8.67 | **Avg Latency:** 35,985ms | **Prompt Cache Hit:** **39.6%** | **Total Cost:** **\$0.00**
+
+| Task | Category | Public | Hidden | Steps | Latency | Tokens | Cache Hit | Cost | Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `multi-file-auth-refactor` | multi-file-refactor | ✅ | ❌ | 8 | 35,041ms | 95,907 | 30% | \$0 | hidden_test_failure |
+| `lru-cache-eviction-bug` | data-structures | ✅ | ✅ | 10 | 60,278ms | 111,634 | 34% | \$0 | PASS |
+| `async-queue-concurrency` | concurrency | ✅ | ✅ | 7 | 20,962ms | 83,924 | 42% | \$0 | PASS |
+| `csv-parser-quoted-fields` | parsing | ✅ | ✅ | 10 | 40,909ms | 119,981 | 42% | \$0 | PASS |
+| `deep-merge-prototype-pollution` | security | ✅ | ✅ | 7 | 26,147ms | 78,383 | 47% | \$0 | PASS |
+| `semver-comparator-prerelease` | multi-file-logic | ✅ | ✅ | 10 | 32,575ms | 113,934 | 44% | \$0 | PASS |
+
+#### 2. `glm/glm-4.5-flash` (auto-failover run)
 - **Pass@1:** **66.7%** (4 / 6 — public + hidden holdout tests)
 - **Avg Steps:** 7.83 | **Avg Latency:** 80,955ms | **Prompt Cache Hit:** **63.6%** (284,950 / 447,953 prompt tokens)
 - **Total Cost:** \$0.06415 (**\$0.0160 / resolved task**)
@@ -80,5 +94,5 @@ node scripts/run-swebench.js \
 | `deep-merge-prototype-pollution` | security | ✅ | ✅ | 6 | 90,328ms | 49,481 | 75.2% | \$0.0050 | PASS |
 | `semver-comparator-prerelease` | multi-file-logic | ❌ | ❌ | 5 | 90,276ms | 38,853 | 70.1% | \$0.0039 | timeout (90s) |
 
-> **Observed live failure modes (fixed):** (1) Both failures hit the old hardcoded 90s timeout before calling `patch_file` (`--timeout` now defaults to 120s and is configurable); (2) OpenAI returned HTTP 429 `"You have no credits remaining"`, now classified as a terminal key error so dead keys quarantine immediately instead of retrying.
+> **Observed live failure modes (fixed):** (1) Both GLM failures hit the old hardcoded 90s timeout before calling `patch_file` (`--timeout` now defaults to 120s and is configurable); (2) OpenAI returned HTTP 429 `"You have no credits remaining"`, now classified as a terminal key error so dead keys quarantine immediately instead of retrying.
 <!-- LIVE_SWEBENCH_SCORECARD_END -->
