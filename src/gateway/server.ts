@@ -18,6 +18,7 @@ import { handleAgentsRoutes } from './routes/agents.js';
 import { handleDaemonRoutes } from './routes/daemon.js';
 import { PluginManager } from '../plugins.js';
 import { handlePluginRoutes } from './routes/plugins.js';
+import { handleOpenAICompatRoutes } from './routes/openaiCompat.js';
 import { detectSandboxBackend } from '../skills/sandbox.js';
 import {
   authenticateRequest,
@@ -218,8 +219,9 @@ export async function startGateway(options: Record<string, any> = {}) {
 
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = url.pathname;
+    const isProtectedApi = pathname.startsWith('/api/') || pathname.startsWith('/v1/');
 
-    if (pathname.startsWith('/api/')) {
+    if (isProtectedApi) {
       const clientIp = req.socket?.remoteAddress || 'unknown';
       const rl = apiRateLimiter.check(clientIp);
       if (!rl.allowed) {
@@ -238,7 +240,7 @@ export async function startGateway(options: Record<string, any> = {}) {
     let reqSessionManager = sessionManager;
     let reqAgentManager = agentManager;
 
-    if (pathname.startsWith('/api/')) {
+    if (isProtectedApi) {
       authUser = authenticateRequest(req, url, authConfig, authToken);
       if (!authUser) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
@@ -262,6 +264,13 @@ export async function startGateway(options: Record<string, any> = {}) {
         reqAgent = tenant.agent;
         reqSessionManager = tenant.sessionManager;
         reqAgentManager = tenant.agentManager;
+      }
+    }
+
+    // --- OpenAI-Compatible /v1 Gateway Endpoints ---
+    if (pathname.startsWith('/v1/')) {
+      if (await handleOpenAICompatRoutes({ req, res, pathname, agent: reqAgent, sessionManager: reqSessionManager })) {
+        return;
       }
     }
 

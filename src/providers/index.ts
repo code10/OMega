@@ -94,6 +94,48 @@ const OPENAI_COMPAT_PROVIDERS: Record<string, OpenAICompatSpec> = {
       'X-Title': 'OMega'
     }
   },
+  groq: {
+    canonical: 'groq',
+    defaultModel: 'llama-3.3-70b-versatile',
+    defaultBaseUrl: 'https://api.groq.com/openai/v1',
+    apiKeyEnvs: ['GROQ_API_KEY'],
+    baseUrlEnvs: ['GROQ_BASE_URL']
+  },
+  cerebras: {
+    canonical: 'cerebras',
+    defaultModel: 'llama-3.3-70b',
+    defaultBaseUrl: 'https://api.cerebras.ai/v1',
+    apiKeyEnvs: ['CEREBRAS_API_KEY'],
+    baseUrlEnvs: ['CEREBRAS_BASE_URL']
+  },
+  mistral: {
+    canonical: 'mistral',
+    defaultModel: 'mistral-small-latest',
+    defaultBaseUrl: 'https://api.mistral.ai/v1',
+    apiKeyEnvs: ['MISTRAL_API_KEY'],
+    baseUrlEnvs: ['MISTRAL_BASE_URL']
+  },
+  sambanova: {
+    canonical: 'sambanova',
+    defaultModel: 'Meta-Llama-3.3-70B-Instruct',
+    defaultBaseUrl: 'https://api.sambanova.ai/v1',
+    apiKeyEnvs: ['SAMBANOVA_API_KEY'],
+    baseUrlEnvs: ['SAMBANOVA_BASE_URL']
+  },
+  github: {
+    canonical: 'github',
+    defaultModel: 'gpt-4o-mini',
+    defaultBaseUrl: 'https://models.inference.ai.azure.com',
+    apiKeyEnvs: ['GITHUB_MODELS_API_KEY', 'GITHUB_TOKEN'],
+    baseUrlEnvs: ['GITHUB_MODELS_BASE_URL']
+  },
+  'github-models': {
+    canonical: 'github',
+    defaultModel: 'gpt-4o-mini',
+    defaultBaseUrl: 'https://models.inference.ai.azure.com',
+    apiKeyEnvs: ['GITHUB_MODELS_API_KEY', 'GITHUB_TOKEN'],
+    baseUrlEnvs: ['GITHUB_MODELS_BASE_URL']
+  },
   'openai-compatible': {
     canonical: 'openai-compatible',
     defaultModel: 'default',

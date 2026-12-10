@@ -135,26 +135,160 @@ export function evictStaleFileReads(
   return { evictedCount, savedChars };
 }
 
+export interface AdaptiveContextBudget {
+  modelLimit: number;
+  reserveOutputTokens: number;
+  usableBudget: number;
+  tier1Threshold: number;
+  tier2Threshold: number;
+  tier3Threshold: number;
+  policy: 'reserve-output' | 'percentage' | 'absolute';
+}
+
+export type OutputStylePreset = 'default' | 'terse' | 'less-code' | 'action-first';
+
+const OUTPUT_STYLE_DIRECTIVES: Record<Exclude<OutputStylePreset, 'default'>, string> = {
+  terse: 'Output Style (Terse): Omit filler, pleasantries, and hedging. Preserve all technical precision, file paths, and code verbatim.',
+  'less-code': 'Output Style (Less Code): Prefer the smallest working diff, reuse existing helpers, and avoid unnecessary abstractions.',
+  'action-first': 'Output Style (Action-First): Lead with the direct fix or command, use numbered steps, and end with one concrete next step.'
+};
+
+export function getOutputStyleDirective(style?: string): string | null {
+  const key = String(style || '').trim().toLowerCase() as OutputStylePreset;
+  if (!key || key === 'default') return null;
+  return OUTPUT_STYLE_DIRECTIVES[key as Exclude<OutputStylePreset, 'default'>] || null;
+}
+
+/**
+ * Compute an adaptive context budget (`reserve-output` by default) that sets aside
+ * reply tokens + safety margin and defines a 3-tier progressive compression ladder:
+ *   Tier 1 (50%): Lossless stale-read eviction + cross-turn tool dedup
+ *   Tier 2 (70%): Older tool-output aging (keeps recent turns byte-exact)
+ *   Tier 3 (85%): Full history summarization
+ */
+export function computeAdaptiveContextBudget(agent: any): AdaptiveContextBudget {
+  const cfg = agent?.config || {};
+  const configuredLimit =
+    Number(cfg.contextLength || 0) ||
+    Number(cfg.providers?.[cfg.provider]?.contextLength || 0) ||
+    Number(cfg.routing?.contextLimitTokens || 0) ||
+    undefined;
+  const modelLimit = getModelContextLimit(cfg.provider, cfg.model, configuredLimit);
+  const budgetCfg = cfg.contextBudget || {};
+  const policy: 'reserve-output' | 'percentage' | 'absolute' =
+    budgetCfg.policy === 'percentage' || budgetCfg.policy === 'absolute'
+      ? budgetCfg.policy
+      : 'reserve-output';
+
+  const defaultReserve = Math.min(Math.max(Math.floor(modelLimit * 0.12), 2048), 16384);
+  const reserveOutputTokens = Math.min(
+    Math.floor(modelLimit * 0.4),
+    Math.max(512, Number(budgetCfg.reserveOutputTokens ?? cfg.reserveOutputTokens ?? defaultReserve))
+  );
+
+  let usableBudget: number;
+  if (policy === 'absolute' && Number(budgetCfg.targetTokens) > 0) {
+    usableBudget = Math.min(modelLimit, Math.max(4096, Number(budgetCfg.targetTokens)));
+  } else if (policy === 'percentage' && Number(budgetCfg.percentage) > 0 && Number(budgetCfg.percentage) <= 1) {
+    usableBudget = Math.max(4096, Math.floor(modelLimit * Number(budgetCfg.percentage)));
+  } else {
+    usableBudget = Math.max(4096, modelLimit - reserveOutputTokens);
+  }
+
+  const tier1Threshold = Math.round(usableBudget * Number(budgetCfg.tier1Ratio ?? 0.50));
+  const tier2Threshold = Math.round(usableBudget * Number(budgetCfg.tier2Ratio ?? 0.70));
+  const defaultTier3 = Math.min(Math.max(Math.round(usableBudget * Number(budgetCfg.tier3Ratio ?? 0.85)), 16000), 180000);
+  const explicitThreshold =
+    Number(cfg.compactionThresholdTokens || 0) ||
+    (cfg.compactionThresholdChars ? Math.ceil(Number(cfg.compactionThresholdChars) / 4) : 0);
+  const tier3Threshold = explicitThreshold > 0 ? explicitThreshold : defaultTier3;
+
+  return {
+    modelLimit,
+    reserveOutputTokens,
+    usableBudget,
+    tier1Threshold,
+    tier2Threshold,
+    tier3Threshold,
+    policy
+  };
+}
+
+/**
+ * Tier 2 progressive compression: shrink verbose tool outputs in older turns
+ * (outside the most recent `keepRecent` messages) while keeping the conversation
+ * structure, user/assistant turns, and recent context completely intact.
+ */
+export function ageOlderToolOutputs(
+  history: any[],
+  options: { keepRecent?: number; maxAgedChars?: number } = {}
+): { agedCount: number; savedChars: number } {
+  const keepRecent = options.keepRecent ?? 12;
+  const maxAgedChars = options.maxAgedChars ?? 500;
+  if (!Array.isArray(history) || history.length <= keepRecent) {
+    return { agedCount: 0, savedChars: 0 };
+  }
+
+  const cutoff = history.length - keepRecent;
+  let agedCount = 0;
+  let savedChars = 0;
+
+  for (let i = 0; i < cutoff; i++) {
+    const msg = history[i];
+    if (msg?.role !== 'tool') continue;
+    const contentStr = typeof msg.content === 'string' ? msg.content : '';
+    if (contentStr.length <= maxAgedChars) continue;
+    if (
+      contentStr.includes('"evicted":true') ||
+      contentStr.includes('"deduplicated":true') ||
+      contentStr.includes('"aged":true')
+    ) {
+      continue;
+    }
+
+    const headLen = Math.max(120, Math.floor(maxAgedChars * 0.55));
+    const tailLen = Math.max(80, Math.floor(maxAgedChars * 0.25));
+    const agedPreview = `${contentStr.slice(0, headLen)}\n...[aged ${contentStr.length - headLen - tailLen} chars from earlier turn]...\n${contentStr.slice(contentStr.length - tailLen)}`;
+    const stub = JSON.stringify({
+      aged: true,
+      tool: msg.name || 'tool',
+      originalChars: contentStr.length,
+      preview: agedPreview
+    });
+
+    if (stub.length < contentStr.length) {
+      savedChars += contentStr.length - stub.length;
+      msg.content = stub;
+      agedCount++;
+    }
+  }
+
+  if (agedCount > 0) {
+    log.debug(`Tier-2 aged ${agedCount} older tool output(s), reclaiming ~${savedChars} chars`);
+  }
+  return { agedCount, savedChars };
+}
+
 /**
  * Compute the split point for history compaction, preserving assistant/tool pairs.
+ * Runs Tier-2 progressive tool aging before triggering Tier-3 lossy summarization.
  */
 function findCompactionSplit(agent: any): { older: any[]; recent: any[]; totalTokens: number } | null {
   const maxMsgs = agent.config.maxHistoryMessages || 80;
-  const configuredLimit =
-    Number(agent.config.contextLength || 0) ||
-    Number(agent.config.providers?.[agent.config.provider]?.contextLength || 0) ||
-    Number(agent.config.routing?.contextLimitTokens || 0) ||
-    undefined;
-  const modelLimit = getModelContextLimit(agent.config.provider, agent.config.model, configuredLimit);
-  // Scale compaction threshold with the active model's real context window instead of capping at 32K
-  const defaultTokenThreshold = Math.min(Math.max(Math.floor(modelLimit * 0.72), 16000), 180000);
-  const thresholdTokens = agent.config.compactionThresholdTokens
-    || (agent.config.compactionThresholdChars ? Math.ceil(agent.config.compactionThresholdChars / 4) : defaultTokenThreshold);
-
-  const { estimatedTokens: totalTokens } = estimateMessagesTokens(agent.history, '', agent.config.model);
-  if (agent.history.length <= maxMsgs && totalTokens <= thresholdTokens) return null;
-
+  const budget = computeAdaptiveContextBudget(agent);
   const keepRecent = 12;
+
+  let { estimatedTokens: totalTokens } = estimateMessagesTokens(agent.history, '', agent.config.model);
+
+  // Tier 2: Progressive tool-output aging at >= 70% usable budget (before hard Tier-3 summarization)
+  if (totalTokens >= budget.tier2Threshold && agent.history.length > keepRecent) {
+    const aged = ageOlderToolOutputs(agent.history, { keepRecent });
+    if (aged.agedCount > 0) {
+      totalTokens = estimateMessagesTokens(agent.history, '', agent.config.model).estimatedTokens;
+    }
+  }
+
+  if (agent.history.length <= maxMsgs && totalTokens <= budget.tier3Threshold) return null;
   if (agent.history.length <= keepRecent) return null;
 
   // Snap cutIndex so `recent` never starts on an orphaned `tool` message

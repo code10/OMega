@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createLogger } from '../utils/logger.js';
+import { getOutputStyleDirective } from './compaction.js';
 
 const log = createLogger('OMAgent:Prompt');
 const STATIC_HOST_INFO = `Host: ${os.platform()} (${os.arch()}), CPUs: ${os.cpus().length}`;
@@ -140,6 +141,9 @@ export function buildPromptParts(
     ? { sources: [], content: '' }
     : discoverProjectInstructions(workspaceDir, Number(agent.config.maxProjectInstructionChars || 6000));
 
+  const outputStyleNote = getOutputStyleDirective(agent.config.outputStyle);
+  const outputStyleBlock = outputStyleNote ? `\n\n${outputStyleNote}` : '';
+
   const staticSystemPrompt = `${agent.config.systemPrompt}
 
 Current System Environment:
@@ -153,7 +157,7 @@ Operating Directives (Intelligence, Speed, Concision):
 2. Concise Communication: Lead with the answer or result. Omit conversational filler, preambles, and repetition. Keep intermediate tool intent notes to one short sentence.
 3. Adaptive Recovery: Never repeat an identical failing tool call; inspect the error, pivot strategy immediately, or report the root cause.
 4. Persistent Knowledge: Use 'save_memory' to store high-value user preferences, architecture decisions, and key facts.
-5. Runtime Identity: Active provider '${agent.config.provider}', model '${agent.config.model}'. Never claim to switch providers/models via 'save_memory' (handled exclusively by '/provider', '/model', '/cloud', '/local').${projectInstructions.content}`;
+5. Runtime Identity: Active provider '${agent.config.provider}', model '${agent.config.model}'. Never claim to switch providers/models via 'save_memory' (handled exclusively by '/provider', '/model', '/cloud', '/local').${outputStyleBlock}${projectInstructions.content}`;
 
   const dynamicContext = `${memoryContext}${recallContext}`.trim();
   return { staticSystemPrompt, dynamicContext };

@@ -53,7 +53,7 @@ const PROVIDER_ALIASES: Record<string, string> = {
   zhipu: 'glm',
   hf: 'huggingface'
 };
-const SUPPORTED_PROVIDERS = new Set(['gemini', 'openai', 'anthropic', 'deepseek', 'kimi', 'qwen', 'glm', 'huggingface', 'openrouter', 'openai-compatible', 'ollama', 'local', 'lmstudio', 'vllm', 'mock']);
+const SUPPORTED_PROVIDERS = new Set(['gemini', 'openai', 'anthropic', 'deepseek', 'kimi', 'qwen', 'glm', 'huggingface', 'openrouter', 'groq', 'cerebras', 'mistral', 'sambanova', 'github', 'github-models', 'openai-compatible', 'ollama', 'local', 'lmstudio', 'vllm', 'mock']);
 const MAX_TOOL_OUTPUT_CHARS = 48000;
 const DEFAULT_PER_TOOL_OUTPUT_LIMITS: Record<string, number> = {
   exec_command: 8000,
