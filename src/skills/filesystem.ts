@@ -229,7 +229,7 @@ export const filesystemSkills = [
       }
 
       if (!filePath || typeof filePath !== 'string') {
-        return { success: false, error: 'Either `path` or a non-empty `paths` array is required.' };
+        return { success: false, error: 'Missing required parameter: provide `path` or a non-empty `paths` array.' };
       }
       let target;
       try {
