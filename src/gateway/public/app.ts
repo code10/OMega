@@ -17,6 +17,7 @@ import { initDeviceSpecs } from './device.js';
 import { initPlugins } from './plugins.js';
 import { initSkillsCatalog } from './skillsCatalog.js';
 import { initDiffDrawer } from './diffDrawer.js';
+import { initUXShortcuts } from './keyboardShortcuts.js';
 import { renderConfigRowsHtml } from './components.js';
 
 function resolveGatewayToken(): string {
@@ -1996,6 +1997,20 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // --------------------------------------------------------------------------
+  initUXShortcuts({
+    promptInput,
+    switchTab,
+    resetSession,
+    loadStatus,
+    sessionsListContainer,
+    sessionsSidebar,
+    openDiffDrawerBtn,
+    toggleParamsBtn,
+    worktreeToggleBtn,
+    planModeToggleBtn,
+    getActiveTab: () => activeTab
+  });
+
   // 10. INITIALIZATION
   // --------------------------------------------------------------------------
   loadStatus();

@@ -1,4 +1,4 @@
-import { bindCollapsibleToggle, escapeHtml, formatMarkdown, formatRelativeDateTime } from './utils.js';
+import { bindCollapsibleToggle, escapeHtml, formatMarkdown, formatRelativeDateTime, formatStreamingMarkdown, formatTokens } from './utils.js';
 
 export interface TraceRendererDeps {
   messagesContainer: HTMLElement;
@@ -11,6 +11,9 @@ export interface StreamState {
   thoughts: Array<{ step: number; content: string }>;
   tools: Array<{ id: string; name: string; args: any; status: string; durationMs?: number; result?: any }>;
   fallbacks: any[];
+  streamBuffer?: string;
+  streamEl?: HTMLElement | null;
+  streamRafId?: number | null;
 }
 
 const UI_READ_ONLY_TOOLS = new Set([
@@ -54,9 +57,50 @@ function formatCompactJson(val: unknown): string {
 
 export function initTraceRenderer(deps: TraceRendererDeps) {
   const { messagesContainer, topLoadedModel, inputModelTag, updateModelUsageBar } = deps;
+  const jumpBottomBtn = document.getElementById('scrollToBottomBtn') as HTMLButtonElement | null;
 
-  function scrollToBottom() {
-    messagesContainer.scrollTop = messagesContainer.scrollHeight;
+  function isNearBottom(thresholdPx = 96): boolean {
+    const distance = messagesContainer.scrollHeight - messagesContainer.scrollTop - messagesContainer.clientHeight;
+    return distance <= thresholdPx;
+  }
+
+  function updateJumpBottomBtn() {
+    if (!jumpBottomBtn) return;
+    const show = !isNearBottom(140) && messagesContainer.scrollHeight > messagesContainer.clientHeight + 160;
+    jumpBottomBtn.hidden = !show;
+  }
+
+  messagesContainer.addEventListener('scroll', updateJumpBottomBtn, { passive: true });
+  jumpBottomBtn?.addEventListener('click', () => {
+    messagesContainer.scrollTo({ top: messagesContainer.scrollHeight, behavior: 'smooth' });
+    jumpBottomBtn.hidden = true;
+  });
+
+  // Delegated one-click copy handler for all Markdown code blocks (live + session history)
+  messagesContainer.addEventListener('click', (ev) => {
+    const target = ev.target as HTMLElement | null;
+    const copyBtn = target?.closest?.('[data-copy-code]') as HTMLButtonElement | null;
+    if (!copyBtn) return;
+    const codeEl = copyBtn.closest('.md-code-block')?.querySelector('pre code');
+    const codeText = codeEl?.textContent || '';
+    if (!codeText) return;
+    void navigator.clipboard?.writeText(codeText).then(() => {
+      copyBtn.textContent = 'Copied';
+      copyBtn.classList.add('copied');
+      window.setTimeout(() => {
+        copyBtn.textContent = 'Copy';
+        copyBtn.classList.remove('copied');
+      }, 1400);
+    }).catch(() => {});
+  });
+
+  function scrollToBottom(force = false) {
+    if (force || isNearBottom()) {
+      messagesContainer.scrollTop = messagesContainer.scrollHeight;
+      if (jumpBottomBtn) jumpBottomBtn.hidden = true;
+    } else {
+      updateJumpBottomBtn();
+    }
   }
 
   function appendCopyAction(parentEl: HTMLElement, getTextFn: () => string, timestamp: number | string = Date.now()) {
@@ -146,7 +190,7 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
       appendCopyAction(row, () => text, timestamp);
     }
     messagesContainer.appendChild(row);
-    scrollToBottom();
+    scrollToBottom(true);
   }
 
   function createAgentMessageContainer(modelName?: string) {
@@ -226,7 +270,42 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
       return;
     }
 
+    if (event === 'token') {
+      const chunk = typeof data === 'string' ? data : String(data?.token ?? '');
+      if (!chunk) return;
+      streamState.streamBuffer = (streamState.streamBuffer || '') + chunk;
+      if (!streamState.streamEl) {
+        const liveEl = document.createElement('div');
+        liveEl.className = 'final-markdown-response streaming-markdown-live';
+        if (runningBadge && runningBadge.parentNode === container) {
+          container.insertBefore(liveEl, runningBadge);
+        } else {
+          container.appendChild(liveEl);
+        }
+        streamState.streamEl = liveEl;
+      }
+      if (!streamState.streamRafId) {
+        streamState.streamRafId = window.requestAnimationFrame(() => {
+          streamState.streamRafId = null;
+          if (streamState.streamEl && streamState.streamBuffer) {
+            streamState.streamEl.innerHTML = formatStreamingMarkdown(streamState.streamBuffer);
+            scrollToBottom();
+          }
+        });
+      }
+      return;
+    }
+
     if (event === 'tool_start') {
+      if (streamState.streamRafId) {
+        window.cancelAnimationFrame(streamState.streamRafId);
+        streamState.streamRafId = null;
+      }
+      if (streamState.streamEl) {
+        streamState.streamEl.remove();
+        streamState.streamEl = null;
+      }
+      streamState.streamBuffer = '';
       const toolEntry = { id: data.id, name: data.name, args: data.args, status: 'running' };
       streamState.tools.push(toolEntry);
       const badgeText = runningBadge ? runningBadge.querySelector('.running-status-text') : null;
@@ -262,7 +341,10 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
             <div class="om-tool-section om-tool-output-section" hidden>
               <div class="om-tool-section-head">
                 <span>OUTPUT</span>
-                <span class="om-telemetry om-tool-output-meta"></span>
+                <span class="om-tool-output-actions">
+                  <span class="om-telemetry om-tool-output-meta"></span>
+                  <button type="button" class="om-btn-ghost om-btn-xs" data-copy-tool-output>Copy</button>
+                </span>
               </div>
               <pre class="om-code-block om-tool-output-code"><code></code></pre>
             </div>
@@ -274,6 +356,15 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
           const btn = ev.currentTarget as HTMLButtonElement;
           btn.textContent = 'Copied';
           window.setTimeout(() => { btn.textContent = 'Copy JSON'; }, 1200);
+        });
+        card.querySelector('[data-copy-tool-output]')?.addEventListener('click', (ev) => {
+          ev.stopPropagation();
+          const outText = card.querySelector('.om-tool-output-code code')?.textContent || '';
+          if (!outText) return;
+          void navigator.clipboard?.writeText(outText);
+          const btn = ev.currentTarget as HTMLButtonElement;
+          btn.textContent = 'Copied';
+          window.setTimeout(() => { btn.textContent = 'Copy'; }, 1200);
         });
         liveTraceWrap.appendChild(card);
         scrollToBottom();
@@ -313,6 +404,13 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
     }
 
     if (event === 'error') {
+      if (streamState.streamRafId) {
+        window.cancelAnimationFrame(streamState.streamRafId);
+        streamState.streamRafId = null;
+      }
+      if (streamState.streamEl) {
+        streamState.streamEl.classList.remove('streaming-markdown-live');
+      }
       if (runningBadge && runningBadge.parentNode) runningBadge.remove();
       const errBox = document.createElement('div');
       errBox.className = 'error-box';
@@ -355,10 +453,24 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
         }
       }
 
-      const answer = document.createElement('div');
-      answer.className = 'final-markdown-response';
-      answer.innerHTML = formatMarkdown(data.content || 'Task completed.');
-      container.appendChild(answer);
+      if (streamState.streamRafId) {
+        window.cancelAnimationFrame(streamState.streamRafId);
+        streamState.streamRafId = null;
+      }
+      const finalText = data.content || streamState.streamBuffer || 'Task completed.';
+      if (streamState.streamEl) {
+        streamState.streamEl.classList.remove('streaming-markdown-live');
+        streamState.streamEl.innerHTML = formatMarkdown(finalText);
+        // Move to bottom of bubble if thoughtBox/trace was inserted above
+        container.appendChild(streamState.streamEl);
+        streamState.streamEl = null;
+      } else {
+        const answer = document.createElement('div');
+        answer.className = 'final-markdown-response';
+        answer.innerHTML = formatMarkdown(finalText);
+        container.appendChild(answer);
+      }
+      streamState.streamBuffer = '';
 
       if (usedModel && firstFallback && firstFallback.fromModel && firstFallback.fromModel !== usedModel) {
         const attrEl = document.createElement('div');
@@ -368,6 +480,23 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
         container.appendChild(attrEl);
       }
       appendCopyAction(container, () => data.content || '', data.timestamp);
+      const actionsRow = container.querySelector('.msg-actions-row');
+      if (actionsRow) {
+        const metaParts: string[] = [];
+        if (streamState.tools.length > 0) {
+          metaParts.push(`${streamState.tools.length} tool${streamState.tools.length === 1 ? '' : 's'}`);
+        }
+        const totalTok = Number(data.usage?.totalTokens || data.usage?.total_tokens || 0);
+        if (totalTok > 0) {
+          metaParts.push(`${formatTokens(totalTok)} tok`);
+        }
+        if (metaParts.length > 0) {
+          const pill = document.createElement('span');
+          pill.className = 'msg-telemetry-pill';
+          pill.textContent = metaParts.join(' · ');
+          actionsRow.appendChild(pill);
+        }
+      }
       scrollToBottom();
       updateModelUsageBar();
     }

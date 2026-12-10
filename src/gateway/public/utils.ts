@@ -1,3 +1,5 @@
+import { highlightCode } from './syntaxHighlight.js';
+
 export const byId = <T extends HTMLElement = HTMLElement>(id: string): T =>
   document.getElementById(id) as T;
 
@@ -113,8 +115,20 @@ export function formatMarkdown(text: string): string {
   const codeBlocks: string[] = [];
   html = html.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_: string, lang: string, code: string) => {
     const idx = codeBlocks.length;
-    const cls = lang ? ` class="lang-${lang}"` : '';
-    codeBlocks.push(`<pre><code${cls}>${code.replace(/\n$/, '')}</code></pre>`);
+    const cleanLang = (lang || '').trim();
+    const cls = cleanLang ? ` class="lang-${cleanLang}"` : '';
+    const langLabel = cleanLang || 'code';
+    const cleanCode = code.replace(/\n$/, '');
+    const highlighted = highlightCode(cleanCode, cleanLang);
+    codeBlocks.push(
+      `<div class="md-code-block">` +
+        `<div class="md-code-head">` +
+          `<span class="md-code-lang">${langLabel}</span>` +
+          `<button type="button" class="md-code-copy-btn" data-copy-code aria-label="Copy code">Copy</button>` +
+        `</div>` +
+        `<pre><code${cls}>${highlighted}</code></pre>` +
+      `</div>`
+    );
     return `\u0000CODEBLOCK_${idx}\u0000`;
   });
 
@@ -215,4 +229,16 @@ export function formatMarkdown(text: string): string {
   html = html.replace(/\u0000CODEBLOCK_(\d+)\u0000/g, (_: string, i: string) => codeBlocks[Number(i)] ?? '');
 
   return html;
+}
+
+/**
+ * Render partial Markdown while tokens are actively streaming.
+ * Gracefully auto-closes an open triple-backtick code fence so code blocks
+ * appear highlighted immediately instead of flashing raw backticks.
+ */
+export function formatStreamingMarkdown(text: string): string {
+  if (!text) return '';
+  const fenceMatches = text.match(/```/g);
+  const hasOpenFence = Boolean(fenceMatches && fenceMatches.length % 2 === 1);
+  return formatMarkdown(hasOpenFence ? `${text}\n\`\`\`` : text);
 }
