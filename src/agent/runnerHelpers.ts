@@ -20,6 +20,21 @@ export interface VerificationGateSummary {
 }
 
 /**
+ * Detect unambiguously pure conversational turns (greetings, simple chitchat)
+ * that do not reference files, code, shell commands, web URLs, or memory so
+ * step 1 can skip sending 50+ tool JSON schemas (~3.5K tokens saved per turn).
+ */
+export function isPureConversationalPrompt(prompt: string): boolean {
+  const s = String(prompt || '').trim();
+  if (!s || s.length > 160) return false;
+  if (/[/\\.`]|https?:\/\/|@\w|^\/[a-z]/i.test(s)) return false;
+  if (/\b(file|folder|dir|repo|code|bug|fix|edit|patch|write|read|run|exec|test|build|lint|git|commit|push|branch|install|search|grep|find|memory|remember|recall|email|gmail|browser|click|open|url|fetch|mcp|skill|agent|harness|benchmark|config|error|stack|trace|function|class|api|server|gateway|docker|ssh|terminal)\b/i.test(s)) {
+    return false;
+  }
+  return /^(?:hi|hey|hello|yo|sup|good\s+(?:morning|afternoon|evening|night)|thanks?(?:\s+you)?|thx|ok(?:ay)?|cool|nice|great|bye|goodbye|how\s+are\s+you|who\s+are\s+you|what(?:'s|\s+is)\s+up)\b/i.test(s);
+}
+
+/**
  * Deterministic FastPathRouter short-circuit (0 LLM tokens for unambiguous routes).
  */
 export async function tryExecuteFastPath(

@@ -16,7 +16,8 @@ import { redactSecrets } from '../utils/redact.js';
 import {
   tryExecuteFastPath,
   runPostEditVerificationGate,
-  executeToolBatch
+  executeToolBatch,
+  isPureConversationalPrompt
 } from './runnerHelpers.js';
 import type { OMAgent } from '../agent.js';
 import type { AgentRunOptions, AgentRunResult, ChatMessage, ToolCall } from '../types.js';
@@ -521,11 +522,18 @@ export async function executeAgentRun(
           lastVerificationFailed: lastVerificationSummary?.passed === false
         });
 
+        const skipToolsThisTurn =
+          currentStep === 1 &&
+          (agent.config as Record<string, any>).trimToolsOnPureChat !== false &&
+          !(Array.isArray(options.attachments) && options.attachments.length > 0) &&
+          !(Array.isArray(agent.hooks) && agent.hooks.length > 0) &&
+          isPureConversationalPrompt(trimmedPrompt);
+
         response = await agent.router.chat(
           activeProviderInstance,
           {
             messages: modelHookCtx.messages,
-            tools: modelHookCtx.tools,
+            tools: skipToolsThisTurn ? [] : modelHookCtx.tools,
             systemPrompt: modelHookCtx.systemPrompt,
             dynamicContext: modelHookCtx.dynamicContext,
             temperature: options.temperature ?? agent.config.temperature,

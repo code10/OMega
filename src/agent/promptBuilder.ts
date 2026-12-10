@@ -6,6 +6,7 @@ import { getOutputStyleDirective } from './compaction.js';
 
 const log = createLogger('OMAgent:Prompt');
 const STATIC_HOST_INFO = `Host: ${os.platform()} (${os.arch()}), CPUs: ${os.cpus().length}`;
+const INSTRUCTION_FILE_CACHE = new Map<string, { mtimeMs: number; size: number; text: string }>();
 
 /**
  * Auto-discover project-level instruction files from OMega and other popular coding agents
@@ -64,7 +65,19 @@ export function discoverProjectInstructions(
   for (const { rel, abs } of candidateFiles) {
     if (remaining <= 80) break;
     try {
-      const raw = fs.readFileSync(abs, 'utf8').trim();
+      const st = fs.statSync(abs);
+      const cached = INSTRUCTION_FILE_CACHE.get(abs);
+      let raw: string;
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) {
+        raw = cached.text;
+      } else {
+        raw = fs.readFileSync(abs, 'utf8').trim();
+        INSTRUCTION_FILE_CACHE.set(abs, { mtimeMs: st.mtimeMs, size: st.size, text: raw });
+        if (INSTRUCTION_FILE_CACHE.size > 64) {
+          const oldest = INSTRUCTION_FILE_CACHE.keys().next().value;
+          if (oldest) INSTRUCTION_FILE_CACHE.delete(oldest);
+        }
+      }
       if (!raw) continue;
       const slice = raw.length > remaining ? `${raw.slice(0, remaining)}\n...[truncated]` : raw;
       sources.push(rel);
@@ -127,8 +140,10 @@ export function buildPromptParts(
     else tools.push(s);
   }
 
+  // Tool descriptions & JSON schemas are already sent natively in the `tools` parameter;
+  // listing only compact tool names here avoids duplicating ~1.7K tokens on every turn.
   const availableSkills = tools.length > 0
-    ? tools.map((s) => `- ${s.name}: ${s.description}`).join('\n')
+    ? `Tools (${tools.length}): ${tools.map((s) => s.name).join(', ')} (full schemas in tool definitions)`
     : '- (No executable tool skills loaded)';
 
   const availableWorkflows = workflows.length > 0

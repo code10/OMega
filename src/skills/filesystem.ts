@@ -114,25 +114,123 @@ export function assertWritablePath(resolvedTarget: string, context: SkillContext
   }
 }
 
+/**
+ * When `patch_file` fails to find `targetText`, locate the closest matching lines
+ * by token overlap and return a compact 5-line window with fresh `line:hash|`
+ * anchors so the model can self-correct in 1 turn without a full re-read.
+ */
+function findClosestLinesHint(normContent: string, normTarget: string): string | null {
+  const targetLines = normTarget.split('\n').map((l) => l.trim()).filter((l) => l.length >= 3);
+  if (targetLines.length === 0) return null;
+  const anchorLine = targetLines[0].toLowerCase();
+  const anchorTokens = new Set(anchorLine.split(/[^a-z0-9_$]+/).filter((t) => t.length >= 2));
+  if (anchorTokens.size === 0) return null;
+
+  const fileLines = normContent.split('\n');
+  let bestIdx = -1;
+  let bestScore = 0;
+
+  for (let i = 0; i < fileLines.length; i++) {
+    const low = fileLines[i].trim().toLowerCase();
+    if (!low) continue;
+    let hits = 0;
+    for (const tok of anchorTokens) {
+      if (low.includes(tok)) hits++;
+    }
+    const score = hits / anchorTokens.size;
+    if (score > bestScore && score >= 0.4) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+
+  if (bestIdx < 0) return null;
+  const start = Math.max(0, bestIdx - 2);
+  const end = Math.min(fileLines.length - 1, bestIdx + 2);
+  const snippet = fileLines
+    .slice(start, end + 1)
+    .map((line, idx) => `${start + idx + 1}:${computeLineHash(line)}| ${line}`)
+    .join('\n');
+  return `Closest lines around line ${bestIdx + 1}:\n${snippet}`;
+}
+
 export const filesystemSkills = [
   {
     name: 'read_file',
-    description: 'Read the contents of a file from disk. Can read line ranges or the whole file.',
+    description: 'Read one file (`path`) or batch-read multiple files in parallel (`paths`, up to 8). Supports line ranges and hashline anchors.',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'Path to the file to read' },
-        startLine: { type: 'number', description: 'Optional 1-based start line number' },
-        endLine: { type: 'number', description: 'Optional 1-based end line number' },
+        path: { type: 'string', description: 'Path to a single file to read' },
+        paths: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional list of up to 8 file paths to read in parallel in one tool call'
+        },
+        startLine: { type: 'number', description: 'Optional 1-based start line number (single-file mode)' },
+        endLine: { type: 'number', description: 'Optional 1-based end line number (single-file mode)' },
         hashlines: { type: 'boolean', description: 'Include 2-char content hashes per line (e.g. "12:a3| code") for anchored patch_file edits' }
-      },
-      required: ['path']
+      }
     },
-    execute: async ({ path: filePath, startLine, endLine, hashlines }: { path: string; startLine?: number; endLine?: number; hashlines?: boolean }, context: SkillContext = {}) => {
+    execute: async (
+      { path: filePath, paths, startLine, endLine, hashlines }: { path?: string; paths?: string[]; startLine?: number; endLine?: number; hashlines?: boolean },
+      context: SkillContext = {}
+    ) => {
       const useHashlines = hashlines ?? Boolean((context.config as Record<string, any> | undefined)?.hashlineEdits);
       const formatLine = (lineNum: number, lineText: string) =>
         useHashlines ? `${lineNum}:${computeLineHash(lineText)}| ${lineText}` : `${lineNum}: ${lineText}`;
       const backend = getExecutionBackend(context);
+
+      // Batch multi-file read mode (up to 8 files in parallel in 1 tool turn)
+      if (Array.isArray(paths) && paths.length > 0 && !filePath) {
+        const uniquePaths = Array.from(new Set(paths.map((p) => String(p || '').trim()).filter(Boolean))).slice(0, 8);
+        const perFileMaxBytes = Math.max(8 * 1024, Math.floor((48 * 1024) / Math.max(1, uniquePaths.length)));
+        const files = await Promise.all(
+          uniquePaths.map(async (p) => {
+            try {
+              const target = resolveSafePath(p, context.config?.workspaceDir, context);
+              if (!(await backend.exists(target))) return { path: p, success: false, error: `File not found: ${p}` };
+              const st = await backend.stat(target);
+              if (st.isDirectory) return { path: p, success: false, error: `Target is a directory: ${p}` };
+              const raw = await backend.readFile(target, 'utf8');
+              const lines = raw.split('\n');
+              const outLines: string[] = [];
+              let bytes = 0;
+              let truncated = false;
+              for (let i = 0; i < lines.length; i++) {
+                const fl = formatLine(i + 1, lines[i]);
+                const b = Buffer.byteLength(fl, 'utf8') + (i > 0 ? 1 : 0);
+                if (bytes + b > perFileMaxBytes && outLines.length > 0) {
+                  truncated = true;
+                  break;
+                }
+                outLines.push(fl);
+                bytes += b;
+              }
+              return {
+                path: target,
+                success: true,
+                totalLines: lines.length,
+                displayedLines: `1-${outLines.length}`,
+                ...(truncated ? { truncated: true } : {}),
+                content: outLines.join('\n')
+              };
+            } catch (err: any) {
+              return { path: p, success: false, error: err?.message || String(err) };
+            }
+          })
+        );
+        return {
+          success: files.some((f) => f.success),
+          batch: true,
+          ...(useHashlines ? { hashlines: true } : {}),
+          files
+        };
+      }
+
+      if (!filePath || typeof filePath !== 'string') {
+        return { success: false, error: 'Either `path` or a non-empty `paths` array is required.' };
+      }
       let target;
       try {
         target = resolveSafePath(filePath, context.config?.workspaceDir, context);
@@ -532,7 +630,12 @@ export const filesystemSkills = [
               // Fallback: whitespace/indentation-tolerant line-block match (still enforces uniqueness)
               const wsMatches = findNormalizedIndentMatches(normWorking, normTarget);
               if (wsMatches.length === 0) {
-                return { success: false, error: `targetText not found in ${filePath}${hunkLabel}` };
+                const hint = findClosestLinesHint(normWorking, normTarget);
+                return {
+                  success: false,
+                  error: `targetText not found in ${filePath}${hunkLabel}`,
+                  ...(hint ? { hint } : {})
+                };
               }
               if (wsMatches.length > 1 && !allowMulti) {
                 return {

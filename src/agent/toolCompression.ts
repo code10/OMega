@@ -78,21 +78,33 @@ const BUILD_NOISE_LINE_RE =
 const BUILD_KEEP_LINE_RE =
   /(?:error\b|err!|warn(?:ing)?\b|fail(?:ed|ure)?\b|TS\d{4,5}|added\s+\d+\s+packages|up to date|built in|Finished\s+|Successfully\s+)/i;
 
+const DISABLED_TOOL_COMPRESSION_CONFIG: Required<ToolCompressionConfig> = Object.freeze({
+  enabled: false,
+  stripAnsi: false,
+  collapseDuplicates: false,
+  compressTestOutput: false,
+  compressBuildOutput: false,
+  compactJsonArrays: false,
+  dedupCrossTurn: false,
+  minTabularRows: 4
+});
+
+const DEFAULT_TOOL_COMPRESSION_CONFIG: Required<ToolCompressionConfig> = Object.freeze({
+  enabled: true,
+  stripAnsi: true,
+  collapseDuplicates: true,
+  compressTestOutput: true,
+  compressBuildOutput: true,
+  compactJsonArrays: true,
+  dedupCrossTurn: true,
+  minTabularRows: 4
+});
+
 export function resolveToolCompressionConfig(
   cfg?: boolean | ToolCompressionConfig
 ): Required<ToolCompressionConfig> {
-  if (cfg === false) {
-    return {
-      enabled: false,
-      stripAnsi: false,
-      collapseDuplicates: false,
-      compressTestOutput: false,
-      compressBuildOutput: false,
-      compactJsonArrays: false,
-      dedupCrossTurn: false,
-      minTabularRows: 4
-    };
-  }
+  if (cfg === false) return DISABLED_TOOL_COMPRESSION_CONFIG;
+  if (cfg === undefined || cfg === true) return DEFAULT_TOOL_COMPRESSION_CONFIG;
   const obj = typeof cfg === 'object' && cfg !== null ? cfg : {};
   return {
     enabled: obj.enabled !== false,
@@ -440,7 +452,6 @@ export function compressToolOutput(
     return { output: rawOutput, savedChars: 0, engines: [] };
   }
 
-  const origSize = JSON.stringify(rawOutput).length;
   let working: any = Array.isArray(rawOutput) ? [...rawOutput] : { ...rawOutput };
 
   // 1. Compress shell/terminal text fields inside object results
@@ -455,12 +466,17 @@ export function compressToolOutput(
   }
 
   // 2. Lossless tabular compaction of uniform JSON arrays (e.g., search_code, find_references, list_dir)
-  // Only apply on larger payloads (>= 2000 chars) so small structured responses keep their native array shape.
-  if (cfg.compactJsonArrays && origSize >= 2000) {
-    const tabRes = compactTabularArrays(working, cfg.minTabularRows);
-    if (tabRes.compacted) {
-      working = tabRes.value;
-      engines.add('tabular-json');
+  // Only serialize when an array candidate actually exists to avoid redundant JSON.stringify on small objects.
+  if (cfg.compactJsonArrays) {
+    const hasCandidateArray = Array.isArray(working)
+      ? working.length >= cfg.minTabularRows
+      : Object.values(working).some((v) => Array.isArray(v) && v.length >= cfg.minTabularRows);
+    if (hasCandidateArray && JSON.stringify(working).length >= 2000) {
+      const tabRes = compactTabularArrays(working, cfg.minTabularRows);
+      if (tabRes.compacted) {
+        working = tabRes.value;
+        engines.add('tabular-json');
+      }
     }
   }
 
@@ -468,6 +484,7 @@ export function compressToolOutput(
     return { output: rawOutput, savedChars: 0, engines: [] };
   }
 
+  const origSize = JSON.stringify(rawOutput).length;
   const newSize = JSON.stringify(working).length;
   const savedChars = Math.max(0, origSize - newSize);
   if (savedChars === 0) {
