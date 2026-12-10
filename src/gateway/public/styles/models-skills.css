@@ -460,6 +460,18 @@
   cursor: default;
 }
 
+.perm-select-row > span {
+  white-space: nowrap;
+}
+
+.perm-select-row .param-select {
+  width: 128px;
+  max-width: 132px;
+  flex-shrink: 0;
+  padding: 4px 8px;
+  font-size: 0.74rem;
+}
+
 .perm-dropdown {
   position: relative;
   display: inline-block;
