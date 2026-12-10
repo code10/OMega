@@ -219,6 +219,7 @@ export class HarnessRuntime {
     this.terminalManager.closeAll();
     this.lspManager.disposeAll();
     this.mcpManager?.closeAll();
+    this.router?.close?.();
     await this.memory?.flush?.();
     this.memory?.close?.();
   }

@@ -1,4 +1,5 @@
 import type { RateLimitHeaderSnapshot } from '../../utils/http.js';
+import type { RouterStateDb } from '../../storage/stateDb.js';
 
 export type LatencyMetricMode = 'streaming' | 'non_streaming';
 
@@ -99,9 +100,11 @@ export class ProviderHealthTracker {
   private _requestTimestamps: Map<string, number[]>;
   private _halfOpenProbeInFlight: Set<string>;
   private _getConfig: () => HealthTrackerConfig;
+  private _db: RouterStateDb | null;
 
-  constructor(getConfig: () => HealthTrackerConfig) {
+  constructor(getConfig: () => HealthTrackerConfig, stateDb?: RouterStateDb | null) {
     this._getConfig = getConfig;
+    this._db = stateDb || null;
     this.cooldowns = new Map();
     this.consecutiveFailures = new Map();
     this.providerMetrics = new Map();
@@ -112,6 +115,23 @@ export class ProviderHealthTracker {
     this._inFlight = new Map();
     this._requestTimestamps = new Map();
     this._halfOpenProbeInFlight = new Set();
+    this._hydrateFromDb();
+  }
+
+  private _hydrateFromDb(): void {
+    if (!this._db?.available) return;
+    for (const q of this._db.loadKeyQuarantines()) {
+      const ck = this.connectionKey(q.provider, q.keyId);
+      this.keyStates.set(ck, {
+        cooldownUntil: null,
+        consecutiveRateLimits: 0,
+        terminal: true,
+        terminalStatus: q.status,
+        terminalReason: q.reason,
+        terminalAt: q.quarantinedAt,
+        lastSuccessAt: null
+      });
+    }
   }
 
   key(provider: string, model?: string): string {
@@ -223,10 +243,18 @@ export class ProviderHealthTracker {
     state.terminalAt = now;
     state.cooldownUntil = null;
     this.keyStates.set(ck, state);
+    this._db?.upsertKeyQuarantine({
+      provider: this.providerKey(provider),
+      keyId,
+      status,
+      reason: state.terminalReason,
+      quarantinedAt: now
+    });
   }
 
   clearKeyTerminal(provider: string, keyId: string): void {
     const state = this.keyStates.get(this.connectionKey(provider, keyId));
+    this._db?.deleteKeyQuarantine(this.providerKey(provider), keyId);
     if (!state) return;
     state.terminal = false;
     delete state.terminalStatus;

@@ -26,6 +26,8 @@ function parseArgs(argv) {
     baseline: null,
     saveBaseline: null,
     markdown: null,
+    timeoutMs: 120000,
+    strictProvider: argv.includes('--strict-provider'),
     reportPath: path.resolve('./memory/benchmark-report.json')
   };
   for (const arg of argv) {
@@ -37,6 +39,7 @@ function parseArgs(argv) {
     else if (arg.startsWith('--save-baseline=')) opts.saveBaseline = path.resolve(arg.slice('--save-baseline='.length));
     else if (arg.startsWith('--markdown=')) opts.markdown = path.resolve(arg.slice('--markdown='.length));
     else if (arg.startsWith('--report=')) opts.reportPath = path.resolve(arg.slice('--report='.length));
+    else if (arg.startsWith('--timeout=')) opts.timeoutMs = Math.max(10000, Number(arg.slice('--timeout='.length)) || 120000);
   }
   return opts;
 }
@@ -46,6 +49,12 @@ function hasLiveKey() {
     process.env.GEMINI_API_KEY ||
     process.env.OPENAI_API_KEY ||
     process.env.ANTHROPIC_API_KEY ||
+    process.env.OPENROUTER_API_KEY ||
+    process.env.GROQ_API_KEY ||
+    process.env.CEREBRAS_API_KEY ||
+    process.env.MISTRAL_API_KEY ||
+    process.env.SAMBANOVA_API_KEY ||
+    process.env.GITHUB_TOKEN ||
     process.env.DEEPSEEK_API_KEY ||
     process.env.GLM_API_KEY ||
     process.env.VLLM_BASE_URL ||
@@ -170,19 +179,25 @@ function runShellCheck(cmd, cwd) {
 
 function buildMarkdownSummary(report, baselineDiff) {
   const t = report.targets[0];
+  const totalPrompt = t.cases.reduce((sum, c) => sum + Number(c.usage?.promptTokens || 0), 0);
+  const totalCached = t.cases.reduce((sum, c) => sum + Number(c.usage?.cachedTokens || 0), 0);
+  const cacheHitPct = totalPrompt > 0 ? Number(((totalCached / totalPrompt) * 100).toFixed(1)) : 0;
   const lines = [
     `## OMega SWE-Style Coding Benchmark (${report.mode})`,
     '',
     `- **Target:** \`${t.provider}/${t.model}\``,
     `- **Pass Rate:** **${t.passRate}%** (${t.passed}/${t.total})`,
-    `- **Avg Steps:** ${t.avgSteps} | **Avg Latency:** ${t.avgLatencyMs}ms | **Total Cost:** $${t.totalCostUsd}`,
+    `- **Avg Steps:** ${t.avgSteps} | **Avg Latency:** ${t.avgLatencyMs}ms | **Prompt Cache Hit:** ${cacheHitPct}% | **Total Cost:** $${t.totalCostUsd}`,
     '',
-    '| Task | Category | Public | Hidden | Steps | Latency | Tokens | Cost | Status |',
-    '| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |'
+    '| Task | Category | Public | Hidden | Steps | Latency | Tokens | Cache Hit | Cost | Status |',
+    '| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |'
   ];
   for (const c of t.cases) {
+    const pTok = Number(c.usage?.promptTokens || 0);
+    const cTok = Number(c.usage?.cachedTokens || 0);
+    const cPct = pTok > 0 ? `${((cTok / pTok) * 100).toFixed(0)}%` : '0%';
     lines.push(
-      `| \`${c.id}\` | ${c.category || '-'} | ${c.publicPassed ? '✅' : '❌'} | ${c.hiddenPassed ? '✅' : '❌'} | ${c.steps} | ${c.latencyMs}ms | ${c.usage?.totalTokens || 0} | $${c.estimatedCostUsd} | ${c.passed ? 'PASS' : c.failureCategory} |`
+      `| \`${c.id}\` | ${c.category || '-'} | ${c.publicPassed ? '✅' : '❌'} | ${c.hiddenPassed ? '✅' : '❌'} | ${c.steps} | ${c.latencyMs}ms | ${c.usage?.totalTokens || 0} | ${cPct} | $${c.estimatedCostUsd} | ${c.passed ? 'PASS' : c.failureCategory} |`
     );
   }
   if (baselineDiff) {
@@ -230,6 +245,7 @@ async function main() {
         maxSteps: task.maxSteps || 12,
         ...(opts.provider ? { provider: opts.provider } : {}),
         ...(opts.model ? { model: opts.model } : {}),
+        ...(opts.strictProvider ? { routing: { enabled: false } } : {}),
         ...(opts.live ? {} : { providerInstance: createDeterministicProvider(task.id) }),
         security: {
           allowAllCommands: true,
@@ -252,7 +268,7 @@ async function main() {
       try {
         res = await agent.run(task.prompt, {
           maxSteps: task.maxSteps || 12,
-          signal: AbortSignal.timeout(90000)
+          signal: AbortSignal.timeout(opts.timeoutMs)
         });
         activeProvider = res?.provider || agent.config.provider;
         activeModel = res?.model || agent.config.model;

@@ -1,3 +1,5 @@
+import type { RouterStateDb } from '../../storage/stateDb.js';
+
 export interface SessionBudgetEntry {
   totalTokens: number;
   estimatedCostUsd: number;
@@ -47,10 +49,31 @@ const DAY_MS = 86_400_000;
 export class SessionBudgetLedger {
   private _sessions: Map<string, SessionBudgetEntry>;
   private _events: Map<string, UsageWindowEvent[]>;
+  private _db: RouterStateDb | null;
 
-  constructor() {
+  constructor(stateDb?: RouterStateDb | null) {
     this._sessions = new Map();
     this._events = new Map();
+    this._db = stateDb || null;
+    this._hydrateFromDb();
+  }
+
+  private _hydrateFromDb(): void {
+    if (!this._db?.available) return;
+    const cutoff = Date.now() - DAY_MS;
+    const rows = this._db.loadRecentBudgetEvents(cutoff);
+    for (const row of rows) {
+      const existing = this._sessions.get(row.sessionId) || { totalTokens: 0, estimatedCostUsd: 0 };
+      existing.totalTokens += row.tokens;
+      existing.estimatedCostUsd += row.costUsd;
+      this._sessions.set(row.sessionId, existing);
+      let list = this._events.get(row.sessionId);
+      if (!list) {
+        list = [];
+        this._events.set(row.sessionId, list);
+      }
+      list.push({ at: row.at, tokens: row.tokens, costUsd: row.costUsd });
+    }
   }
 
   private _key(sessionId?: string): string {
@@ -107,8 +130,10 @@ export class SessionBudgetLedger {
         this._events.set(key, list);
       }
       list.push({ at: now, tokens: safeTokens, costUsd: safeCost });
+      this._db?.insertBudgetEvent({ sessionId: key, at: now, tokens: safeTokens, costUsd: safeCost });
       if (list.length > 1000) {
         this._pruneEvents(key, now, DAY_MS);
+        this._db?.pruneBudgetEvents(now - DAY_MS);
       }
     }
     return { ...existing };
@@ -176,6 +201,7 @@ export class SessionBudgetLedger {
     const key = this._key(sessionId);
     this._sessions.delete(key);
     this._events.delete(key);
+    this._db?.deleteBudgetEventsForSession(key);
   }
 
   clear(): void {

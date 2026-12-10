@@ -1,4 +1,5 @@
 import { getModelContextLimit } from '../../tokenizer.js';
+import type { RouterStateDb } from '../../storage/stateDb.js';
 import type { LatencyMetricMode, ProviderHealthTracker } from './healthTracker.js';
 import type { RouterFallbackCandidate, RouterProviderLike, RouterResolvedConfig } from '../router.js';
 
@@ -30,6 +31,7 @@ export interface CandidateSelectorDeps {
   getDefaultModelForProvider: (providerName: string) => string;
   canUseCandidate: (candidate: RouterFallbackCandidate) => boolean;
   onRpmSpillover: () => void;
+  stateDb?: RouterStateDb | null;
 }
 
 /**
@@ -79,6 +81,21 @@ export class CandidateSelector {
     this.rrCursor = 0;
     this.sessionPins = new Map();
     this.lastKnownGood = null;
+    this._hydrateFromDb();
+  }
+
+  private _hydrateFromDb(): void {
+    const db = this._deps.stateDb;
+    if (!db?.available) return;
+    const ttlMs = Number(this._deps.getRoutingConfig().sessionStickinessTtlMs ?? 1_800_000);
+    const since = ttlMs > 0 ? Date.now() - ttlMs : 0;
+    for (const pin of db.loadSessionPins(since)) {
+      this.sessionPins.set(pin.sessionId, {
+        provider: pin.provider,
+        model: pin.model,
+        pinnedAt: pin.pinnedAt
+      });
+    }
   }
 
   recordLastKnownGood(sessionId: string | undefined, provider: string, model: string, now = Date.now()): void {
@@ -88,7 +105,9 @@ export class CandidateSelector {
     const pin: SessionTargetPin = { provider: p, model: m, pinnedAt: now };
     this.lastKnownGood = pin;
     if (sessionId && String(sessionId).trim()) {
-      this.sessionPins.set(String(sessionId).trim(), pin);
+      const sid = String(sessionId).trim();
+      this.sessionPins.set(sid, pin);
+      this._deps.stateDb?.upsertSessionPin({ sessionId: sid, provider: p, model: m, pinnedAt: now });
       if (this.sessionPins.size > 500) {
         const oldestKey = this.sessionPins.keys().next().value;
         if (oldestKey) this.sessionPins.delete(oldestKey);
@@ -111,7 +130,9 @@ export class CandidateSelector {
 
   clearSessionPin(sessionId?: string): void {
     if (!sessionId) return;
-    this.sessionPins.delete(String(sessionId).trim());
+    const sid = String(sessionId).trim();
+    this.sessionPins.delete(sid);
+    this._deps.stateDb?.deleteSessionPin(sid);
   }
 
   private _sortByStrategy(

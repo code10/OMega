@@ -30,6 +30,7 @@ const loadSelfHealer = () => import('../dist/selfHeal.js');
 const loadService = () => import('../dist/service.js');
 const loadACP = () => import('../dist/acp/server.js');
 const loadTui = () => import('../dist/cli/tui.js');
+const loadKeyVault = () => import('../dist/utils/keyVault.js');
 
 const __cliFilename = fileURLToPath(import.meta.url);
 const __cliDirname = path.dirname(__cliFilename);
@@ -668,6 +669,57 @@ Launcher & Provider Options:
     const force = args.includes('--force') || args.includes('-f');
     await runInitCommand({ targetDir: dirArg, force });
     return;
+  }
+
+  // Subcommand: keys (omega keys set <provider> <k1,k2> | list | delete <provider>)
+  if (args[0] === 'keys') {
+    const { EncryptedKeyVault } = await loadKeyVault();
+    const vault = new EncryptedKeyVault();
+    const action = (args[1] || 'list').toLowerCase();
+    try {
+      vault.load();
+    } catch (err) {
+      console.error(`${C.red}Failed to unlock key vault: ${err.message}${C.reset}`);
+      process.exit(1);
+    }
+    if (action === 'list') {
+      const providers = vault.listProviders();
+      if (providers.length === 0) {
+        console.log(`${C.dim}No encrypted keys stored yet (${vault.filePath}).${C.reset}`);
+      } else {
+        console.log(`${C.bold}Encrypted Key Vault (${vault.filePath}):${C.reset}`);
+        for (const p of providers) {
+          console.log(`  - ${C.cyan}${p}${C.reset}: ${vault.getKeys(p).length} key(s)`);
+        }
+      }
+      return;
+    }
+    if (action === 'set') {
+      const prov = args[2];
+      const rawKeys = args[3];
+      if (!prov || !rawKeys) {
+        console.error(`${C.red}Usage: omega keys set <provider> <key1[,key2,...]>${C.reset}`);
+        process.exit(1);
+      }
+      const list = rawKeys.split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
+      vault.setKeys(prov, list);
+      vault.save();
+      console.log(`${C.green}Saved ${list.length} encrypted key(s) for '${prov}' in ${vault.filePath}.${C.reset}`);
+      return;
+    }
+    if (action === 'delete' || action === 'rm') {
+      const prov = args[2];
+      if (!prov) {
+        console.error(`${C.red}Usage: omega keys delete <provider>${C.reset}`);
+        process.exit(1);
+      }
+      const removed = vault.deleteProvider(prov);
+      vault.save();
+      console.log(removed ? `${C.green}Removed encrypted keys for '${prov}'.${C.reset}` : `${C.yellow}No keys stored for '${prov}'.${C.reset}`);
+      return;
+    }
+    console.error(`${C.red}Usage: omega keys <list|set|delete>${C.reset}`);
+    process.exit(1);
   }
 
   // Subcommand: pull (omega pull hf:<org>/<model>)

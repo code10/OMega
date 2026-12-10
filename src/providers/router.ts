@@ -1,4 +1,6 @@
+import path from 'node:path';
 import { createProvider, resolveProviderApiKeys, hashApiKeyId } from './index.js';
+import { RouterStateDb } from '../storage/stateDb.js';
 import { estimateMessagesTokens, getModelContextLimit } from '../tokenizer.js';
 import { collectDeviceSpecs, type DeviceSpecsSnapshot } from '../deviceSpecs.js';
 import type { OMSystemOne } from '../systemOne.js';
@@ -6,6 +8,18 @@ import type { ProviderLike } from '../types.js';
 import { SessionBudgetLedger, type BudgetPolicy } from './router/budgetLedger.js';
 import { ProviderHealthTracker, type LatencyMetricMode, type ProviderHealthMetrics } from './router/healthTracker.js';
 import { CandidateSelector } from './router/candidateSelector.js';
+import {
+  estimateCost as estimateRouterCost,
+  classifyComplexity as classifyRouterComplexity,
+  classifyExecutionPhase as classifyRouterExecutionPhase,
+  isLocalProvider as isRouterLocalProvider,
+  isOverloadError as isRouterOverloadError,
+  isRateLimitError as isRouterRateLimitError,
+  isContextLimitError as isRouterContextLimitError,
+  isTerminalKeyError as isRouterTerminalKeyError,
+  type PhaseClassificationContext
+} from './router/classifiers.js';
+import { executeHedgedChat } from './router/hedging.js';
 
 export { SessionBudgetLedger, ProviderHealthTracker, CandidateSelector };
 export type { BudgetPolicy, LatencyMetricMode, ProviderHealthMetrics };
@@ -94,6 +108,8 @@ export interface ModelRouterOptions {
   providerFactory?: (cfg: Record<string, any>) => RouterProviderLike;
   systemOne?: OMSystemOne | null;
   hardwareSampler?: () => Promise<DeviceSpecsSnapshot>;
+  stateDb?: RouterStateDb | null;
+  stateDbPath?: string;
 }
 
 /**
@@ -118,6 +134,7 @@ export class ModelRouter {
   hardwareSampler: (() => Promise<DeviceSpecsSnapshot>) | null;
   _cachedHardware: { at: number; specs: DeviceSpecsSnapshot } | null;
   _providerCache: Map<string, RouterProviderLike>;
+  stateDb: RouterStateDb | null;
   health: ProviderHealthTracker;
   selector: CandidateSelector;
   budgetLedger: SessionBudgetLedger;
@@ -170,8 +187,15 @@ export class ModelRouter {
     this.hardwareSampler = typeof options.hardwareSampler === 'function' ? options.hardwareSampler : null;
     this._cachedHardware = null;
     this._providerCache = new Map();
-    this.health = new ProviderHealthTracker(() => this.routingConfig);
-    this.budgetLedger = new SessionBudgetLedger();
+    const resolvedDbPath =
+      options.stateDbPath ||
+      this.config.routing?.stateDbPath ||
+      (this.config.persistRouterState !== false && this.config.memoryDir
+        ? path.join(this.config.memoryDir, 'router-state.sqlite')
+        : null);
+    this.stateDb = options.stateDb ?? (resolvedDbPath ? new RouterStateDb(String(resolvedDbPath)) : null);
+    this.health = new ProviderHealthTracker(() => this.routingConfig, this.stateDb);
+    this.budgetLedger = new SessionBudgetLedger(this.stateDb);
     this.selector = new CandidateSelector({
       health: this.health,
       getRoutingConfig: () => this.routingConfig,
@@ -180,7 +204,8 @@ export class ModelRouter {
       canUseCandidate: (c) => this.canUseCandidate(c),
       onRpmSpillover: () => {
         this.stats.rpmSpillovers++;
-      }
+      },
+      stateDb: this.stateDb
     });
     this.cooldowns = this.health.cooldowns;
     this.consecutiveFailures = this.health.consecutiveFailures;
@@ -228,56 +253,14 @@ export class ModelRouter {
   }
 
   static estimateCost(providerName: string, modelName: string, usage: Record<string, any> = {}) {
-    if (ModelRouter.isLocalProvider(providerName)) return 0;
-    const prompt = Number(usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount ?? 0) || 0;
-    const completion = Number(usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount ?? 0) || 0;
-    const m = (modelName || '').toLowerCase();
-    // Approximate USD per 1M tokens -> per token
-    let inPerM = 0.5;
-    let outPerM = 1.5;
-    if (m.includes('opus')) { inPerM = 15; outPerM = 75; }
-    else if (m.includes('sonnet') || m.includes('fable') || (m.includes('gpt-4o') && !m.includes('mini'))) { inPerM = 3; outPerM = 15; }
-    else if (m.includes('pro')) { inPerM = 1.25; outPerM = 5; }
-    else if (m.includes('deepseek-reasoner') || m.includes('deepseek-r1')) { inPerM = 0.55; outPerM = 2.19; }
-    else if (m.includes('deepseek')) { inPerM = 0.27; outPerM = 1.1; }
-    else if (m.includes('flash-lite') || m.includes('mini') || m.includes('glm-4.5-flash')) { inPerM = 0.1; outPerM = 0.4; }
-    else if (m.includes('flash')) { inPerM = 0.15; outPerM = 0.6; }
-    return (prompt * inPerM + completion * outPerM) / 1_000_000;
+    return estimateRouterCost(providerName, modelName, usage);
   }
 
   /**
    * Weighted multi-signal complexity classifier ('simple' | 'moderate' | 'complex').
-   * Evaluates token density, code/stack-trace presence, tool-error recovery, conversation depth, and intent.
    */
   static classifyComplexity(chatParams: Record<string, any> = {}) {
-    const messages = chatParams.messages || [];
-    const last = messages[messages.length - 1];
-    const userMsg = [...messages].reverse().find((m) => m.role === 'user');
-    const text = String(userMsg?.content || '');
-
-    let score = 0;
-    const { estimatedTokens } = estimateMessagesTokens(messages, chatParams.systemPrompt);
-    if (estimatedTokens > 1500) score += 2;
-    else if (estimatedTokens > 400) score += 1;
-
-    // Code blocks, stack traces, or multi-file references
-    if (/```|Error:|at\s+\S+\s*\(|function\s+\w+|class\s+\w+/.test(text)) score += 2;
-    // Multi-step or architectural reasoning intent
-    if (/\b(architect|refactor|debug|security|audit|plan|analyze|compare|multi-step|implement|migrate)\b/i.test(text)) score += 2;
-    // Prior tool failure requires stronger reasoning to recover
-    const lastContent = String(last?.content || '');
-    if (last?.role === 'tool' && (lastContent.includes('"success":false') || lastContent.includes('Error'))) {
-      score += 3;
-    } else if (last?.role === 'tool' && lastContent.length < 1800 && score < 2) {
-      return 'simple';
-    }
-
-    if (messages.length > 8) score += 1;
-    if (Array.isArray(chatParams.tools) && chatParams.tools.length > 12) score += 1;
-
-    if (score >= 3) return 'complex';
-    if (score <= 0 && messages.length <= 2 && text.length < 180) return 'simple';
-    return 'moderate';
+    return classifyRouterComplexity(chatParams);
   }
 
   _getOrCreateProvider(target: Record<string, any>, apiKeyOverride?: string) {
@@ -355,19 +338,7 @@ export class ModelRouter {
   }
 
   static isTerminalKeyError(err: any): boolean {
-    if (!err) return false;
-    const status = Number(err.status ?? err.statusCode ?? 0);
-    if (status === 401 || status === 402) return true;
-    const msg = String(err.message || '').toLowerCase();
-    return (
-      msg.includes('invalid_api_key') ||
-      msg.includes('invalid api key') ||
-      msg.includes('credits exhausted') ||
-      msg.includes('insufficient_quota') ||
-      msg.includes('billing_hard_limit_reached') ||
-      msg.includes('account_deactivated') ||
-      msg.includes('key revoked')
-    );
+    return isRouterTerminalKeyError(err);
   }
 
   _handleScopedFailure(
@@ -552,67 +523,20 @@ export class ModelRouter {
     this.health.recordFailure(provider, model);
   }
 
-  /**
-   * Determine if an error indicates transient upstream overload (HTTP 502/503/504/529)
-   */
   static isOverloadError(err: any) {
-    if (!err) return false;
-    const status = Number(err.status ?? err.statusCode ?? 0);
-    const msg = (err.message || String(err)).toLowerCase();
-    return (
-      status === 502 ||
-      status === 503 ||
-      status === 504 ||
-      status === 529 ||
-      msg.includes('overloaded') ||
-      msg.includes('high demand') ||
-      msg.includes('service unavailable')
-    );
+    return isRouterOverloadError(err);
   }
 
-  /**
-   * Determine if an error indicates rate-limit / quota exhaustion (HTTP 429)
-   */
   static isRateLimitError(err: any) {
-    if (!err) return false;
-    const msg = (err.message || String(err)).toLowerCase();
-    return (
-      err.status === 429 ||
-      err.code === 'RATE_LIMIT_EXCEEDED' ||
-      /\b429\b/.test(msg) ||
-      msg.includes('rate limit') ||
-      msg.includes('quota') ||
-      msg.includes('resource_exhausted') ||
-      msg.includes('too many requests')
-    );
+    return isRouterRateLimitError(err);
   }
 
-  /**
-   * Determine if a provider is considered a local runtime
-   */
   static isLocalProvider(providerName?: string) {
-    const p = (providerName || '').toLowerCase();
-    return ['local', 'lmstudio', 'vllm', 'mock'].includes(p);
+    return isRouterLocalProvider(providerName);
   }
 
-  /**
-   * Determine if an error indicates context window / token limit exhaustion
-   */
   static isContextLimitError(err: any) {
-    if (!err) return false;
-    const msg = (err.message || String(err)).toLowerCase();
-    return (
-      msg.includes('context_length_exceeded') ||
-      msg.includes('context length') ||
-      msg.includes('context window') ||
-      msg.includes('maximum context') ||
-      msg.includes('token limit') ||
-      msg.includes('too many tokens') ||
-      msg.includes('prompt is too long') ||
-      msg.includes('max_tokens') ||
-      err.code === 'CONTEXT_LIMIT_EXCEEDED' ||
-      err.status === 413
-    );
+    return isRouterContextLimitError(err);
   }
 
   /**
@@ -679,243 +603,29 @@ export class ModelRouter {
     delayMs: number,
     options: Record<string, any> = {}
   ): Promise<Record<string, any>> {
-    const externalSignal: AbortSignal | undefined = chatParams.signal;
-    const origOnToken = typeof chatParams.onToken === 'function' ? chatParams.onToken : undefined;
-
-    const makeLinkedController = () => {
-      const ctrl = new AbortController();
-      const onExt = () => ctrl.abort(externalSignal?.reason);
-      if (externalSignal) {
-        if (externalSignal.aborted) ctrl.abort(externalSignal.reason);
-        else externalSignal.addEventListener('abort', onExt, { once: true });
-      }
-      return {
-        controller: ctrl,
-        cleanup: () => {
-          if (externalSignal) externalSignal.removeEventListener('abort', onExt);
+    return executeHedgedChat(
+      {
+        getOrCreateProvider: (cand) => this._getOrCreateProvider(cand),
+        beginRequestLoad: (p, m) => this._beginRequestLoad(p, m),
+        endRequestLoad: (p, m) => this._endRequestLoad(p, m),
+        recordTelemetry: (p, m, lat, ttft) => this._recordTelemetry(p, m, lat, ttft),
+        recordSuccess: (p, m) => this.recordSuccess(p, m),
+        recordUsage: (sid, p, m, u) => this._recordUsage(sid, p, m, u),
+        recordLastKnownGood: (sid, p, m) => this.selector.recordLastKnownGood(sid, p, m),
+        onHedgeWon: (ev) => {
+          this.stats.hedgesWon++;
+          this.stats.fallbacks++;
+          this.onEvent('hedge_won', ev);
         }
-      };
-    };
-
-    const primaryLink = makeLinkedController();
-    let hedgeController: AbortController | null = null;
-    const cleanups: Array<() => void> = [primaryLink.cleanup];
-    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
-    let winner: 'primary' | 'hedge' | null = null;
-    let primaryFirstTokenAt: number | null = null;
-    let hedgeFirstTokenAt: number | null = null;
-    const primaryStart = Date.now();
-    let hedgeStart = 0;
-
-    const primaryBuf: string[] = [];
-    const hedgeBuf: string[] = [];
-
-    const claimWinner = (who: 'primary' | 'hedge') => {
-      if (winner) return winner === who;
-      winner = who;
-      if (hedgeTimer) {
-        clearTimeout(hedgeTimer);
-        hedgeTimer = null;
-      }
-      if (who === 'primary') {
-        hedgeController?.abort(new Error('Hedge cancelled: primary won'));
-        if (origOnToken) {
-          for (const tok of primaryBuf) origOnToken(tok);
-          primaryBuf.length = 0;
-        }
-      } else {
-        primaryLink.controller.abort(new Error('Primary cancelled: hedge won'));
-        if (origOnToken) {
-          for (const tok of hedgeBuf) origOnToken(tok);
-          hedgeBuf.length = 0;
-        }
-      }
-      return true;
-    };
-
-    const runPrimary = async () => {
-      const params = {
-        ...chatParams,
-        signal: primaryLink.controller.signal,
-        ...(origOnToken
-          ? {
-            onToken: (tok: string) => {
-              if (primaryFirstTokenAt === null) primaryFirstTokenAt = Date.now() - primaryStart;
-              if (winner === 'primary') {
-                origOnToken(tok);
-              } else if (!winner) {
-                primaryBuf.push(tok);
-                claimWinner('primary');
-              }
-            }
-          }
-          : {})
-      };
-      this._beginRequestLoad(primaryName, primaryModel);
-      try {
-        const res = await primaryProvider.chat(params);
-        const latencyMs = Date.now() - primaryStart;
-        this._recordTelemetry(primaryName, primaryModel, latencyMs, primaryFirstTokenAt);
-        this.recordSuccess(primaryName, primaryModel);
-        claimWinner('primary');
-        return { who: 'primary' as const, response: res, latencyMs, ttftMs: primaryFirstTokenAt };
-      } finally {
-        this._endRequestLoad(primaryName, primaryModel);
-      }
-    };
-
-    const runHedge = async () => {
-      const hLink = makeLinkedController();
-      hedgeController = hLink.controller;
-      cleanups.push(hLink.cleanup);
-      hedgeStart = Date.now();
-      const targetProvider = this._getOrCreateProvider(hedgeCandidate);
-      const hedgeModel = targetProvider.model || hedgeCandidate.model;
-      let adaptedTools = chatParams.tools;
-      if (options.getToolsForProvider && typeof options.getToolsForProvider === 'function') {
-        adaptedTools = options.getToolsForProvider(hedgeCandidate.provider);
-      }
-      const params = {
-        ...chatParams,
-        tools: adaptedTools,
-        signal: hLink.controller.signal,
-        ...(origOnToken
-          ? {
-            onToken: (tok: string) => {
-              if (hedgeFirstTokenAt === null) hedgeFirstTokenAt = Date.now() - hedgeStart;
-              if (winner === 'hedge') {
-                origOnToken(tok);
-              } else if (!winner) {
-                hedgeBuf.push(tok);
-                claimWinner('hedge');
-              }
-            }
-          }
-          : {})
-      };
-      this._beginRequestLoad(hedgeCandidate.provider, hedgeModel);
-      try {
-        const res = await targetProvider.chat(params);
-        const latencyMs = Date.now() - hedgeStart;
-        this._recordTelemetry(hedgeCandidate.provider, hedgeModel, latencyMs, hedgeFirstTokenAt);
-        this.recordSuccess(hedgeCandidate.provider, hedgeModel);
-        claimWinner('hedge');
-        return { who: 'hedge' as const, response: res, latencyMs, ttftMs: hedgeFirstTokenAt, modelName: hedgeModel };
-      } finally {
-        this._endRequestLoad(hedgeCandidate.provider, hedgeModel);
-      }
-    };
-
-    try {
-      const result = await new Promise<any>((resolve, reject) => {
-        let settled = false;
-        let primaryErr: any = null;
-        let hedgeStarted = false;
-        let hedgeErr: any = null;
-        let pendingCount = 1;
-
-        const finishReject = () => {
-          if (settled) return;
-          settled = true;
-          reject(primaryErr || hedgeErr || new Error('Hedged request failed'));
-        };
-
-        const launchHedge = () => {
-          if (settled || winner || hedgeStarted || externalSignal?.aborted) return;
-          hedgeStarted = true;
-          pendingCount++;
-          runHedge().then(
-            (r) => {
-              if (!settled && winner === 'hedge') {
-                settled = true;
-                resolve(r);
-              }
-            },
-            (err) => {
-              hedgeErr = err;
-              pendingCount--;
-              if (pendingCount === 0) finishReject();
-            }
-          );
-        };
-
-        hedgeTimer = setTimeout(launchHedge, Math.max(50, delayMs));
-
-        runPrimary().then(
-          (r) => {
-            if (!settled && winner === 'primary') {
-              settled = true;
-              resolve(r);
-            }
-          },
-          (err) => {
-            primaryErr = err;
-            pendingCount--;
-            if (externalSignal?.aborted || err?.name === 'AbortError') {
-              if (!winner) finishReject();
-              return;
-            }
-            if (!hedgeStarted && !winner) {
-              // Primary failed before hedge timer fired: cancel timer and let standard retry/failover loop handle it
-              if (hedgeTimer) {
-                clearTimeout(hedgeTimer);
-                hedgeTimer = null;
-              }
-              finishReject();
-            } else if (pendingCount === 0) {
-              finishReject();
-            }
-          }
-        );
-      });
-
-      if (result.who === 'hedge') {
-        this.stats.hedgesWon++;
-        this.stats.fallbacks++;
-        this.selector.recordLastKnownGood(options.sessionId, hedgeCandidate.provider, result.modelName);
-        this._recordUsage(options.sessionId, hedgeCandidate.provider, result.modelName, result.response.usage);
-        const hedgeEvent = {
-          fromProvider: primaryName,
-          fromModel: primaryModel,
-          toProvider: hedgeCandidate.provider,
-          toModel: result.modelName,
-          reasonType: 'hedged_failover',
-          reason: `Hedged fallback won (delay ${delayMs}ms)`,
-          hedgeDelayMs: delayMs,
-          ttftMs: result.ttftMs,
-          latencyMs: result.latencyMs,
-          timestamp: new Date().toISOString()
-        };
-        this.onEvent('hedge_won', hedgeEvent);
-        return {
-          ...result.response,
-          routedProvider: hedgeCandidate.provider,
-          routedModel: result.modelName,
-          routedProviderInstance: this._getOrCreateProvider(hedgeCandidate),
-          fallbackUsed: true,
-          fallbackInfo: hedgeEvent,
-          hedged: true,
-          ttftMs: result.ttftMs,
-          latencyMs: result.latencyMs
-        };
-      }
-
-      this.selector.recordLastKnownGood(options.sessionId, primaryName, primaryModel);
-      this._recordUsage(options.sessionId, primaryName, primaryModel, result.response.usage);
-      return {
-        ...result.response,
-        routedProvider: primaryProvider.name || primaryName,
-        routedModel: primaryProvider.model || primaryModel,
-        routedProviderInstance: primaryProvider,
-        fallbackUsed: false,
-        hedged: false,
-        ttftMs: result.ttftMs,
-        latencyMs: result.latencyMs
-      };
-    } finally {
-      if (hedgeTimer) clearTimeout(hedgeTimer);
-      for (const fn of cleanups) fn();
-    }
+      },
+      primaryProvider,
+      primaryName,
+      primaryModel,
+      hedgeCandidate,
+      chatParams,
+      delayMs,
+      options
+    );
   }
 
   getDefaultModelForProvider(providerName: string) {
@@ -952,51 +662,8 @@ export class ModelRouter {
   /**
    * Classify the current agent ReAct step into an execution phase for phase-based routing.
    */
-  static classifyExecutionPhase(ctx: {
-    step?: number;
-    isPlanMode?: boolean;
-    prompt?: string;
-    history?: Array<Record<string, any>>;
-    mutatedFilesCount?: number;
-    lastVerificationFailed?: boolean;
-  } = {}): ExecutionPhase {
-    if (ctx.isPlanMode) return 'plan';
-    if (ctx.lastVerificationFailed) return 'verify';
-
-    const step = Number(ctx.step || 1);
-    const history = Array.isArray(ctx.history) ? ctx.history : [];
-    const lastAssistant = [...history].reverse().find((m) => m?.role === 'assistant');
-    const lastToolCalls = Array.isArray(lastAssistant?.toolCalls) ? lastAssistant.toolCalls : [];
-
-    if (step === 1) {
-      const p = String(ctx.prompt || '');
-      if (/\b(architect|architecture|design|plan|rfc|migration|refactor strategy|root cause|investigate)\b/i.test(p)) {
-        return 'plan';
-      }
-      return 'explore';
-    }
-
-    const READ_TOOLS = new Set([
-      'read_file', 'list_dir', 'search_files', 'file_outline', 'go_to_definition',
-      'find_references', 'repo_map', 'git_status', 'git_diff', 'read_memory', 'search_memory'
-    ]);
-    const WRITE_TOOLS = new Set(['write_file', 'patch_file', 'delete_file', 'move_file']);
-
-    if (lastToolCalls.length > 0) {
-      const names = lastToolCalls.map((tc: any) => String(tc?.name || ''));
-      if (names.some((n) => n === 'exec_command' || n === 'get_diagnostics' || n === 'get_workspace_diagnostics')) {
-        return 'verify';
-      }
-      if (names.some((n) => WRITE_TOOLS.has(n))) {
-        return 'edit';
-      }
-      if (names.every((n) => READ_TOOLS.has(n)) && !ctx.mutatedFilesCount) {
-        return 'explore';
-      }
-    }
-
-    if ((ctx.mutatedFilesCount || 0) > 0) return 'edit';
-    return 'synthesize';
+  static classifyExecutionPhase(ctx: PhaseClassificationContext = {}): ExecutionPhase {
+    return classifyRouterExecutionPhase(ctx);
   }
 
   /**
@@ -1628,6 +1295,10 @@ export class ModelRouter {
       timestamp: new Date().toISOString()
     });
     throw combined;
+  }
+
+  close(): void {
+    this.stateDb?.close();
   }
 
   getStats() {

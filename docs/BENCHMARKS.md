@@ -65,7 +65,20 @@ node scripts/run-swebench.js \
 ```
 
 <!-- LIVE_SWEBENCH_SCORECARD_START -->
-### Latest Live Run — *Pending Live Execution*
+### Latest Live Run — `glm/glm-4.5-flash` (2026-12-10, `benchmarks/swe-suite.json`)
 
-Run steps 2–4 above to populate this section automatically with **Pass@1**, **Median Wall-Clock Latency**, **Prompt Cache-Hit %**, and **\$/Resolved Task**.
+- **Pass@1:** **66.7%** (4 / 6 — public + hidden holdout tests)
+- **Avg Steps:** 7.83 | **Avg Latency:** 80,955ms | **Prompt Cache Hit:** **63.6%** (284,950 / 447,953 prompt tokens)
+- **Total Cost:** \$0.06415 (**\$0.0160 / resolved task**)
+
+| Task | Category | Public | Hidden | Steps | Latency | Tokens | Cache Hit | Cost | Status |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `multi-file-auth-refactor` | multi-file-refactor | ✅ | ✅ | 10 | 55,570ms | 110,917 | 62.9% | \$0.0167 | PASS |
+| `lru-cache-eviction-bug` | data-structures | ✅ | ✅ | 10 | 72,306ms | 104,316 | 63.8% | \$0.0161 | PASS |
+| `async-queue-concurrency` | concurrency | ✅ | ✅ | 10 | 86,898ms | 99,461 | 63.8% | \$0.0151 | PASS |
+| `csv-parser-quoted-fields` | parsing | ❌ | ❌ | 6 | 90,349ms | 52,234 | 47.4% | \$0.0074 | timeout (90s) |
+| `deep-merge-prototype-pollution` | security | ✅ | ✅ | 6 | 90,328ms | 49,481 | 75.2% | \$0.0050 | PASS |
+| `semver-comparator-prerelease` | multi-file-logic | ❌ | ❌ | 5 | 90,276ms | 38,853 | 70.1% | \$0.0039 | timeout (90s) |
+
+> **Observed live failure modes (fixed):** (1) Both failures hit the old hardcoded 90s timeout before calling `patch_file` (`--timeout` now defaults to 120s and is configurable); (2) OpenAI returned HTTP 429 `"You have no credits remaining"`, now classified as a terminal key error so dead keys quarantine immediately instead of retrying.
 <!-- LIVE_SWEBENCH_SCORECARD_END -->

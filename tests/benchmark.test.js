@@ -323,7 +323,8 @@ test('OMega Autonomous Evaluation & Benchmark Suite', async (t) => {
       const agent = new OMAgent({
         memoryDir: path.join(BENCH_DIR, 'mem_recovery'),
         workspaceDir: BENCH_DIR,
-        providerInstance: recoveryProvider
+        providerInstance: recoveryProvider,
+        security: { allowSelfModification: true }
       });
       await agent.init();
 

@@ -1,5 +1,7 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { MockProvider } from './mock.js';
+import { EncryptedKeyVault } from '../utils/keyVault.js';
 import { OpenAIProvider } from './openai.js';
 import { AnthropicProvider } from './anthropic.js';
 import { GeminiProvider } from './gemini.js';
@@ -172,6 +174,32 @@ function splitApiKeys(raw: unknown): string[] {
     .filter(Boolean);
 }
 
+let _vaultCache: { filePath: string; mtimeMs: number; entries: Record<string, string[]> } | null = null;
+
+export function clearKeyVaultCache(): void {
+  _vaultCache = null;
+}
+
+function loadVaultKeys(providerName: string, config: Record<string, any> = {}): string[] {
+  if (config.useKeyVault === false) return [];
+  try {
+    const vault = new EncryptedKeyVault({
+      ...(config.keyVaultPath ? { filePath: String(config.keyVaultPath) } : {}),
+      ...(config.keyVaultPassphrase ? { passphrase: String(config.keyVaultPassphrase) } : {})
+    });
+    if (!fs.existsSync(vault.filePath)) return [];
+    const stat = fs.statSync(vault.filePath);
+    if (_vaultCache && _vaultCache.filePath === vault.filePath && _vaultCache.mtimeMs === stat.mtimeMs) {
+      return [...(_vaultCache.entries[providerName] || [])];
+    }
+    const entries = vault.load();
+    _vaultCache = { filePath: vault.filePath, mtimeMs: stat.mtimeMs, entries };
+    return [...(entries[providerName] || [])];
+  } catch {
+    return [];
+  }
+}
+
 /**
  * Compute a safe short identifier for an API key so health/telemetry maps never
  * store raw secrets.
@@ -242,6 +270,12 @@ export function resolveProviderApiKeys(
     if (process.env[envName]) {
       push(splitApiKeys(process.env[envName]));
     }
+  }
+
+  // Fallback to encrypted local key vault (~/.omega/keys.enc.json)
+  push(loadVaultKeys(canonical, config));
+  if (p !== canonical) {
+    push(loadVaultKeys(p, config));
   }
 
   return out;
