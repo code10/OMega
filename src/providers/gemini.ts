@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { BaseProvider } from './base.js';
 import { ModelService } from '../modelService.js';
-import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs } from '../utils/http.js';
+import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs, parseRateLimitHeaders, type RateLimitHeaderSnapshot } from '../utils/http.js';
 
 export class GeminiProvider extends BaseProvider {
   apiKey?: string;
@@ -269,11 +269,13 @@ export class GeminiProvider extends BaseProvider {
       } catch (_) {}
 
       const retryAfterMs = parseRetryAfterMs(okRes.headers);
+      const errRateLimit = parseRateLimitHeaders(okRes.headers);
 
       const makeHttpError = (msg: string) => {
-        const err: Error & { status?: number; retryAfterMs?: number } = new Error(msg);
+        const err: Error & { status?: number; retryAfterMs?: number; rateLimit?: RateLimitHeaderSnapshot } = new Error(msg);
         err.status = okRes.status;
         if (retryAfterMs) err.retryAfterMs = retryAfterMs;
+        if (errRateLimit) err.rateLimit = errRateLimit;
         return err;
       };
 
@@ -292,6 +294,7 @@ export class GeminiProvider extends BaseProvider {
       throw makeHttpError(`Gemini API error (${this.model}) [${okRes.status}]: ${cleanMsg}`);
     }
 
+    const rateLimit = parseRateLimitHeaders(okRes.headers);
     if (useStream) {
       let textContent = '';
       const toolCalls: any[] = [];
@@ -328,7 +331,7 @@ export class GeminiProvider extends BaseProvider {
         }
       }, { idleTimeoutMs: this.idleTimeoutMs, signal });
 
-      return { content: textContent, toolCalls, rawParts, usage };
+      return { content: textContent, toolCalls, rawParts, usage, ...(rateLimit ? { rateLimit } : {}) };
     }
 
     const data = await okRes.json();
@@ -359,7 +362,8 @@ export class GeminiProvider extends BaseProvider {
       content: textContent,
       toolCalls,
       rawParts,
-      usage: data.usageMetadata
+      usage: data.usageMetadata,
+      ...(rateLimit ? { rateLimit } : {})
     };
   }
 

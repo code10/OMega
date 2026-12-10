@@ -3,44 +3,54 @@
  * for providers and http_request.
  */
 
+export interface RateLimitHeaderSnapshot {
+  remainingRequests?: number;
+  limitRequests?: number;
+  remainingTokens?: number;
+  limitTokens?: number;
+  resetRequestsMs?: number;
+  resetTokensMs?: number;
+  retryAfterMs?: number;
+}
+
+function parseDurationStringMs(raw: string): number | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  // Pure numeric seconds (e.g. "12" or "1.5")
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const sec = Number(trimmed);
+    return Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : undefined;
+  }
+  // Duration tokens like "1h2m3s", "15s", "450ms"
+  let totalMs = 0;
+  let matched = false;
+  const re = /(\d+(?:\.\d+)?)(ms|s|m|h)/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(trimmed)) !== null) {
+    matched = true;
+    const val = Number(m[1]);
+    const unit = m[2].toLowerCase();
+    if (unit === 'ms') totalMs += val;
+    else if (unit === 's') totalMs += val * 1000;
+    else if (unit === 'm') totalMs += val * 60_000;
+    else if (unit === 'h') totalMs += val * 3_600_000;
+  }
+  if (matched && totalMs > 0) return Math.round(totalMs);
+  // RFC 9110 HTTP-date / ISO-8601 timestamp
+  const parsedDate = Date.parse(trimmed);
+  if (Number.isFinite(parsedDate)) {
+    const delta = parsedDate - Date.now();
+    return delta > 0 ? delta : undefined;
+  }
+  return undefined;
+}
+
 /**
  * Parse Retry-After and provider-specific rate-limit reset headers into milliseconds.
  * Supports numeric seconds, RFC 9110 HTTP-date, and Go/OpenAI duration strings (e.g. "1m30s", "450ms").
  */
 export function parseRetryAfterMs(headers?: Headers | { get?: (name: string) => string | null } | null): number | undefined {
   if (!headers || typeof headers.get !== 'function') return undefined;
-
-  const parseDurationStr = (raw: string): number | undefined => {
-    const trimmed = raw.trim();
-    if (!trimmed) return undefined;
-    // Pure numeric seconds (e.g. "12" or "1.5")
-    if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-      const sec = Number(trimmed);
-      return Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : undefined;
-    }
-    // Duration tokens like "1h2m3s", "15s", "450ms"
-    let totalMs = 0;
-    let matched = false;
-    const re = /(\d+(?:\.\d+)?)(ms|s|m|h)/gi;
-    let m: RegExpExecArray | null;
-    while ((m = re.exec(trimmed)) !== null) {
-      matched = true;
-      const val = Number(m[1]);
-      const unit = m[2].toLowerCase();
-      if (unit === 'ms') totalMs += val;
-      else if (unit === 's') totalMs += val * 1000;
-      else if (unit === 'm') totalMs += val * 60_000;
-      else if (unit === 'h') totalMs += val * 3_600_000;
-    }
-    if (matched && totalMs > 0) return Math.round(totalMs);
-    // RFC 9110 HTTP-date / ISO-8601 timestamp
-    const parsedDate = Date.parse(trimmed);
-    if (Number.isFinite(parsedDate)) {
-      const delta = parsedDate - Date.now();
-      return delta > 0 ? delta : undefined;
-    }
-    return undefined;
-  };
 
   const candidates = [
     headers.get('retry-after-ms'),
@@ -60,10 +70,97 @@ export function parseRetryAfterMs(headers?: Headers | { get?: (name: string) => 
   for (let i = 1; i < candidates.length; i++) {
     const val = candidates[i];
     if (!val) continue;
-    const ms = parseDurationStr(val);
+    const ms = parseDurationStringMs(val);
     if (ms && ms > 0) return ms;
   }
   return undefined;
+}
+
+/**
+ * Parse standard OpenAI / Anthropic / OpenRouter / Groq rate-limit quota headers
+ * so the router can spill over proactively before hitting a 429.
+ */
+export function parseRateLimitHeaders(
+  headers?: Headers | { get?: (name: string) => string | null } | null
+): RateLimitHeaderSnapshot | undefined {
+  if (!headers || typeof headers.get !== 'function') return undefined;
+  const getHeader = (name: string) => headers.get!(name);
+
+  const parseNum = (...names: string[]): number | undefined => {
+    for (const name of names) {
+      const raw = getHeader(name);
+      if (raw !== null && raw !== undefined && raw.trim() !== '') {
+        const n = Number(raw.trim());
+        if (Number.isFinite(n) && n >= 0) return n;
+      }
+    }
+    return undefined;
+  };
+
+  const parseDur = (...names: string[]): number | undefined => {
+    for (const name of names) {
+      const raw = getHeader(name);
+      if (raw) {
+        const ms = parseDurationStringMs(raw);
+        if (ms && ms > 0) return ms;
+      }
+    }
+    return undefined;
+  };
+
+  const remainingRequests = parseNum(
+    'x-ratelimit-remaining-requests',
+    'anthropic-ratelimit-requests-remaining',
+    'x-ratelimit-remaining'
+  );
+  const limitRequests = parseNum(
+    'x-ratelimit-limit-requests',
+    'anthropic-ratelimit-requests-limit',
+    'x-ratelimit-limit'
+  );
+  const remainingTokens = parseNum(
+    'x-ratelimit-remaining-tokens',
+    'anthropic-ratelimit-tokens-remaining',
+    'anthropic-ratelimit-input-tokens-remaining'
+  );
+  const limitTokens = parseNum(
+    'x-ratelimit-limit-tokens',
+    'anthropic-ratelimit-tokens-limit',
+    'anthropic-ratelimit-input-tokens-limit'
+  );
+  const resetRequestsMs = parseDur(
+    'x-ratelimit-reset-requests',
+    'anthropic-ratelimit-requests-reset',
+    'x-ratelimit-reset'
+  );
+  const resetTokensMs = parseDur(
+    'x-ratelimit-reset-tokens',
+    'anthropic-ratelimit-tokens-reset',
+    'anthropic-ratelimit-input-tokens-reset'
+  );
+  const retryAfterMs = parseRetryAfterMs(headers);
+
+  if (
+    remainingRequests === undefined &&
+    limitRequests === undefined &&
+    remainingTokens === undefined &&
+    limitTokens === undefined &&
+    resetRequestsMs === undefined &&
+    resetTokensMs === undefined &&
+    retryAfterMs === undefined
+  ) {
+    return undefined;
+  }
+
+  return {
+    ...(remainingRequests !== undefined ? { remainingRequests } : {}),
+    ...(limitRequests !== undefined ? { limitRequests } : {}),
+    ...(remainingTokens !== undefined ? { remainingTokens } : {}),
+    ...(limitTokens !== undefined ? { limitTokens } : {}),
+    ...(resetRequestsMs !== undefined ? { resetRequestsMs } : {}),
+    ...(resetTokensMs !== undefined ? { resetTokensMs } : {}),
+    ...(retryAfterMs !== undefined ? { retryAfterMs } : {})
+  };
 }
 
 export async function fetchWithTimeout(

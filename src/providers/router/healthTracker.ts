@@ -1,4 +1,40 @@
+import type { RateLimitHeaderSnapshot } from '../../utils/http.js';
+
 export type LatencyMetricMode = 'streaming' | 'non_streaming';
+
+export interface ProviderBreakerState {
+  consecutiveOutages: number;
+  openUntil: number | null;
+  openCount: number;
+  halfOpen: boolean;
+  lastOutageAt: number | null;
+}
+
+export interface KeyHealthState {
+  cooldownUntil: number | null;
+  consecutiveRateLimits: number;
+  terminal: boolean;
+  terminalStatus?: number;
+  terminalReason?: string;
+  terminalAt?: number;
+  lastSuccessAt: number | null;
+}
+
+export interface ModelLockoutState {
+  lockedUntil: number;
+  reason?: string;
+  status?: number;
+}
+
+export interface QuotaState {
+  remainingRequests?: number;
+  limitRequests?: number;
+  remainingTokens?: number;
+  limitTokens?: number;
+  resetRequestsAt?: number;
+  resetTokensAt?: number;
+  updatedAt: number;
+}
 
 export interface ProviderHealthMetrics {
   calls: number;
@@ -26,6 +62,15 @@ export interface HealthTrackerConfig {
   circuitBreakerThreshold?: number;
   circuitBreakerCooldownMs?: number;
   maxCircuitBreakerCooldownMs?: number;
+  providerBreakerThreshold?: number;
+  providerBreakerCooldownMs?: number;
+  keyBaseCooldownMs?: number;
+  keyMaxCooldownMs?: number;
+  modelLockoutCooldownMs?: number;
+  quotaAware?: boolean;
+  quotaMinRemainingRequests?: number;
+  quotaMinRemainingTokens?: number;
+  quotaLowWatermark?: number;
   scoreDecayHalfLifeMs?: number;
   neutralLatencyMs?: number;
   neutralTtftMs?: number;
@@ -46,6 +91,10 @@ export class ProviderHealthTracker {
   cooldowns: Map<string, number>;
   consecutiveFailures: Map<string, number>;
   providerMetrics: Map<string, ProviderHealthMetrics>;
+  providerBreakers: Map<string, ProviderBreakerState>;
+  keyStates: Map<string, KeyHealthState>;
+  modelLockouts: Map<string, ModelLockoutState>;
+  quotaSnapshots: Map<string, QuotaState>;
   private _inFlight: Map<string, number>;
   private _requestTimestamps: Map<string, number[]>;
   private _halfOpenProbeInFlight: Set<string>;
@@ -56,6 +105,10 @@ export class ProviderHealthTracker {
     this.cooldowns = new Map();
     this.consecutiveFailures = new Map();
     this.providerMetrics = new Map();
+    this.providerBreakers = new Map();
+    this.keyStates = new Map();
+    this.modelLockouts = new Map();
+    this.quotaSnapshots = new Map();
     this._inFlight = new Map();
     this._requestTimestamps = new Map();
     this._halfOpenProbeInFlight = new Set();
@@ -63,6 +116,277 @@ export class ProviderHealthTracker {
 
   key(provider: string, model?: string): string {
     return `${(provider || '').toLowerCase()}/${model || 'default'}`;
+  }
+
+  providerKey(provider: string): string {
+    return (provider || '').toLowerCase();
+  }
+
+  connectionKey(provider: string, keyId: string): string {
+    return `${(provider || '').toLowerCase()}#${keyId}`;
+  }
+
+  // ── Layer 1: Provider-level circuit breaker (408 / 5xx outages only) ──
+
+  recordProviderOutage(provider: string, retryAfterMs?: number, now = Date.now()): void {
+    const pKey = this.providerKey(provider);
+    if (!pKey) return;
+    const cfg = this._getConfig();
+    const threshold = Number(cfg.providerBreakerThreshold ?? 6);
+    if (threshold <= 0) return;
+
+    const baseCooldownMs = Number(cfg.providerBreakerCooldownMs ?? cfg.circuitBreakerCooldownMs ?? 30_000);
+    const maxCooldownMs = Number(cfg.maxCircuitBreakerCooldownMs ?? 120_000);
+    const state: ProviderBreakerState = this.providerBreakers.get(pKey) || {
+      consecutiveOutages: 0,
+      openUntil: null,
+      openCount: 0,
+      halfOpen: false,
+      lastOutageAt: null
+    };
+    state.lastOutageAt = now;
+
+    if (state.halfOpen) {
+      state.halfOpen = false;
+      state.consecutiveOutages = 0;
+      state.openCount = Math.min(state.openCount + 1, 5);
+      const backoff = retryAfterMs || Math.min(baseCooldownMs * Math.pow(2, state.openCount - 1), maxCooldownMs);
+      state.openUntil = now + backoff;
+      this.providerBreakers.set(pKey, state);
+      return;
+    }
+
+    state.consecutiveOutages += 1;
+    if (state.consecutiveOutages >= threshold) {
+      state.consecutiveOutages = 0;
+      state.openCount = Math.min(state.openCount + 1, 5);
+      const backoff = retryAfterMs || Math.min(baseCooldownMs * Math.pow(2, state.openCount - 1), maxCooldownMs);
+      state.openUntil = now + backoff;
+    }
+    this.providerBreakers.set(pKey, state);
+  }
+
+  recordProviderSuccess(provider: string): void {
+    const pKey = this.providerKey(provider);
+    const state = this.providerBreakers.get(pKey);
+    if (!state) return;
+    state.consecutiveOutages = 0;
+    state.openUntil = null;
+    state.openCount = 0;
+    state.halfOpen = false;
+  }
+
+  isProviderBreakerOpen(provider: string, now = Date.now()): boolean {
+    const pKey = this.providerKey(provider);
+    const state = this.providerBreakers.get(pKey);
+    if (!state || !state.openUntil) return false;
+    if (now >= state.openUntil) {
+      state.openUntil = null;
+      state.halfOpen = true;
+      return false;
+    }
+    return true;
+  }
+
+  // ── Layer 2: Key / Connection cooldown & terminal quarantine (401/402) ──
+
+  markKeyCooldown(provider: string, keyId: string, retryAfterMs?: number, now = Date.now()): void {
+    const ck = this.connectionKey(provider, keyId);
+    const cfg = this._getConfig();
+    const baseMs = Number(cfg.keyBaseCooldownMs ?? 5000);
+    const maxMs = Number(cfg.keyMaxCooldownMs ?? 120_000);
+    const state: KeyHealthState = this.keyStates.get(ck) || {
+      cooldownUntil: null,
+      consecutiveRateLimits: 0,
+      terminal: false,
+      lastSuccessAt: null
+    };
+    state.consecutiveRateLimits = Math.min(state.consecutiveRateLimits + 1, 6);
+    const duration = retryAfterMs && retryAfterMs > 0
+      ? retryAfterMs
+      : Math.min(baseMs * Math.pow(2, state.consecutiveRateLimits - 1), maxMs);
+    state.cooldownUntil = now + duration;
+    this.keyStates.set(ck, state);
+  }
+
+  markKeyTerminal(provider: string, keyId: string, status: number, reason?: string, now = Date.now()): void {
+    const ck = this.connectionKey(provider, keyId);
+    const state: KeyHealthState = this.keyStates.get(ck) || {
+      cooldownUntil: null,
+      consecutiveRateLimits: 0,
+      terminal: true,
+      lastSuccessAt: null
+    };
+    state.terminal = true;
+    state.terminalStatus = status;
+    state.terminalReason = reason || `HTTP ${status}`;
+    state.terminalAt = now;
+    state.cooldownUntil = null;
+    this.keyStates.set(ck, state);
+  }
+
+  clearKeyTerminal(provider: string, keyId: string): void {
+    const state = this.keyStates.get(this.connectionKey(provider, keyId));
+    if (!state) return;
+    state.terminal = false;
+    delete state.terminalStatus;
+    delete state.terminalReason;
+    delete state.terminalAt;
+  }
+
+  recordKeySuccess(provider: string, keyId: string, now = Date.now()): void {
+    const ck = this.connectionKey(provider, keyId);
+    const state = this.keyStates.get(ck);
+    if (!state) return;
+    state.cooldownUntil = null;
+    state.consecutiveRateLimits = 0;
+    state.lastSuccessAt = now;
+  }
+
+  isKeyTerminal(provider: string, keyId: string): boolean {
+    return Boolean(this.keyStates.get(this.connectionKey(provider, keyId))?.terminal);
+  }
+
+  isKeyAvailable(provider: string, keyId: string, now = Date.now()): boolean {
+    const state = this.keyStates.get(this.connectionKey(provider, keyId));
+    if (!state) return true;
+    if (state.terminal) return false;
+    if (state.cooldownUntil) {
+      if (now >= state.cooldownUntil) {
+        state.cooldownUntil = null;
+        return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  selectAvailableKeyIndex(provider: string, keyIds: string[], startIndex = 0, now = Date.now()): number {
+    if (!Array.isArray(keyIds) || keyIds.length === 0) return -1;
+    const len = keyIds.length;
+    const offset = ((startIndex % len) + len) % len;
+    for (let i = 0; i < len; i++) {
+      const idx = (offset + i) % len;
+      if (this.isKeyAvailable(provider, keyIds[idx], now)) {
+        return idx;
+      }
+    }
+    return -1;
+  }
+
+  areAllKeysTerminal(provider: string, keyIds: string[]): boolean {
+    if (!Array.isArray(keyIds) || keyIds.length === 0) return false;
+    return keyIds.every((id) => this.isKeyTerminal(provider, id));
+  }
+
+  // ── Layer 3: Per-model lockout (404 / access denied / model-scoped 429) ──
+
+  markModelLockout(provider: string, model: string, durationMs?: number, status?: number, reason?: string, now = Date.now()): void {
+    const k = this.key(provider, model);
+    const cfg = this._getConfig();
+    const dur = durationMs && durationMs > 0
+      ? durationMs
+      : Number(cfg.modelLockoutCooldownMs ?? cfg.rateLimitCooldownMs ?? 60_000);
+    if (dur <= 0) return;
+    this.modelLockouts.set(k, {
+      lockedUntil: now + dur,
+      status,
+      reason
+    });
+  }
+
+  isModelLockedOut(provider: string, model?: string, now = Date.now()): boolean {
+    const k = this.key(provider, model);
+    const lock = this.modelLockouts.get(k);
+    if (!lock) return false;
+    if (now >= lock.lockedUntil) {
+      this.modelLockouts.delete(k);
+      return false;
+    }
+    return true;
+  }
+
+  // ── Header-driven live quota tracking ──
+
+  recordRateLimitHeaders(provider: string, model: string | undefined, headers: RateLimitHeaderSnapshot, now = Date.now()): void {
+    if (!headers) return;
+    const k = this.key(provider, model);
+    const prev = this.quotaSnapshots.get(k);
+    const next: QuotaState = {
+      remainingRequests: headers.remainingRequests ?? prev?.remainingRequests,
+      limitRequests: headers.limitRequests ?? prev?.limitRequests,
+      remainingTokens: headers.remainingTokens ?? prev?.remainingTokens,
+      limitTokens: headers.limitTokens ?? prev?.limitTokens,
+      resetRequestsAt: headers.resetRequestsMs !== undefined ? now + headers.resetRequestsMs : prev?.resetRequestsAt,
+      resetTokensAt: headers.resetTokensMs !== undefined ? now + headers.resetTokensMs : prev?.resetTokensAt,
+      updatedAt: now
+    };
+    this.quotaSnapshots.set(k, next);
+  }
+
+  getQuotaState(provider: string, model?: string, now = Date.now()): QuotaState | null {
+    const k = this.key(provider, model);
+    const q = this.quotaSnapshots.get(k);
+    if (!q) return null;
+    // Expire stale quota snapshots after their reset window or after 5 minutes
+    const reqResetPassed = q.resetRequestsAt !== undefined && now >= q.resetRequestsAt;
+    const tokResetPassed = q.resetTokensAt !== undefined && now >= q.resetTokensAt;
+    if (now - q.updatedAt > 300_000 && (!q.resetRequestsAt || reqResetPassed) && (!q.resetTokensAt || tokResetPassed)) {
+      this.quotaSnapshots.delete(k);
+      return null;
+    }
+    return {
+      ...q,
+      ...(reqResetPassed ? { remainingRequests: q.limitRequests, resetRequestsAt: undefined } : {}),
+      ...(tokResetPassed ? { remainingTokens: q.limitTokens, resetTokensAt: undefined } : {})
+    };
+  }
+
+  isQuotaLow(provider: string, model?: string, now = Date.now()): boolean {
+    const cfg = this._getConfig();
+    if (cfg.quotaAware === false) return false;
+    const q = this.getQuotaState(provider, model, now);
+    if (!q) return false;
+
+    const minReq = Number(cfg.quotaMinRemainingRequests ?? 1);
+    const minTok = Number(cfg.quotaMinRemainingTokens ?? 2000);
+    const lowWatermark = Number(cfg.quotaLowWatermark ?? 0.05);
+
+    if (typeof q.remainingRequests === 'number') {
+      if (q.remainingRequests <= minReq) return true;
+      if (typeof q.limitRequests === 'number' && q.limitRequests >= 20 && q.remainingRequests / q.limitRequests <= lowWatermark) {
+        return true;
+      }
+    }
+    if (typeof q.remainingTokens === 'number') {
+      if (q.remainingTokens <= minTok) return true;
+      if (typeof q.limitTokens === 'number' && q.limitTokens >= 10_000 && q.remainingTokens / q.limitTokens <= lowWatermark) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns a normalized 0..1 headroom score from live rate-limit headers.
+   * Defaults to 1.0 when no quota headers have been observed or window has reset.
+   */
+  getQuotaHeadroom(provider: string, model?: string, now = Date.now()): number {
+    const q = this.getQuotaState(provider, model, now);
+    if (!q) return 1.0;
+
+    const ratios: number[] = [];
+    if (typeof q.remainingRequests === 'number' && typeof q.limitRequests === 'number' && q.limitRequests > 0) {
+      ratios.push(Math.max(0, Math.min(1, q.remainingRequests / q.limitRequests)));
+    } else if (typeof q.remainingRequests === 'number' && q.remainingRequests <= 1) {
+      ratios.push(0);
+    }
+    if (typeof q.remainingTokens === 'number' && typeof q.limitTokens === 'number' && q.limitTokens > 0) {
+      ratios.push(Math.max(0, Math.min(1, q.remainingTokens / q.limitTokens)));
+    } else if (typeof q.remainingTokens === 'number' && q.remainingTokens <= 2000) {
+      ratios.push(0);
+    }
+    return ratios.length > 0 ? Math.min(...ratios) : 1.0;
   }
 
   getOrInitMetrics(provider: string, model?: string): ProviderHealthMetrics {
@@ -159,7 +483,10 @@ export class ProviderHealthTracker {
     this.releaseHalfOpenProbe(provider, model);
   }
 
-  isAtSoftCap(provider: string, model?: string): boolean {
+  isAtSoftCap(provider: string, model?: string, now = Date.now()): boolean {
+    if (this.isQuotaLow(provider, model, now)) {
+      return true;
+    }
     const guard = this._getConfig().rpmGuard;
     if (!guard?.enabled) return false;
     const maxInFlight = Number(guard.maxInFlightPerModel ?? 4);
@@ -174,7 +501,7 @@ export class ProviderHealthTracker {
       guard.softRpmPerModel ??
       25
     );
-    if (softRpm > 0 && this.getRecentRpm(provider, model) >= softRpm) {
+    if (softRpm > 0 && this.getRecentRpm(provider, model, now) >= softRpm) {
       return true;
     }
     return false;
@@ -201,6 +528,12 @@ export class ProviderHealthTracker {
    * it is in half-open state and another single probe is already in flight.
    */
   isInCooldown(provider: string, model?: string, now = Date.now()): boolean {
+    if (this.isProviderBreakerOpen(provider, now)) {
+      return true;
+    }
+    if (this.isModelLockedOut(provider, model, now)) {
+      return true;
+    }
     const k = this.key(provider, model);
     const until = this.cooldowns.get(k);
     if (until) {
@@ -234,7 +567,9 @@ export class ProviderHealthTracker {
     const k = this.key(provider, model);
     this.consecutiveFailures.delete(k);
     this.cooldowns.delete(k);
+    this.modelLockouts.delete(k);
     this._halfOpenProbeInFlight.delete(k);
+    this.recordProviderSuccess(provider);
     const m = this.getOrInitMetrics(provider, model);
     m.halfOpen = false;
     m.halfOpenProbeInFlight = false;
@@ -320,6 +655,35 @@ export class ProviderHealthTracker {
     const score = decayedMetric * (1 + errRate * errDecay * 2);
 
     return { score, measured: true };
+  }
+
+  snapshotResilience(now = Date.now()) {
+    const providerBreakers: Record<string, ProviderBreakerState & { open: boolean }> = {};
+    for (const [k, v] of this.providerBreakers.entries()) {
+      providerBreakers[k] = { ...v, open: this.isProviderBreakerOpen(k, now) };
+    }
+    const keyStates: Record<string, KeyHealthState & { available: boolean }> = {};
+    for (const [k, v] of this.keyStates.entries()) {
+      const hashIdx = k.indexOf('#');
+      const prov = hashIdx >= 0 ? k.slice(0, hashIdx) : k;
+      const keyId = hashIdx >= 0 ? k.slice(hashIdx + 1) : '';
+      keyStates[k] = { ...v, available: this.isKeyAvailable(prov, keyId, now) };
+    }
+    const modelLockouts: Record<string, ModelLockoutState> = {};
+    for (const [k, v] of this.modelLockouts.entries()) {
+      if (now < v.lockedUntil) modelLockouts[k] = { ...v };
+    }
+    const quotas: Record<string, QuotaState & { headroom: number }> = {};
+    for (const [k] of this.quotaSnapshots.entries()) {
+      const slashIdx = k.indexOf('/');
+      const prov = slashIdx >= 0 ? k.slice(0, slashIdx) : k;
+      const mod = slashIdx >= 0 ? k.slice(slashIdx + 1) : 'default';
+      const q = this.getQuotaState(prov, mod, now);
+      if (q) {
+        quotas[k] = { ...q, headroom: this.getQuotaHeadroom(prov, mod, now) };
+      }
+    }
+    return { providerBreakers, keyStates, modelLockouts, quotas };
   }
 
   snapshotMetrics(): Record<string, ProviderHealthMetrics> {

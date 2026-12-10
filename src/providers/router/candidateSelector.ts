@@ -1,3 +1,4 @@
+import { getModelContextLimit } from '../../tokenizer.js';
 import type { LatencyMetricMode, ProviderHealthTracker } from './healthTracker.js';
 import type { RouterFallbackCandidate, RouterProviderLike, RouterResolvedConfig } from '../router.js';
 
@@ -6,10 +7,20 @@ export interface CandidateSpec {
   model: string;
   providerInstance: RouterProviderLike | null;
   reason?: string | null;
+  costPer1MInput?: number;
+  free?: boolean;
+  apiKey?: string;
+  apiKeys?: string[];
 }
 
 export interface BalancedTargetSelection extends CandidateSpec {
   isPrimary: boolean;
+}
+
+export interface SessionTargetPin {
+  provider: string;
+  model: string;
+  pinnedAt: number;
 }
 
 export interface CandidateSelectorDeps {
@@ -22,22 +33,154 @@ export interface CandidateSelectorDeps {
 }
 
 /**
+ * Rough catalog input-token prices (USD / 1M tokens) for `cost-optimized` routing.
+ * Candidates may override this via `costPer1MInput` or `free: true`.
+ */
+const ESTIMATED_INPUT_COST_PER_1M: Array<{ match: RegExp; usd: number }> = [
+  { match: /:free\b|\/free\b|openrouter\/free/i, usd: 0 },
+  { match: /flash-lite|glm-4\.5-flash|gemma/i, usd: 0.05 },
+  { match: /gemini.*flash|gpt-4o-mini|gpt-5-mini|gpt-5-nano|deepseek-chat/i, usd: 0.15 },
+  { match: /qwen-turbo|qwen-plus|kimi-k2|claude.*haiku/i, usd: 0.40 },
+  { match: /deepseek-reasoner|gemini.*pro/i, usd: 1.25 },
+  { match: /gpt-5(?:\.|\b)|gpt-4o\b|claude.*sonnet|claude-fable/i, usd: 2.50 },
+  { match: /claude.*opus|o3\b|o1\b/i, usd: 10.0 }
+];
+
+export function estimateCandidateInputCost(cand: { provider: string; model: string; costPer1MInput?: number; free?: boolean }): number {
+  if (cand.free === true) return 0;
+  if (typeof cand.costPer1MInput === 'number' && Number.isFinite(cand.costPer1MInput) && cand.costPer1MInput >= 0) {
+    return cand.costPer1MInput;
+  }
+  const combined = `${cand.provider}/${cand.model}`;
+  for (const entry of ESTIMATED_INPUT_COST_PER_1M) {
+    if (entry.match.test(combined)) return entry.usd;
+  }
+  // Unknowns sort after known priced models
+  return Number.POSITIVE_INFINITY;
+}
+
+export function normalizeStrategyName(raw?: string): string {
+  return String(raw || 'priority').trim().toLowerCase().replace(/-/g, '_');
+}
+
+/**
  * Selects and ranks fallback and load-balanced candidates using
- * ProviderHealthTracker's separate TTFT / latency time-decayed scores.
+ * ProviderHealthTracker's 3-layer resilience, live quota headroom,
+ * session stickiness (LKGP), and TTFT/latency time-decayed scores.
  */
 export class CandidateSelector {
   private _deps: CandidateSelectorDeps;
   rrCursor: number;
+  sessionPins: Map<string, SessionTargetPin>;
+  lastKnownGood: SessionTargetPin | null;
 
   constructor(deps: CandidateSelectorDeps) {
     this._deps = deps;
     this.rrCursor = 0;
+    this.sessionPins = new Map();
+    this.lastKnownGood = null;
+  }
+
+  recordLastKnownGood(sessionId: string | undefined, provider: string, model: string, now = Date.now()): void {
+    const p = String(provider || '').toLowerCase();
+    const m = String(model || 'default');
+    if (!p) return;
+    const pin: SessionTargetPin = { provider: p, model: m, pinnedAt: now };
+    this.lastKnownGood = pin;
+    if (sessionId && String(sessionId).trim()) {
+      this.sessionPins.set(String(sessionId).trim(), pin);
+      if (this.sessionPins.size > 500) {
+        const oldestKey = this.sessionPins.keys().next().value;
+        if (oldestKey) this.sessionPins.delete(oldestKey);
+      }
+    }
+  }
+
+  getSessionPin(sessionId?: string, now = Date.now()): SessionTargetPin | null {
+    if (!sessionId || !String(sessionId).trim()) return null;
+    const key = String(sessionId).trim();
+    const pin = this.sessionPins.get(key);
+    if (!pin) return null;
+    const ttlMs = Number(this._deps.getRoutingConfig().sessionStickinessTtlMs ?? 1_800_000);
+    if (ttlMs > 0 && now - pin.pinnedAt > ttlMs) {
+      this.sessionPins.delete(key);
+      return null;
+    }
+    return pin;
+  }
+
+  clearSessionPin(sessionId?: string): void {
+    if (!sessionId) return;
+    this.sessionPins.delete(String(sessionId).trim());
+  }
+
+  private _sortByStrategy(
+    list: CandidateSpec[],
+    strategy: string,
+    mode: LatencyMetricMode,
+    now: number,
+    opts: { advanceCursor?: boolean; sessionId?: string } = {}
+  ): CandidateSpec[] {
+    if (list.length <= 1) return list;
+
+    if (strategy === 'latency') {
+      list.sort((a, b) => {
+        const sa = this._deps.health.getEffectiveScore(a.provider, a.model, mode, now).score;
+        const sb = this._deps.health.getEffectiveScore(b.provider, b.model, mode, now).score;
+        return sa - sb;
+      });
+    } else if (strategy === 'round_robin' && opts.advanceCursor !== false) {
+      const offset = this.rrCursor % list.length;
+      this.rrCursor = (this.rrCursor + 1) % 1_000_000;
+      if (offset > 0) {
+        return [...list.slice(offset), ...list.slice(0, offset)];
+      }
+    } else if (strategy === 'cost_optimized') {
+      list.sort((a, b) => {
+        const ca = estimateCandidateInputCost(a);
+        const cb = estimateCandidateInputCost(b);
+        if (ca !== cb) return ca - cb;
+        const sa = this._deps.health.getEffectiveScore(a.provider, a.model, mode, now).score;
+        const sb = this._deps.health.getEffectiveScore(b.provider, b.model, mode, now).score;
+        return sa - sb;
+      });
+    } else if (strategy === 'context_optimized') {
+      list.sort((a, b) => {
+        const ctxA = getModelContextLimit(a.provider, a.model);
+        const ctxB = getModelContextLimit(b.provider, b.model);
+        if (ctxA !== ctxB) return ctxB - ctxA;
+        const sa = this._deps.health.getEffectiveScore(a.provider, a.model, mode, now).score;
+        const sb = this._deps.health.getEffectiveScore(b.provider, b.model, mode, now).score;
+        return sa - sb;
+      });
+    } else if (strategy === 'quota_weighted') {
+      list.sort((a, b) => {
+        const ha = this._deps.health.getQuotaHeadroom(a.provider, a.model, now);
+        const hb = this._deps.health.getQuotaHeadroom(b.provider, b.model, now);
+        if (Math.abs(ha - hb) > 0.001) return hb - ha;
+        const infDiff = this._deps.health.getInFlight(a.provider, a.model) - this._deps.health.getInFlight(b.provider, b.model);
+        if (infDiff !== 0) return infDiff;
+        const sa = this._deps.health.getEffectiveScore(a.provider, a.model, mode, now).score;
+        const sb = this._deps.health.getEffectiveScore(b.provider, b.model, mode, now).score;
+        return sa - sb;
+      });
+    } else if (strategy === 'lkgp') {
+      const pin = this.getSessionPin(opts.sessionId, now) || this.lastKnownGood;
+      if (pin) {
+        const idx = list.findIndex((c) => c.provider === pin.provider && c.model === pin.model);
+        if (idx > 0) {
+          return [list[idx], ...list.slice(0, idx), ...list.slice(idx + 1)];
+        }
+      }
+    }
+    // `priority` and `fill_first` preserve configured order
+    return list;
   }
 
   getFallbackCandidates(
     primaryProviderName: string,
     primaryModel: string,
-    opts: { advanceCursor?: boolean; mode?: LatencyMetricMode; now?: number } = {}
+    opts: { advanceCursor?: boolean; mode?: LatencyMetricMode; now?: number; sessionId?: string } = {}
   ): CandidateSpec[] {
     const cfg = this._deps.getRoutingConfig();
     const primaryIsLocal = this._deps.isLocalProvider(primaryProviderName);
@@ -57,7 +200,7 @@ export class CandidateSelector {
         continue;
       }
 
-      // Skip if identical to primary or currently in cooldown / half-open probe in flight
+      // Skip if identical to primary or currently in cooldown / provider breaker open / model locked out
       if (candProv === (primaryProviderName || '').toLowerCase() && candModel === primaryModel && !cand.providerInstance) {
         continue;
       }
@@ -76,67 +219,98 @@ export class CandidateSelector {
           provider: candProv,
           model: candModel,
           providerInstance: cand.providerInstance || null,
-          reason: cand.reason || null
+          reason: cand.reason || null,
+          ...(cand.costPer1MInput !== undefined ? { costPer1MInput: cand.costPer1MInput } : {}),
+          ...(cand.free !== undefined ? { free: cand.free } : {}),
+          ...(cand.apiKey ? { apiKey: cand.apiKey } : {}),
+          ...(cand.apiKeys ? { apiKeys: cand.apiKeys } : {})
         });
       }
     }
 
-    const strategy = String(cfg.strategy || 'priority').toLowerCase();
-    if (strategy === 'latency' && usable.length > 1) {
-      usable.sort((a, b) => {
-        const sa = this._deps.health.getEffectiveScore(a.provider, a.model, mode, now).score;
-        const sb = this._deps.health.getEffectiveScore(b.provider, b.model, mode, now).score;
-        if (sa === sb) return 0;
-        return sa - sb;
-      });
-    } else if (strategy === 'round_robin' && usable.length > 1 && opts.advanceCursor !== false) {
-      const offset = this.rrCursor % usable.length;
-      this.rrCursor = (this.rrCursor + 1) % 1_000_000;
-      if (offset > 0) {
-        return [...usable.slice(offset), ...usable.slice(0, offset)];
-      }
-    }
-
-    return usable;
+    const strategy = normalizeStrategyName(cfg.strategy);
+    return this._sortByStrategy(usable, strategy, mode, now, opts);
   }
 
   selectBalancedTarget(
     primaryProvider: RouterProviderLike,
     primaryName: string,
     primaryModel: string,
-    opts: { mode?: LatencyMetricMode; now?: number } = {}
+    opts: { mode?: LatencyMetricMode; now?: number; sessionId?: string } = {}
   ): BalancedTargetSelection | null {
     // Never silently load-balance a user-selected local model
     if (this._deps.isLocalProvider(primaryName)) return null;
 
     const cfg = this._deps.getRoutingConfig();
-    const strategy = String(cfg.strategy || 'priority').toLowerCase();
+    if (!cfg.enabled) return null;
+
+    const strategy = normalizeStrategyName(cfg.strategy);
     const rpmGuardEnabled = Boolean(cfg.rpmGuard?.enabled);
-    const shouldBalance =
+    const quotaAware = cfg.quotaAware !== false;
+    const stickyEnabled = Boolean(cfg.sessionStickiness) || strategy === 'lkgp';
+    const isPoolStrategy =
       strategy === 'round_robin' ||
+      strategy === 'cost_optimized' ||
+      strategy === 'context_optimized' ||
+      strategy === 'quota_weighted' ||
+      strategy === 'fill_first' ||
+      strategy === 'lkgp';
+
+    const shouldBalance =
+      isPoolStrategy ||
       rpmGuardEnabled ||
+      stickyEnabled ||
+      quotaAware ||
       (strategy === 'latency' && cfg.balancePrimary === true);
-    if (!shouldBalance || !cfg.enabled) return null;
+
+    if (!shouldBalance) return null;
 
     const mode: LatencyMetricMode = opts.mode || 'non_streaming';
     const now = opts.now ?? Date.now();
-    const fallbacks = this.getFallbackCandidates(primaryName, primaryModel, { advanceCursor: false, mode, now });
+    const fallbacks = this.getFallbackCandidates(primaryName, primaryModel, {
+      advanceCursor: false,
+      mode,
+      now,
+      sessionId: opts.sessionId
+    });
     if (fallbacks.length === 0) return null;
 
     const pool: BalancedTargetSelection[] = [];
-    if (!this._deps.health.isInCooldown(primaryName, primaryModel, now)) {
-      pool.push({ provider: primaryName, model: primaryModel, providerInstance: primaryProvider, isPrimary: true });
+    const primaryNorm = (primaryName || '').toLowerCase();
+    if (!this._deps.health.isInCooldown(primaryNorm, primaryModel, now)) {
+      pool.push({
+        provider: primaryNorm,
+        model: primaryModel,
+        providerInstance: primaryProvider,
+        isPrimary: true
+      });
     }
     for (const fb of fallbacks) {
       pool.push({ ...fb, isPrimary: false });
     }
     if (pool.length <= 1) return null;
 
-    // 1. Proactive RPM / concurrency spillover
-    if (rpmGuardEnabled && this._deps.health.isAtSoftCap(primaryName, primaryModel)) {
-      const underCap = pool.filter((t) => !this._deps.health.isAtSoftCap(t.provider, t.model));
+    // 1. Session stickiness / LKGP: keep a session pinned to its last healthy target
+    //    to preserve Anthropic/OpenAI/Gemini prompt-cache prefixes unless it hits soft-cap/low-quota.
+    if (stickyEnabled) {
+      const pin = this.getSessionPin(opts.sessionId, now) || (strategy === 'lkgp' ? this.lastKnownGood : null);
+      if (pin) {
+        const match = pool.find((t) => t.provider === pin.provider && t.model === pin.model);
+        if (match && !this._deps.health.isAtSoftCap(match.provider, match.model, now)) {
+          return match.isPrimary ? null : { ...match, reason: 'session_sticky' };
+        }
+      }
+    }
+
+    // 2. Proactive RPM / concurrency / live-quota-header spillover
+    const primaryAtCap = this._deps.health.isAtSoftCap(primaryNorm, primaryModel, now);
+    if ((rpmGuardEnabled || quotaAware) && primaryAtCap) {
+      const underCap = pool.filter((t) => !this._deps.health.isAtSoftCap(t.provider, t.model, now));
       const candidates = underCap.length > 0 ? underCap : pool;
       candidates.sort((a, b) => {
+        const ha = this._deps.health.getQuotaHeadroom(a.provider, a.model, now);
+        const hb = this._deps.health.getQuotaHeadroom(b.provider, b.model, now);
+        if (Math.abs(ha - hb) > 0.05) return hb - ha;
         const infDiff = this._deps.health.getInFlight(a.provider, a.model) - this._deps.health.getInFlight(b.provider, b.model);
         if (infDiff !== 0) return infDiff;
         const rpmDiff = this._deps.health.getRecentRpm(a.provider, a.model, now) - this._deps.health.getRecentRpm(b.provider, b.model, now);
@@ -147,13 +321,60 @@ export class CandidateSelector {
       });
       const chosen = candidates[0];
       if (!chosen.isPrimary) {
+        const isQuotaSpill = this._deps.health.isQuotaLow(primaryNorm, primaryModel, now);
         this._deps.onRpmSpillover();
-        return { ...chosen, reason: 'rpm_spillover' };
+        return { ...chosen, reason: isQuotaSpill ? 'quota_spillover' : 'rpm_spillover' };
       }
     }
 
+    // 3. Strategy-specific primary selection
+    if (strategy === 'fill_first') {
+      // Drain first healthy target with headroom before moving to the next
+      const firstHealthy = pool.find((t) => !this._deps.health.isAtSoftCap(t.provider, t.model, now)) || pool[0];
+      return firstHealthy.isPrimary ? null : { ...firstHealthy, reason: 'fill_first' };
+    }
+
+    if (strategy === 'cost_optimized') {
+      const underCap = pool.filter((t) => !this._deps.health.isAtSoftCap(t.provider, t.model, now));
+      const activePool = underCap.length > 0 ? underCap : pool;
+      const sorted = [...activePool].sort((a, b) => {
+        const ca = estimateCandidateInputCost(a);
+        const cb = estimateCandidateInputCost(b);
+        if (ca !== cb) return ca - cb;
+        return this._deps.health.getEffectiveScore(a.provider, a.model, mode, now).score -
+          this._deps.health.getEffectiveScore(b.provider, b.model, mode, now).score;
+      });
+      return sorted[0].isPrimary ? null : { ...sorted[0], reason: 'cost_optimized' };
+    }
+
+    if (strategy === 'context_optimized') {
+      const underCap = pool.filter((t) => !this._deps.health.isAtSoftCap(t.provider, t.model, now));
+      const activePool = underCap.length > 0 ? underCap : pool;
+      const sorted = [...activePool].sort((a, b) => {
+        const ctxA = getModelContextLimit(a.provider, a.model);
+        const ctxB = getModelContextLimit(b.provider, b.model);
+        if (ctxA !== ctxB) return ctxB - ctxA;
+        return this._deps.health.getEffectiveScore(a.provider, a.model, mode, now).score -
+          this._deps.health.getEffectiveScore(b.provider, b.model, mode, now).score;
+      });
+      return sorted[0].isPrimary ? null : { ...sorted[0], reason: 'context_optimized' };
+    }
+
+    if (strategy === 'quota_weighted') {
+      const sorted = [...pool].sort((a, b) => {
+        const ha = this._deps.health.getQuotaHeadroom(a.provider, a.model, now);
+        const hb = this._deps.health.getQuotaHeadroom(b.provider, b.model, now);
+        if (Math.abs(ha - hb) > 0.001) return hb - ha;
+        const infDiff = this._deps.health.getInFlight(a.provider, a.model) - this._deps.health.getInFlight(b.provider, b.model);
+        if (infDiff !== 0) return infDiff;
+        return this._deps.health.getEffectiveScore(a.provider, a.model, mode, now).score -
+          this._deps.health.getEffectiveScore(b.provider, b.model, mode, now).score;
+      });
+      return sorted[0].isPrimary ? null : { ...sorted[0], reason: 'quota_weighted' };
+    }
+
     if (strategy === 'round_robin') {
-      const underCap = rpmGuardEnabled ? pool.filter((t) => !this._deps.health.isAtSoftCap(t.provider, t.model)) : pool;
+      const underCap = rpmGuardEnabled ? pool.filter((t) => !this._deps.health.isAtSoftCap(t.provider, t.model, now)) : pool;
       const activePool = underCap.length > 0 ? underCap : pool;
       const idx = this.rrCursor % activePool.length;
       this.rrCursor = (this.rrCursor + 1) % 1_000_000;
@@ -161,13 +382,13 @@ export class CandidateSelector {
     }
 
     if (strategy === 'latency' && cfg.balancePrimary === true) {
-      const primaryEval = this._deps.health.getEffectiveScore(primaryName, primaryModel, mode, now);
+      const primaryEval = this._deps.health.getEffectiveScore(primaryNorm, primaryModel, mode, now);
       if (!primaryEval.measured) return null;
 
       let best = pool[0];
       let bestScore = primaryEval.score;
       for (let i = 1; i < pool.length; i++) {
-        if (rpmGuardEnabled && this._deps.health.isAtSoftCap(pool[i].provider, pool[i].model)) continue;
+        if (rpmGuardEnabled && this._deps.health.isAtSoftCap(pool[i].provider, pool[i].model, now)) continue;
         const candEval = this._deps.health.getEffectiveScore(pool[i].provider, pool[i].model, mode, now);
         // Prefer a 15%+ faster candidate, or sample an unmeasured candidate if primary is slower than neutral
         if (candEval.score < bestScore * 0.85) {

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { MockProvider } from './mock.js';
 import { OpenAIProvider } from './openai.js';
 import { AnthropicProvider } from './anthropic.js';
@@ -118,17 +119,106 @@ function firstEnv(keys: string[]): string | undefined {
   return undefined;
 }
 
+function splitApiKeys(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.flatMap((item) => splitApiKeys(item));
+  }
+  if (typeof raw !== 'string') return [];
+  return raw
+    .split(/[,;\n]+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+/**
+ * Compute a safe short identifier for an API key so health/telemetry maps never
+ * store raw secrets.
+ */
+export function hashApiKeyId(apiKey: string): string {
+  return crypto.createHash('sha1').update(apiKey).digest('hex').slice(0, 10);
+}
+
+/**
+ * Resolve all configured API keys for a provider, supporting:
+ * - `providers[name].apiKeys: string[]`
+ * - comma/semicolon-separated `apiKey` or env vars (e.g. `OPENAI_API_KEYS` or `OPENAI_API_KEY="k1,k2"`)
+ * - single `apiKey` or standard provider env vars
+ */
+export function resolveProviderApiKeys(
+  providerName: string,
+  config: Record<string, any> = {},
+  candidate?: Record<string, any>
+): string[] {
+  const p = String(providerName || '').toLowerCase();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  const push = (vals: string[]) => {
+    for (const v of vals) {
+      if (v && !seen.has(v)) {
+        seen.add(v);
+        out.push(v);
+      }
+    }
+  };
+
+  if (candidate) {
+    push(splitApiKeys(candidate.apiKeys));
+    push(splitApiKeys(candidate.apiKey));
+  }
+
+  let canonical = p;
+  let envNames: string[] = [];
+  if (p in OPENAI_COMPAT_PROVIDERS) {
+    const spec = OPENAI_COMPAT_PROVIDERS[p];
+    canonical = spec.canonical;
+    envNames = [...spec.apiKeyEnvs];
+  } else if (p === 'openai' || p === 'gpt' || p === 'chatgpt') {
+    canonical = 'openai';
+    envNames = ['OPENAI_API_KEY'];
+  } else if (p === 'anthropic' || p === 'claude') {
+    canonical = 'anthropic';
+    envNames = ['ANTHROPIC_API_KEY'];
+  } else if (p === 'gemini' || p === 'google') {
+    canonical = 'gemini';
+    envNames = ['GEMINI_API_KEY'];
+  }
+
+  const provCfg = config.providers?.[canonical] || config.providers?.[p] || {};
+  push(splitApiKeys(provCfg.apiKeys));
+  push(splitApiKeys(provCfg.apiKey));
+
+  const envCandidates = new Set<string>();
+  if (provCfg.apiKeyEnv) {
+    envCandidates.add(String(provCfg.apiKeyEnv));
+    envCandidates.add(`${String(provCfg.apiKeyEnv)}S`);
+  }
+  for (const e of envNames) {
+    envCandidates.add(e);
+    envCandidates.add(`${e}S`);
+  }
+  for (const envName of envCandidates) {
+    if (process.env[envName]) {
+      push(splitApiKeys(process.env[envName]));
+    }
+  }
+
+  return out;
+}
+
 export function createProvider(config: Record<string, any> = {}) {
   const providerName = String(config.provider || '').toLowerCase();
 
   const getOptions = (key: string) => {
     const provCfg = config.providers?.[key] || {};
+    const explicitKey = config.apiKey ? splitApiKeys(config.apiKey)[0] : undefined;
+    const poolKeys = resolveProviderApiKeys(key, config);
+    const resolvedKey = explicitKey || poolKeys[0];
     return {
       ...provCfg,
       ...config,
       ...(config.model ? { model: config.model } : {}),
       ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
-      ...(config.apiKey ? { apiKey: config.apiKey } : {}),
+      ...(resolvedKey ? { apiKey: resolvedKey } : {}),
       ...(config.contextLength ? { contextLength: config.contextLength } : {})
     };
   };
@@ -137,12 +227,14 @@ export function createProvider(config: Record<string, any> = {}) {
     const spec = OPENAI_COMPAT_PROVIDERS[providerName];
     const provCfg = config.providers?.[spec.canonical] || config.providers?.[providerName] || {};
     const apiKeyEnv = provCfg.apiKeyEnv || spec.apiKeyEnvs[0];
+    const explicitKey = config.apiKey ? splitApiKeys(config.apiKey)[0] : undefined;
+    const poolKeys = resolveProviderApiKeys(providerName, config);
     return new OpenAIProvider({
       ...getOptions(spec.canonical),
       name: spec.canonical,
       apiKeyEnv,
       baseUrl: config.baseUrl || provCfg.baseUrl || firstEnv(spec.baseUrlEnvs) || spec.defaultBaseUrl,
-      apiKey: config.apiKey || provCfg.apiKey || firstEnv(spec.apiKeyEnvs) || spec.fallbackApiKey,
+      apiKey: explicitKey || poolKeys[0] || spec.fallbackApiKey,
       model: config.model || provCfg.model || spec.defaultModel,
       allowEmptyApiKey: spec.allowEmptyApiKey ?? provCfg.allowEmptyApiKey,
       headers: {

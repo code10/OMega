@@ -1,6 +1,6 @@
 import { BaseProvider } from './base.js';
 import { ModelService } from '../modelService.js';
-import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs } from '../utils/http.js';
+import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs, parseRateLimitHeaders, type RateLimitHeaderSnapshot } from '../utils/http.js';
 
 export class AnthropicProvider extends BaseProvider {
   apiKey?: string;
@@ -150,12 +150,14 @@ export class AnthropicProvider extends BaseProvider {
       this.timeoutMs
     );
 
+    const rateLimit = parseRateLimitHeaders(res.headers);
     if (!res.ok) {
       const errText = await res.text();
-      const err: Error & { status?: number; retryAfterMs?: number } = new Error(`Anthropic API error [${res.status}]: ${errText}`);
+      const err: Error & { status?: number; retryAfterMs?: number; rateLimit?: RateLimitHeaderSnapshot } = new Error(`Anthropic API error [${res.status}]: ${errText}`);
       err.status = res.status;
       const retryAfterMs = parseRetryAfterMs(res.headers);
       if (retryAfterMs) err.retryAfterMs = retryAfterMs;
+      if (rateLimit) err.rateLimit = rateLimit;
       throw err;
     }
 
@@ -206,7 +208,7 @@ export class AnthropicProvider extends BaseProvider {
         }
       }, { idleTimeoutMs: this.idleTimeoutMs, signal });
 
-      return { content: textContent, toolCalls, usage };
+      return { content: textContent, toolCalls, usage, ...(rateLimit ? { rateLimit } : {}) };
     }
 
     const data = await res.json();
@@ -228,7 +230,8 @@ export class AnthropicProvider extends BaseProvider {
     return {
       content: textContent,
       toolCalls,
-      usage: data.usage
+      usage: data.usage,
+      ...(rateLimit ? { rateLimit } : {})
     };
   }
 

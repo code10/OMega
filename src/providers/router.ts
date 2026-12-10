@@ -1,4 +1,4 @@
-import { createProvider } from './index.js';
+import { createProvider, resolveProviderApiKeys, hashApiKeyId } from './index.js';
 import { estimateMessagesTokens, getModelContextLimit } from '../tokenizer.js';
 import { collectDeviceSpecs, type DeviceSpecsSnapshot } from '../deviceSpecs.js';
 import type { OMSystemOne } from '../systemOne.js';
@@ -31,6 +31,10 @@ export interface RouterFallbackCandidate {
   model?: string;
   reason?: string;
   providerInstance?: RouterProviderLike | null;
+  costPer1MInput?: number;
+  free?: boolean;
+  apiKey?: string;
+  apiKeys?: string[];
 }
 
 export type ExecutionPhase = 'explore' | 'plan' | 'edit' | 'verify' | 'synthesize';
@@ -44,8 +48,11 @@ export interface PhaseRouteTarget {
 
 export interface RouterResolvedConfig {
   enabled: boolean;
-  strategy: 'priority' | 'latency' | 'round_robin' | string;
+  strategy: 'priority' | 'latency' | 'round_robin' | 'fill_first' | 'cost_optimized' | 'context_optimized' | 'quota_weighted' | 'lkgp' | string;
   balancePrimary: boolean;
+  sessionStickiness?: boolean;
+  sessionStickinessTtlMs?: number;
+  quotaAware?: boolean;
   adaptiveEffort: boolean;
   maxRetries: number;
   retryDelayMs: number;
@@ -70,6 +77,7 @@ export interface RouterStats {
   fallbacks: number;
   hedgesWon: number;
   rpmSpillovers: number;
+  keyRotations: number;
   contextHandoffs: number;
   rateLimitFallbacks: number;
   complexityRoutes: number;
@@ -183,6 +191,7 @@ export class ModelRouter {
       fallbacks: 0,
       hedgesWon: 0,
       rpmSpillovers: 0,
+      keyRotations: 0,
       contextHandoffs: 0,
       rateLimitFallbacks: 0,
       complexityRoutes: 0,
@@ -271,17 +280,159 @@ export class ModelRouter {
     return 'moderate';
   }
 
-  _getOrCreateProvider(target: Record<string, any>) {
-    if (target.providerInstance) return target.providerInstance;
-    const key = this._cooldownKey(target.provider || '', target.model || '');
-    if (this.providerFactory === createProvider && this._providerCache.has(key)) {
-      return this._providerCache.get(key);
+  _getOrCreateProvider(target: Record<string, any>, apiKeyOverride?: string) {
+    if (target.providerInstance && !apiKeyOverride) return target.providerInstance;
+    const pName = String(target.provider || '').toLowerCase();
+    const mName = target.model || this.getDefaultModelForProvider(pName);
+    let chosenKey = apiKeyOverride || target.apiKey;
+    if (!chosenKey && !ModelRouter.isLocalProvider(pName)) {
+      const pool = resolveProviderApiKeys(pName, this.config, target);
+      if (pool.length > 0) {
+        const keyIds = pool.map(hashApiKeyId);
+        const availIdx = this.health.selectAvailableKeyIndex(pName, keyIds);
+        if (availIdx >= 0) {
+          chosenKey = pool[availIdx];
+        }
+      }
     }
-    const inst = this.providerFactory({ ...this.config, ...target });
+    const keySuffix = chosenKey ? `#${hashApiKeyId(chosenKey)}` : '';
+    const cacheKey = `${this._cooldownKey(pName, mName)}${keySuffix}`;
+    if (this.providerFactory === createProvider && this._providerCache.has(cacheKey)) {
+      return this._providerCache.get(cacheKey);
+    }
+    const inst = this.providerFactory({
+      ...this.config,
+      ...target,
+      ...(chosenKey ? { apiKey: chosenKey } : {})
+    });
     if (this.providerFactory === createProvider) {
-      this._providerCache.set(key, inst);
+      this._providerCache.set(cacheKey, inst);
     }
     return inst;
+  }
+
+  _resolveKeyId(providerInstance: any, candidate?: Record<string, any>): string | null {
+    const rawKey = providerInstance?.apiKey || candidate?.apiKey;
+    if (typeof rawKey === 'string' && rawKey.trim()) {
+      return hashApiKeyId(rawKey.trim());
+    }
+    return null;
+  }
+
+  _tryRotateSiblingKey(
+    providerName: string,
+    modelName: string,
+    currentKeyId: string | null,
+    candidate?: Record<string, any>
+  ): { providerInstance: RouterProviderLike; keyId: string; apiKey: string } | null {
+    const pName = String(providerName || '').toLowerCase();
+    if (ModelRouter.isLocalProvider(pName)) return null;
+    const pool = resolveProviderApiKeys(pName, this.config, candidate);
+    if (pool.length <= 1) return null;
+
+    const keyIds = pool.map(hashApiKeyId);
+    const curIdx = currentKeyId ? keyIds.indexOf(currentKeyId) : -1;
+    const startIdx = curIdx >= 0 ? (curIdx + 1) % pool.length : 0;
+    const nextIdx = this.health.selectAvailableKeyIndex(pName, keyIds, startIdx);
+    if (nextIdx < 0 || keyIds[nextIdx] === currentKeyId) return null;
+
+    const nextApiKey = pool[nextIdx];
+    const nextKeyId = keyIds[nextIdx];
+    const nextInst = this._getOrCreateProvider(
+      { ...candidate, provider: pName, model: modelName, providerInstance: null },
+      nextApiKey
+    );
+    this.stats.keyRotations++;
+    this.onEvent('key_rotated', {
+      provider: pName,
+      model: modelName,
+      fromKeyId: currentKeyId,
+      toKeyId: nextKeyId,
+      poolSize: pool.length,
+      timestamp: new Date().toISOString()
+    });
+    return { providerInstance: nextInst, keyId: nextKeyId, apiKey: nextApiKey };
+  }
+
+  static isTerminalKeyError(err: any): boolean {
+    if (!err) return false;
+    const status = Number(err.status ?? err.statusCode ?? 0);
+    if (status === 401 || status === 402) return true;
+    const msg = String(err.message || '').toLowerCase();
+    return (
+      msg.includes('invalid_api_key') ||
+      msg.includes('invalid api key') ||
+      msg.includes('credits exhausted') ||
+      msg.includes('insufficient_quota') ||
+      msg.includes('billing_hard_limit_reached') ||
+      msg.includes('account_deactivated') ||
+      msg.includes('key revoked')
+    );
+  }
+
+  _handleScopedFailure(
+    providerName: string,
+    modelName: string,
+    keyId: string | null,
+    err: any,
+    candidate?: Record<string, any>
+  ): void {
+    if (err?.rateLimit) {
+      this.health.recordRateLimitHeaders(providerName, modelName, err.rateLimit);
+    }
+    const status = Number(err?.status ?? err?.statusCode ?? 0);
+    const msg = String(err?.message || '');
+
+    // Layer 2 (Terminal): 401 / 402 / revoked / out-of-credits -> quarantine key, do not trip provider breaker
+    if (ModelRouter.isTerminalKeyError(err)) {
+      if (keyId) {
+        this.health.markKeyTerminal(providerName, keyId, status || 401, msg.slice(0, 200));
+        const pool = resolveProviderApiKeys(providerName, this.config, candidate);
+        const keyIds = pool.map(hashApiKeyId);
+        if (pool.length <= 1 || this.health.areAllKeysTerminal(providerName, keyIds)) {
+          this.health.markModelLockout(providerName, modelName, 300_000, status || 401, msg.slice(0, 200));
+        }
+      } else {
+        this.health.markModelLockout(providerName, modelName, 300_000, status || 401, msg.slice(0, 200));
+      }
+      return;
+    }
+
+    // Layer 2 (Rate Limit): bench this key; only cool down model if no sibling keys remain
+    if (ModelRouter.isRateLimitError(err)) {
+      if (keyId) {
+        this.health.markKeyCooldown(providerName, keyId, err.retryAfterMs);
+        const pool = resolveProviderApiKeys(providerName, this.config, candidate);
+        const keyIds = pool.map(hashApiKeyId);
+        if (pool.length <= 1 || this.health.selectAvailableKeyIndex(providerName, keyIds) < 0) {
+          this.markCooldown(providerName, modelName, err.retryAfterMs);
+        }
+      } else {
+        this.markCooldown(providerName, modelName, err.retryAfterMs);
+      }
+      return;
+    }
+
+    // Layer 3 (Model Lockout): 403 / 404 locks only that model, never the whole provider
+    if (status === 403 || status === 404) {
+      this.health.markModelLockout(providerName, modelName, undefined, status, msg.slice(0, 200));
+      return;
+    }
+
+    // Layer 1 (Provider Outage): 408 / 500 / 502 / 503 / 504 / 529
+    if (status === 408 || status === 500 || status === 502 || status === 503 || status === 504 || status === 529 || ModelRouter.isOverloadError(err)) {
+      this.health.recordProviderOutage(providerName, err.retryAfterMs);
+      if (status === 408 || status === 529 || ModelRouter.isOverloadError(err)) {
+        this.markCooldown(providerName, modelName, err.retryAfterMs || this.routingConfig.overloadCooldownMs || 8000);
+      } else {
+        this.recordFailure(providerName, modelName);
+      }
+      return;
+    }
+
+    if (!ModelRouter.isContextLimitError(err) && status !== 400) {
+      this.recordFailure(providerName, modelName);
+    }
   }
 
   /**
@@ -301,7 +452,7 @@ export class ModelRouter {
 
   _isNonTransientHttpError(err: any): boolean {
     const status = Number(err?.status ?? err?.statusCode ?? 0);
-    return status === 400 || status === 401 || status === 403 || status === 404;
+    return status === 400 || status === 401 || status === 402 || status === 403 || status === 404;
   }
 
   _cooldownKey(provider: string, model?: string) {
@@ -363,6 +514,9 @@ export class ModelRouter {
     try {
       const response = await providerInstance.chat(wrappedParams);
       const latencyMs = Date.now() - startMs;
+      if (response?.rateLimit) {
+        this.health.recordRateLimitHeaders(providerName, modelName, response.rateLimit);
+      }
       this._recordTelemetry(providerName, modelName, latencyMs, ttftMs);
       return { response, ttftMs, latencyMs, emittedTokens };
     } catch (err: any) {
@@ -475,48 +629,17 @@ export class ModelRouter {
     if (candidate.providerInstance) return true;
     const pName = (candidate.provider || '').toLowerCase();
     if (pName === 'mock') return true;
-    if (pName === 'gemini' || pName === 'google') {
-      return Boolean(
-        candidate.apiKey ||
-        this.config.providers?.gemini?.apiKey ||
-        process.env.GEMINI_API_KEY
-      );
-    }
-    if (pName === 'openai' || pName === 'gpt') {
-      return Boolean(
-        candidate.apiKey ||
-        this.config.providers?.openai?.apiKey ||
-        process.env.OPENAI_API_KEY
-      );
-    }
-    if (pName === 'anthropic' || pName === 'claude') {
-      return Boolean(
-        candidate.apiKey ||
-        this.config.providers?.anthropic?.apiKey ||
-        process.env.ANTHROPIC_API_KEY
-      );
-    }
-    const compatKeyMap: Record<string, { canonical: string; envs: string[] }> = {
-      deepseek: { canonical: 'deepseek', envs: ['DEEPSEEK_API_KEY'] },
-      kimi: { canonical: 'kimi', envs: ['KIMI_API_KEY', 'MOONSHOT_API_KEY'] },
-      moonshot: { canonical: 'kimi', envs: ['KIMI_API_KEY', 'MOONSHOT_API_KEY'] },
-      qwen: { canonical: 'qwen', envs: ['QWEN_API_KEY', 'DASHSCOPE_API_KEY'] },
-      dashscope: { canonical: 'qwen', envs: ['QWEN_API_KEY', 'DASHSCOPE_API_KEY'] },
-      glm: { canonical: 'glm', envs: ['GLM_API_KEY', 'ZHIPU_API_KEY'] },
-      zhipu: { canonical: 'glm', envs: ['GLM_API_KEY', 'ZHIPU_API_KEY'] }
-    };
-    if (compatKeyMap[pName]) {
-      const { canonical, envs } = compatKeyMap[pName];
-      return Boolean(
-        candidate.apiKey ||
-        this.config.providers?.[canonical]?.apiKey ||
-        envs.some((envKey) => Boolean(process.env[envKey]))
-      );
-    }
+    if (this.health.isProviderBreakerOpen(pName)) return false;
     if (['lmstudio', 'vllm'].includes(pName)) {
       return Boolean(candidate.allowLocalFallback);
     }
-    return false;
+    const keys = resolveProviderApiKeys(pName, this.config, candidate);
+    if (keys.length === 0) return false;
+    const keyIds = keys.map(hashApiKeyId);
+    if (this.health.areAllKeysTerminal(pName, keyIds)) {
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -525,19 +648,20 @@ export class ModelRouter {
   getFallbackCandidates(
     primaryProviderName: string,
     primaryModel: string,
-    opts: { advanceCursor?: boolean; mode?: LatencyMetricMode; now?: number } = {}
+    opts: { advanceCursor?: boolean; mode?: LatencyMetricMode; now?: number; sessionId?: string } = {}
   ) {
     return this.selector.getFallbackCandidates(primaryProviderName, primaryModel, opts);
   }
 
   /**
-   * Select the best starting target from [primary, ...healthyFallbacks] when load balancing or RPM spillover is enabled.
+   * Select the best starting target from [primary, ...healthyFallbacks] when load balancing,
+   * session stickiness, quota-aware spillover, or RPM guard is enabled.
    */
   _selectBalancedTarget(
     primaryProvider: any,
     primaryName: string,
     primaryModel: string,
-    opts: { mode?: LatencyMetricMode; now?: number } = {}
+    opts: { mode?: LatencyMetricMode; now?: number; sessionId?: string } = {}
   ) {
     return this.selector.selectBalancedTarget(primaryProvider, primaryName, primaryModel, opts);
   }
@@ -748,6 +872,7 @@ export class ModelRouter {
       if (result.who === 'hedge') {
         this.stats.hedgesWon++;
         this.stats.fallbacks++;
+        this.selector.recordLastKnownGood(options.sessionId, hedgeCandidate.provider, result.modelName);
         this._recordUsage(options.sessionId, hedgeCandidate.provider, result.modelName, result.response.usage);
         const hedgeEvent = {
           fromProvider: primaryName,
@@ -775,6 +900,7 @@ export class ModelRouter {
         };
       }
 
+      this.selector.recordLastKnownGood(options.sessionId, primaryName, primaryModel);
       this._recordUsage(options.sessionId, primaryName, primaryModel, result.response.usage);
       return {
         ...result.response,
@@ -1104,13 +1230,16 @@ export class ModelRouter {
       }
     }
 
-    // 1d. Optional load-balanced primary selection (round_robin or latency-based)
+    // 1d. Optional load-balanced / session-sticky / quota-aware primary selection
     const metricMode: LatencyMetricMode = typeof effectiveChatParams.onToken === 'function' ? 'streaming' : 'non_streaming';
     let activePrimary = primaryProvider;
     let activePrimaryName = primaryName;
     let activePrimaryModel = primaryModel;
     if (!options.disableFailover) {
-      const balanced = this._selectBalancedTarget(primaryProvider, primaryName, primaryModel, { mode: metricMode });
+      const balanced = this._selectBalancedTarget(primaryProvider, primaryName, primaryModel, {
+        mode: metricMode,
+        sessionId: options.sessionId
+      });
       if (balanced) {
         activePrimary = this._getOrCreateProvider(balanced);
         activePrimaryName = balanced.provider;
@@ -1174,10 +1303,12 @@ export class ModelRouter {
       }
     }
 
-    // 2. Attempt primary provider with automatic retries for transient errors
+    // 2. Attempt primary provider with automatic retries for transient errors & sibling-key rotation
     const maxRetries = options.maxRetries ?? this.routingConfig.maxRetries ?? 1;
     let lastError = initialHedgeError;
     const startAttempt = initialHedgeError ? 1 : 0;
+    const maxKeyRotations = Math.max(0, resolveProviderApiKeys(activePrimaryName, this.config).length - 1);
+    let keyRotationCount = 0;
 
     for (let attempt = startAttempt; attempt <= maxRetries; attempt++) {
       try {
@@ -1200,6 +1331,7 @@ export class ModelRouter {
           }
         }
 
+        const activeKeyId = this._resolveKeyId(activePrimary);
         const { response, ttftMs, latencyMs } = await this._invokeWithTelemetry(
           activePrimary,
           activePrimaryName,
@@ -1207,6 +1339,8 @@ export class ModelRouter {
           effectiveChatParams
         );
         this.recordSuccess(activePrimaryName, activePrimaryModel);
+        if (activeKeyId) this.health.recordKeySuccess(activePrimaryName, activeKeyId);
+        this.selector.recordLastKnownGood(options.sessionId, activePrimaryName, activePrimaryModel);
         this._recordUsage(options.sessionId, activePrimaryName, activePrimaryModel, response.usage);
         return {
           ...response,
@@ -1231,36 +1365,52 @@ export class ModelRouter {
             reason: err.message
           });
         }
-        // Never waste retries on context limit, 429 rate-limit, 529 overloaded, or non-transient 400/401/403/404 errors — fail over immediately
+        const activeKeyId = this._resolveKeyId(activePrimary);
+        // Never waste retries on context limit
         if (ModelRouter.isContextLimitError(err)) {
           break;
         }
-        if (ModelRouter.isRateLimitError(err)) {
-          this.markCooldown(activePrimaryName, activePrimaryModel, err.retryAfterMs);
+        // Per-key 429 or terminal 401/402: quarantine/cool down this key and immediately rotate to a healthy sibling key if available
+        if (ModelRouter.isRateLimitError(err) || ModelRouter.isTerminalKeyError(err)) {
+          this._handleScopedFailure(activePrimaryName, activePrimaryModel, activeKeyId, err);
+          if (keyRotationCount < maxKeyRotations) {
+            const rotated = this._tryRotateSiblingKey(activePrimaryName, activePrimaryModel, activeKeyId);
+            if (rotated) {
+              activePrimary = rotated.providerInstance;
+              keyRotationCount++;
+              attempt--; // do not consume transient retry budget for key rotation
+              continue;
+            }
+          }
           break;
         }
         if (err.status === 529 || /overloaded_error/i.test(String(err.message || ''))) {
-          this.markCooldown(activePrimaryName, activePrimaryModel, err.retryAfterMs || this.routingConfig.overloadCooldownMs || 8000);
+          this._handleScopedFailure(activePrimaryName, activePrimaryModel, activeKeyId, err);
           break;
         }
         if (this._isNonTransientHttpError(err)) {
-          if (err.status === 401 || err.status === 403 || err.status === 404) {
-            this.markCooldown(activePrimaryName, activePrimaryModel);
-          }
+          this._handleScopedFailure(activePrimaryName, activePrimaryModel, activeKeyId, err);
           break;
         }
         // fetchWithTimeout / consumeSSEStream timeout — cool down and fail over immediately
         if (err.status === 408) {
-          this.markCooldown(activePrimaryName, activePrimaryModel);
+          this._handleScopedFailure(activePrimaryName, activePrimaryModel, activeKeyId, err);
           break;
         }
       }
     }
 
     if (lastError && ModelRouter.isOverloadError(lastError)) {
-      this.markCooldown(activePrimaryName, activePrimaryModel, lastError.retryAfterMs || this.routingConfig.overloadCooldownMs || 8000);
-    } else if (lastError && !ModelRouter.isContextLimitError(lastError) && !ModelRouter.isRateLimitError(lastError)) {
-      this.recordFailure(activePrimaryName, activePrimaryModel);
+      this._handleScopedFailure(activePrimaryName, activePrimaryModel, this._resolveKeyId(activePrimary), lastError);
+    } else if (
+      lastError &&
+      !ModelRouter.isContextLimitError(lastError) &&
+      !ModelRouter.isRateLimitError(lastError) &&
+      !ModelRouter.isTerminalKeyError(lastError) &&
+      !this._isNonTransientHttpError(lastError) &&
+      lastError.status !== 408
+    ) {
+      this._handleScopedFailure(activePrimaryName, activePrimaryModel, this._resolveKeyId(activePrimary), lastError);
     }
 
     // 3. If routing/failover is disabled, rethrow primary error
@@ -1355,7 +1505,10 @@ export class ModelRouter {
     const primaryName = primaryProvider.name || this.config.provider || 'unknown';
     const primaryModel = primaryProvider.model || this.config.model || 'default';
     const metricMode: LatencyMetricMode = typeof chatParams.onToken === 'function' ? 'streaming' : 'non_streaming';
-    const candidates = this.getFallbackCandidates(primaryName, primaryModel, { mode: metricMode });
+    const candidates = this.getFallbackCandidates(primaryName, primaryModel, {
+      mode: metricMode,
+      sessionId: options.sessionId
+    });
 
     if (candidates.length === 0) {
       if (reasonType.includes('rate_limit')) {
@@ -1397,6 +1550,7 @@ export class ModelRouter {
         if (this.stats.history.length > 200) this.stats.history.shift();
         this.onEvent('fallback', fallbackEvent);
 
+        const candKeyId = this._resolveKeyId(targetProvider, candidate);
         const { response, ttftMs, latencyMs } = await this._invokeWithTelemetry(
           targetProvider,
           candidate.provider,
@@ -1407,6 +1561,8 @@ export class ModelRouter {
           }
         );
         this.recordSuccess(candidate.provider, candidate.model);
+        if (candKeyId) this.health.recordKeySuccess(candidate.provider, candKeyId);
+        this.selector.recordLastKnownGood(options.sessionId, candidate.provider, targetProvider.model || candidate.model);
         this._recordUsage(options.sessionId, candidate.provider, targetProvider.model || candidate.model, response.usage);
 
         return {
@@ -1431,20 +1587,13 @@ export class ModelRouter {
             reason: fallbackErr.message
           });
         }
-        if (ModelRouter.isRateLimitError(fallbackErr)) {
-          this.markCooldown(candidate.provider, candidate.model, fallbackErr.retryAfterMs);
-        } else if (ModelRouter.isOverloadError(fallbackErr)) {
-          this.markCooldown(candidate.provider, candidate.model, fallbackErr.retryAfterMs || this.routingConfig.overloadCooldownMs || 8000);
-        } else if (
-          fallbackErr.status === 408 ||
-          fallbackErr.status === 401 ||
-          fallbackErr.status === 403 ||
-          fallbackErr.status === 404
-        ) {
-          this.markCooldown(candidate.provider, candidate.model);
-        } else if (!ModelRouter.isContextLimitError(fallbackErr)) {
-          this.recordFailure(candidate.provider, candidate.model);
-        }
+        this._handleScopedFailure(
+          candidate.provider,
+          candidate.model,
+          this._resolveKeyId(candidate.providerInstance, candidate),
+          fallbackErr,
+          candidate
+        );
         errors.push(`${candidate.provider}/${candidate.model}: ${fallbackErr.message}`);
       }
     }
@@ -1480,7 +1629,8 @@ export class ModelRouter {
       enabled: this.routingConfig.enabled,
       strategy: this.routingConfig.strategy,
       fallbackChain: this.routingConfig.fallbackChain,
-      providerMetrics: this.health.snapshotMetrics()
+      providerMetrics: this.health.snapshotMetrics(),
+      resilience: this.health.snapshotResilience()
     };
   }
 }

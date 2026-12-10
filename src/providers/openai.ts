@@ -1,6 +1,6 @@
 import { BaseProvider } from './base.js';
 import { ModelService } from '../modelService.js';
-import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs } from '../utils/http.js';
+import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs, parseRateLimitHeaders, type RateLimitHeaderSnapshot } from '../utils/http.js';
 
 export class OpenAIProvider extends BaseProvider {
   apiKey?: string;
@@ -154,12 +154,14 @@ export class OpenAIProvider extends BaseProvider {
       this.timeoutMs
     );
 
+    const rateLimit = parseRateLimitHeaders(res.headers);
     if (!res.ok) {
       const errText = await res.text();
-      const err: Error & { status?: number; retryAfterMs?: number } = new Error(`${this.name} API error [${res.status}]: ${errText}`);
+      const err: Error & { status?: number; retryAfterMs?: number; rateLimit?: RateLimitHeaderSnapshot } = new Error(`${this.name} API error [${res.status}]: ${errText}`);
       err.status = res.status;
       const retryAfterMs = parseRetryAfterMs(res.headers);
       if (retryAfterMs) err.retryAfterMs = retryAfterMs;
+      if (rateLimit) err.rateLimit = rateLimit;
       throw err;
     }
 
@@ -229,7 +231,7 @@ export class OpenAIProvider extends BaseProvider {
         }
         toolCalls.push({ id: tc.id, name: tc.name, args: parsedArgs });
       }
-      return { content, toolCalls, usage };
+      return { content, toolCalls, usage, ...(rateLimit ? { rateLimit } : {}) };
     }
 
     const data = await res.json();
@@ -260,7 +262,8 @@ export class OpenAIProvider extends BaseProvider {
     return {
       content: message.content || '',
       toolCalls,
-      usage: data.usage
+      usage: data.usage,
+      ...(rateLimit ? { rateLimit } : {})
     };
   }
 
@@ -383,12 +386,14 @@ export class OpenAIProvider extends BaseProvider {
       this.timeoutMs
     );
 
+    const rateLimit = parseRateLimitHeaders(res.headers);
     if (!res.ok) {
       const errText = await res.text();
-      const err: Error & { status?: number; retryAfterMs?: number } = new Error(`${this.name} Responses API error [${res.status}]: ${errText}`);
+      const err: Error & { status?: number; retryAfterMs?: number; rateLimit?: RateLimitHeaderSnapshot } = new Error(`${this.name} Responses API error [${res.status}]: ${errText}`);
       err.status = res.status;
       const retryAfterMs = parseRetryAfterMs(res.headers);
       if (retryAfterMs) err.retryAfterMs = retryAfterMs;
+      if (rateLimit) err.rateLimit = rateLimit;
       throw err;
     }
 
@@ -448,7 +453,7 @@ export class OpenAIProvider extends BaseProvider {
         }
       }, { idleTimeoutMs: this.idleTimeoutMs, signal });
 
-      return { content, toolCalls, usage, ...(responseId ? { responseId } : {}) };
+      return { content, toolCalls, usage, ...(responseId ? { responseId } : {}), ...(rateLimit ? { rateLimit } : {}) };
     }
 
     const data = await res.json();
@@ -481,7 +486,8 @@ export class OpenAIProvider extends BaseProvider {
       content,
       toolCalls,
       usage: normalizeResponsesUsage(data.usage),
-      ...(data.id ? { responseId: data.id } : {})
+      ...(data.id ? { responseId: data.id } : {}),
+      ...(rateLimit ? { rateLimit } : {})
     };
   }
 
