@@ -250,9 +250,40 @@ export interface RoutingFallbackTarget {
   model: string;
 }
 
+export type RoutingStrategy =
+  | 'priority'
+  | 'latency'
+  | 'round_robin'
+  | 'fill_first'
+  | 'cost_optimized'
+  | 'context_optimized'
+  | 'quota_weighted'
+  | 'lkgp';
+
+export type OutputStylePreset = 'default' | 'terse' | 'less-code' | 'action-first';
+
+export interface ToolCompressionConfig {
+  enabled?: boolean;
+  dedupCrossTurn?: boolean;
+  maxOutputChars?: number;
+}
+
+export interface ContextBudgetConfig {
+  policy?: 'reserve-output' | 'percentage' | 'absolute';
+  reserveOutputTokens?: number;
+  safetyMarginTokens?: number;
+  targetTokens?: number;
+  percentage?: number;
+  tier1Ratio?: number;
+  tier2Ratio?: number;
+  tier3Ratio?: number;
+}
+
 export interface RoutingConfig {
   enabled?: boolean;
-  strategy?: 'priority' | 'latency' | 'round_robin';
+  strategy?: RoutingStrategy | string;
+  sessionStickiness?: boolean;
+  sessionStickinessTtlMs?: number;
   balancePrimary?: boolean;
   adaptiveEffort?: boolean;
   maxRetries?: number;
@@ -398,6 +429,10 @@ export interface OMConfig {
   maxHistoryMessages?: number;
   compactionThresholdChars?: number;
   compactionThresholdTokens?: number;
+  reserveOutputTokens?: number;
+  outputStyle?: OutputStylePreset;
+  toolCompression?: boolean | ToolCompressionConfig;
+  contextBudget?: ContextBudgetConfig;
   verification?: VerificationConfig;
   lsp?: LspConfig;
   planMode?: boolean;

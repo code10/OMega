@@ -395,6 +395,11 @@ function printHelp() {
     ['/provider [name] [model]', 'View or switch active provider (ollama, local, openai, anthropic, gemini, openrouter, lmstudio, vllm)'],
     ['/models [provider]', 'List available models (e.g. local, all, gemini, gpt)'],
     ['/model <name>', 'Switch the active model for the current provider'],
+    ['/strategy [name]', 'View or switch routing strategy (priority, latency, round_robin, fill_first, cost_optimized, context_optimized, quota_weighted, lkgp)'],
+    ['/style [preset]', 'View or switch output style (default, terse, less-code, action-first)'],
+    ['/sticky [on|off]', 'View or toggle session stickiness (preserves prompt cache hits)'],
+    ['/compression [on|off]', 'View or toggle tool-output compression & cross-turn dedup'],
+    ['/setup', 'Run the interactive provider & encrypted key setup wizard'],
     ['/recommend [hf-repo]', 'Recommend best local model format (MLX/GGUF/NVFP4), quant & models for this machine'],
     ['/skills', 'List all registered skills and signatures'],
     ['/memory', 'Display contents of long-term MEMORY.md'],
@@ -586,6 +591,11 @@ Launcher & Provider Options:
   --config <path>                       Load config JSON file (default layers: ~/.omega/config.json -> ./om.config.json; env: OM_CONFIG_PATH)
   --context-length, --num-ctx <tokens>  Override model context window size (env: OM_CONTEXT_LENGTH / OLLAMA_NUM_CTX)
   --workspace, --cwd <dir>              Override workspace directory (env: OM_WORKSPACE_DIR)
+  --strategy <name>                     Routing strategy (priority, latency, round_robin, fill_first, cost_optimized, context_optimized, quota_weighted, lkgp)
+  --style, --output-style <preset>      Output conciseness style (default, terse, less-code, action-first)
+  --sticky / --no-sticky                Enable or disable session stickiness (prompt cache affinity)
+  --no-compression                      Disable tool-output compression & cross-turn dedup
+  --no-setup                            Skip automatic first-run onboarding wizard
   --acp                                 Run as an Agent Client Protocol (ACP) JSON-RPC server over stdio (Zed, JetBrains)
   --json                                Emit structured JSON output in single-prompt mode
   -v, --version                         Print version and exit
@@ -598,6 +608,7 @@ Launcher & Provider Options:
   const cliOverrides = {};
   let jsonOutput = false;
   let acpMode = false;
+  let skipOnboarding = false;
   const consumeOption = (idx, flagName, inlineVal) => {
     if (inlineVal !== undefined) {
       args.splice(idx, 1);
@@ -621,6 +632,30 @@ Launcher & Provider Options:
     }
     if (raw === '--json') {
       jsonOutput = true;
+      args.splice(i, 1);
+      i--;
+      continue;
+    }
+    if (raw === '--sticky') {
+      cliOverrides.routing = { ...cliOverrides.routing, sessionStickiness: true };
+      args.splice(i, 1);
+      i--;
+      continue;
+    }
+    if (raw === '--no-sticky') {
+      cliOverrides.routing = { ...cliOverrides.routing, sessionStickiness: false };
+      args.splice(i, 1);
+      i--;
+      continue;
+    }
+    if (raw === '--no-compression') {
+      cliOverrides.toolCompression = { enabled: false };
+      args.splice(i, 1);
+      i--;
+      continue;
+    }
+    if (raw === '--no-setup' || raw === '--skip-onboarding') {
+      skipOnboarding = true;
       args.splice(i, 1);
       i--;
       continue;
@@ -653,6 +688,18 @@ Launcher & Provider Options:
     } else if (flag === '--workspace' || flag === '--cwd') {
       const val = consumeOption(i, flag, inlineVal);
       if (val !== undefined) { cliOverrides.workspaceDir = val; i--; }
+    } else if (flag === '--strategy') {
+      const val = consumeOption(i, flag, inlineVal);
+      if (val !== undefined) {
+        cliOverrides.routing = { ...cliOverrides.routing, strategy: val.trim().toLowerCase().replace(/-/g, '_') };
+        i--;
+      }
+    } else if (flag === '--style' || flag === '--output-style') {
+      const val = consumeOption(i, flag, inlineVal);
+      if (val !== undefined) {
+        cliOverrides.outputStyle = val.trim().toLowerCase();
+        i--;
+      }
     }
   }
 
@@ -1127,6 +1174,26 @@ Launcher & Provider Options:
     return;
   }
 
+  // Auto-trigger first-run onboarding wizard in interactive TTY mode when no provider/key is configured
+  const directPromptPreview = args.join(' ').trim();
+  if (!directPromptPreview && !jsonOutput && !skipOnboarding && input.isTTY && output.isTTY) {
+    try {
+      const { needsFirstRunOnboarding, runOnboardingWizard } = await loadOnboarding();
+      if (
+        needsFirstRunOnboarding({
+          hasExplicitProviderFlag: Boolean(cliOverrides.provider || cliOverrides.apiKey || cliOverrides.configPath || runOverrides.provider),
+          isTTY: Boolean(input.isTTY && output.isTTY)
+        })
+      ) {
+        const onboardRes = await runOnboardingWizard();
+        if (onboardRes?.provider) overrides.provider = onboardRes.provider;
+        if (onboardRes?.model) overrides.model = onboardRes.model;
+      }
+    } catch {
+      // non-fatal: fall through to default startup
+    }
+  }
+
   const { OMAgent } = await loadAgentModule();
   const agent = new OMAgent(overrides);
   await agent.init();
@@ -1327,6 +1394,89 @@ Launcher & Provider Options:
           } catch (err) {
             console.log(`\n${C.red}x ${err.message}${C.reset}\n`);
           }
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith('/strategy')) {
+        const VALID_STRATEGIES = [
+          'priority', 'latency', 'round_robin', 'fill_first',
+          'cost_optimized', 'context_optimized', 'quota_weighted', 'lkgp'
+        ];
+        const arg = trimmed.split(/\s+/)[1]?.toLowerCase().replace(/-/g, '_');
+        if (!arg) {
+          console.log(`\n${C.bold}Routing Strategy:${C.reset} ${C.skyBlue}${agent.config.routing?.strategy || 'priority'}${C.reset}`);
+          console.log(`${C.dim}Available: ${VALID_STRATEGIES.join(', ')}${C.reset}\n`);
+        } else if (!VALID_STRATEGIES.includes(arg)) {
+          console.log(`\n${C.red}x Unknown strategy '${arg}'. Valid: ${VALID_STRATEGIES.join(', ')}${C.reset}\n`);
+        } else {
+          agent.config.routing = { ...agent.config.routing, strategy: arg };
+          if (agent.router?.routingConfig) agent.router.routingConfig.strategy = arg;
+          console.log(`\n${C.green}+ Routing strategy set to:${C.reset} ${C.skyBlue}${arg}${C.reset}\n`);
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith('/style')) {
+        const VALID_STYLES = ['default', 'terse', 'less-code', 'action-first'];
+        const arg = trimmed.split(/\s+/)[1]?.toLowerCase();
+        if (!arg) {
+          console.log(`\n${C.bold}Output Style:${C.reset} ${C.skyBlue}${agent.config.outputStyle || 'default'}${C.reset}`);
+          console.log(`${C.dim}Available: ${VALID_STYLES.join(', ')}${C.reset}\n`);
+        } else if (!VALID_STYLES.includes(arg)) {
+          console.log(`\n${C.red}x Unknown style '${arg}'. Valid: ${VALID_STYLES.join(', ')}${C.reset}\n`);
+        } else {
+          agent.config.outputStyle = arg;
+          console.log(`\n${C.green}+ Output style set to:${C.reset} ${C.skyBlue}${arg}${C.reset}\n`);
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith('/sticky')) {
+        const arg = trimmed.split(/\s+/)[1]?.toLowerCase();
+        if (!arg) {
+          console.log(`\n${C.bold}Session Stickiness:${C.reset} ${agent.config.routing?.sessionStickiness ? `${C.green}on${C.reset}` : `${C.dim}off${C.reset}`}`);
+          console.log(`${C.dim}Usage: /sticky on | /sticky off${C.reset}\n`);
+        } else {
+          const next = arg === 'on' || arg === 'true' || arg === '1';
+          agent.config.routing = { ...agent.config.routing, sessionStickiness: next };
+          if (agent.router?.routingConfig) agent.router.routingConfig.sessionStickiness = next;
+          console.log(`\n${C.green}+ Session stickiness:${C.reset} ${next ? `${C.green}on${C.reset}` : `${C.yellow}off${C.reset}`}\n`);
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith('/compression')) {
+        const arg = trimmed.split(/\s+/)[1]?.toLowerCase();
+        const curr = agent.config.toolCompression === false
+          ? false
+          : (typeof agent.config.toolCompression === 'object' && agent.config.toolCompression !== null
+            ? agent.config.toolCompression.enabled !== false
+            : true);
+        if (!arg) {
+          console.log(`\n${C.bold}Tool Compression:${C.reset} ${curr ? `${C.green}on${C.reset}` : `${C.dim}off${C.reset}`}`);
+          console.log(`${C.dim}Usage: /compression on | /compression off${C.reset}\n`);
+        } else {
+          const next = arg === 'on' || arg === 'true' || arg === '1';
+          const prevObj = typeof agent.config.toolCompression === 'object' && agent.config.toolCompression !== null ? agent.config.toolCompression : {};
+          agent.config.toolCompression = { ...prevObj, enabled: next };
+          console.log(`\n${C.green}+ Tool compression:${C.reset} ${next ? `${C.green}on${C.reset}` : `${C.yellow}off${C.reset}`}\n`);
+        }
+        continue;
+      }
+
+      if (trimmed === '/setup' || trimmed === '/onboard') {
+        try {
+          rl.pause();
+          const { runOnboardingWizard } = await loadOnboarding();
+          const res = await runOnboardingWizard();
+          if (res?.provider) {
+            agent.setProvider(res.provider, res.model);
+          }
+        } catch (err) {
+          console.log(`\n${C.red}x Setup failed: ${err.message}${C.reset}\n`);
+        } finally {
+          rl.resume();
         }
         continue;
       }

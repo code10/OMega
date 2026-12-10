@@ -24,6 +24,21 @@ export interface PersistedSessionPin {
   pinnedAt: number;
 }
 
+export interface PersistedProviderMetric {
+  targetKey: string;
+  calls: number;
+  successes: number;
+  failures: number;
+  ewmaLatencyMs: number | null;
+  ewmaTtftMs: number | null;
+  lastLatencyMs: number | null;
+  lastTtftMs: number | null;
+  lastLatencyAt: number | null;
+  lastTtftAt: number | null;
+  lastSuccessAt: number | null;
+  lastFailureAt: number | null;
+}
+
 const SCHEMA_SQL = `
   PRAGMA busy_timeout = 3000;
   PRAGMA synchronous = NORMAL;
@@ -51,6 +66,21 @@ const SCHEMA_SQL = `
     provider TEXT NOT NULL,
     model TEXT NOT NULL,
     pinned_at INTEGER NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS provider_metrics (
+    target_key TEXT PRIMARY KEY,
+    calls INTEGER NOT NULL,
+    successes INTEGER NOT NULL,
+    failures INTEGER NOT NULL,
+    ewma_latency_ms REAL,
+    ewma_ttft_ms REAL,
+    last_latency_ms REAL,
+    last_ttft_ms REAL,
+    last_latency_at INTEGER,
+    last_ttft_at INTEGER,
+    last_success_at INTEGER,
+    last_failure_at INTEGER
   );
 `;
 
@@ -81,14 +111,38 @@ export class RouterStateDb {
   filePath: string;
   private _memDb: any | null;
   private _schemaReady: boolean;
+  private _pendingBudgetEvents: PersistedBudgetEvent[];
+  private _pendingMetrics: Map<string, PersistedProviderMetric>;
+  private _flushTimer: NodeJS.Timeout | null;
   available: boolean;
 
   constructor(filePath: string) {
     this.filePath = filePath;
     this._memDb = null;
     this._schemaReady = false;
+    this._pendingBudgetEvents = [];
+    this._pendingMetrics = new Map();
+    this._flushTimer = null;
     this.available = false;
     this._init();
+  }
+
+  private _scheduleFlush(): void {
+    if (this._flushTimer) return;
+    this._flushTimer = setTimeout(() => {
+      this._flushTimer = null;
+      this.flush();
+    }, 250);
+    this._flushTimer.unref?.();
+  }
+
+  flush(): void {
+    if (this._flushTimer) {
+      clearTimeout(this._flushTimer);
+      this._flushTimer = null;
+    }
+    this.flushBudgetEvents();
+    this.flushProviderMetrics();
   }
 
   private _init(): void {
@@ -148,10 +202,29 @@ export class RouterStateDb {
   // ── Budget Events ──
 
   insertBudgetEvent(ev: PersistedBudgetEvent): void {
+    if (!this.available && !this._memDb) return;
+    if (this._memDb) {
+      this._writeBudgetEvents([ev]);
+      return;
+    }
+    this._pendingBudgetEvents.push(ev);
+    this._scheduleFlush();
+  }
+
+  flushBudgetEvents(): void {
+    if (this._pendingBudgetEvents.length === 0) return;
+    const batch = this._pendingBudgetEvents.splice(0, this._pendingBudgetEvents.length);
+    this._writeBudgetEvents(batch);
+  }
+
+  private _writeBudgetEvents(batch: PersistedBudgetEvent[]): void {
+    if (batch.length === 0) return;
     try {
       this._withDb((db) => {
-        db.prepare('INSERT INTO budget_events (session_id, at, tokens, cost_usd) VALUES (?, ?, ?, ?)')
-          .run(ev.sessionId, ev.at, ev.tokens, ev.costUsd);
+        const stmt = db.prepare('INSERT INTO budget_events (session_id, at, tokens, cost_usd) VALUES (?, ?, ?, ?)');
+        for (const ev of batch) {
+          stmt.run(ev.sessionId, ev.at, ev.tokens, ev.costUsd);
+        }
       }, true);
     } catch {
       // non-fatal
@@ -159,6 +232,7 @@ export class RouterStateDb {
   }
 
   loadRecentBudgetEvents(sinceMs: number): PersistedBudgetEvent[] {
+    this.flushBudgetEvents();
     try {
       return (
         this._withDb((db) => {
@@ -297,7 +371,106 @@ export class RouterStateDb {
     }
   }
 
+  // ── Provider EWMA Latency / TTFT Metrics ──
+
+  upsertProviderMetric(m: PersistedProviderMetric): void {
+    if (!this.available && !this._memDb) return;
+    if (this._memDb) {
+      this._writeProviderMetrics([m]);
+      return;
+    }
+    this._pendingMetrics.set(m.targetKey, m);
+    this._scheduleFlush();
+  }
+
+  flushProviderMetrics(): void {
+    if (this._pendingMetrics.size === 0) return;
+    const batch = Array.from(this._pendingMetrics.values());
+    this._pendingMetrics.clear();
+    this._writeProviderMetrics(batch);
+  }
+
+  private _writeProviderMetrics(batch: PersistedProviderMetric[]): void {
+    if (batch.length === 0) return;
+    try {
+      this._withDb((db) => {
+        const stmt = db.prepare(
+          `INSERT INTO provider_metrics (
+             target_key, calls, successes, failures,
+             ewma_latency_ms, ewma_ttft_ms, last_latency_ms, last_ttft_ms,
+             last_latency_at, last_ttft_at, last_success_at, last_failure_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(target_key) DO UPDATE SET
+             calls = excluded.calls,
+             successes = excluded.successes,
+             failures = excluded.failures,
+             ewma_latency_ms = excluded.ewma_latency_ms,
+             ewma_ttft_ms = excluded.ewma_ttft_ms,
+             last_latency_ms = excluded.last_latency_ms,
+             last_ttft_ms = excluded.last_ttft_ms,
+             last_latency_at = excluded.last_latency_at,
+             last_ttft_at = excluded.last_ttft_at,
+             last_success_at = excluded.last_success_at,
+             last_failure_at = excluded.last_failure_at`
+        );
+        for (const m of batch) {
+          stmt.run(
+            m.targetKey,
+            m.calls,
+            m.successes,
+            m.failures,
+            m.ewmaLatencyMs,
+            m.ewmaTtftMs,
+            m.lastLatencyMs,
+            m.lastTtftMs,
+            m.lastLatencyAt,
+            m.lastTtftAt,
+            m.lastSuccessAt,
+            m.lastFailureAt
+          );
+        }
+      }, true);
+    } catch {
+      // non-fatal
+    }
+  }
+
+  loadProviderMetrics(): PersistedProviderMetric[] {
+    this.flushProviderMetrics();
+    try {
+      return (
+        this._withDb((db) => {
+          const rows = db
+            .prepare(
+              `SELECT target_key, calls, successes, failures,
+                      ewma_latency_ms, ewma_ttft_ms, last_latency_ms, last_ttft_ms,
+                      last_latency_at, last_ttft_at, last_success_at, last_failure_at
+               FROM provider_metrics`
+            )
+            .all() as Array<Record<string, any>>;
+          return rows.map((r) => ({
+            targetKey: String(r.target_key),
+            calls: Number(r.calls || 0),
+            successes: Number(r.successes || 0),
+            failures: Number(r.failures || 0),
+            ewmaLatencyMs: r.ewma_latency_ms == null ? null : Number(r.ewma_latency_ms),
+            ewmaTtftMs: r.ewma_ttft_ms == null ? null : Number(r.ewma_ttft_ms),
+            lastLatencyMs: r.last_latency_ms == null ? null : Number(r.last_latency_ms),
+            lastTtftMs: r.last_ttft_ms == null ? null : Number(r.last_ttft_ms),
+            lastLatencyAt: r.last_latency_at == null ? null : Number(r.last_latency_at),
+            lastTtftAt: r.last_ttft_at == null ? null : Number(r.last_ttft_at),
+            lastSuccessAt: r.last_success_at == null ? null : Number(r.last_success_at),
+            lastFailureAt: r.last_failure_at == null ? null : Number(r.last_failure_at)
+          }));
+        }, false) || []
+      );
+    } catch {
+      return [];
+    }
+  }
+
   close(): void {
+    this.flush();
     if (!this._memDb) return;
     try {
       this._memDb.close();

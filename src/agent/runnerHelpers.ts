@@ -8,7 +8,7 @@ import type { AgentRunOptions, AgentRunResult, ToolCall } from '../types.js';
 
 export interface ToolExecutionOutcome {
   tc: ToolCall;
-  result: any;
+  result: Record<string, any> & { success?: boolean; error?: string };
   durationMs: number;
   repeated: boolean;
 }

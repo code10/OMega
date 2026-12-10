@@ -444,9 +444,18 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
       };
     });
 
+    const toolCompCfg = agent.config.toolCompression;
+    const toolCompressionEnabled =
+      toolCompCfg === false ? false : (typeof toolCompCfg === 'object' && toolCompCfg !== null ? toolCompCfg.enabled !== false : true);
+
     sendJson(res, 200, {
       success: true,
       enabled: routingCfg.enabled !== false,
+      strategy: routingCfg.strategy || 'priority',
+      sessionStickiness: Boolean(routingCfg.sessionStickiness),
+      outputStyle: agent.config.outputStyle || 'default',
+      toolCompression: toolCompressionEnabled,
+      contextBudget: agent.config.contextBudget || {},
       maxRetries: Number.isFinite(routingCfg.maxRetries) ? routingCfg.maxRetries : 1,
       autoHandoffOnContextLimit: routingCfg.autoHandoffOnContextLimit !== false,
       activeProvider: agent.config.provider,
@@ -459,15 +468,38 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
     return true;
   }
 
-  // POST /api/routing (Update routing.enabled, maxRetries, autoHandoffOnContextLimit)
+  // POST /api/routing (Update routing strategy, stickiness, outputStyle, toolCompression, contextBudget, retries)
   if (pathname === '/api/routing' && req.method === 'POST') {
     const data: Record<string, any> | null = await readJsonBody(req, res);
     if (!data) return true;
 
+    const VALID_STRATEGIES = new Set([
+      'priority', 'latency', 'round_robin', 'round-robin',
+      'fill_first', 'fill-first', 'cost_optimized', 'cost-optimized',
+      'context_optimized', 'context-optimized', 'quota_weighted', 'quota-weighted', 'lkgp'
+    ]);
+    const VALID_STYLES = new Set(['default', 'terse', 'less-code', 'action-first']);
+
     const currentRouting = { ...agent.config.routing };
+    const configPatch: Record<string, any> = {};
+
     if (typeof data.enabled === 'boolean') {
       currentRouting.enabled = data.enabled;
       if (agent.router?.routingConfig) agent.router.routingConfig.enabled = data.enabled;
+    }
+    if (typeof data.strategy === 'string') {
+      const normalized = data.strategy.trim().toLowerCase();
+      if (!VALID_STRATEGIES.has(normalized)) {
+        sendJson(res, 400, { success: false, error: `Invalid strategy '${data.strategy}'` });
+        return true;
+      }
+      const canonical = normalized.replace(/-/g, '_');
+      currentRouting.strategy = canonical;
+      if (agent.router?.routingConfig) agent.router.routingConfig.strategy = canonical;
+    }
+    if (typeof data.sessionStickiness === 'boolean') {
+      currentRouting.sessionStickiness = data.sessionStickiness;
+      if (agent.router?.routingConfig) agent.router.routingConfig.sessionStickiness = data.sessionStickiness;
     }
     if (data.maxRetries !== undefined) {
       const retries = Number(data.maxRetries);
@@ -484,16 +516,51 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
         agent.router.routingConfig.autoHandoffOnContextLimit = data.autoHandoffOnContextLimit;
       }
     }
+    if (typeof data.outputStyle === 'string') {
+      const style = data.outputStyle.trim().toLowerCase();
+      if (!VALID_STYLES.has(style)) {
+        sendJson(res, 400, { success: false, error: `Invalid outputStyle '${data.outputStyle}'. Use: default, terse, less-code, action-first` });
+        return true;
+      }
+      agent.config.outputStyle = style;
+      configPatch.outputStyle = style;
+    }
+    if (typeof data.toolCompression === 'boolean') {
+      const prev = typeof agent.config.toolCompression === 'object' && agent.config.toolCompression !== null
+        ? agent.config.toolCompression
+        : {};
+      agent.config.toolCompression = { ...prev, enabled: data.toolCompression };
+      configPatch.toolCompression = agent.config.toolCompression;
+    } else if (data.toolCompression && typeof data.toolCompression === 'object') {
+      agent.config.toolCompression = {
+        ...(typeof agent.config.toolCompression === 'object' && agent.config.toolCompression !== null ? agent.config.toolCompression : {}),
+        ...data.toolCompression
+      };
+      configPatch.toolCompression = agent.config.toolCompression;
+    }
+    if (data.contextBudget && typeof data.contextBudget === 'object') {
+      agent.config.contextBudget = { ...agent.config.contextBudget, ...data.contextBudget };
+      configPatch.contextBudget = agent.config.contextBudget;
+    }
 
     agent.config.routing = currentRouting;
+    configPatch.routing = currentRouting;
     if (persistConfig) {
       agent._ignoreWatchUntil = Date.now() + 1500;
-      saveConfigPatch({ routing: currentRouting }, agent.config.rootDir);
+      saveConfigPatch(configPatch, agent.config.rootDir);
     }
+
+    const tcVal = agent.config.toolCompression;
+    const tcEnabled = tcVal === false ? false : (typeof tcVal === 'object' && tcVal !== null ? tcVal.enabled !== false : true);
 
     sendJson(res, 200, {
       success: true,
       enabled: currentRouting.enabled !== false,
+      strategy: currentRouting.strategy || 'priority',
+      sessionStickiness: Boolean(currentRouting.sessionStickiness),
+      outputStyle: agent.config.outputStyle || 'default',
+      toolCompression: tcEnabled,
+      contextBudget: agent.config.contextBudget || {},
       maxRetries: currentRouting.maxRetries ?? 1,
       autoHandoffOnContextLimit: currentRouting.autoHandoffOnContextLimit !== false
     });

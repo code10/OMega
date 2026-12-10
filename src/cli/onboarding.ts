@@ -76,8 +76,12 @@ export function needsFirstRunOnboarding(options: {
   globalConfigPath?: string;
   config?: Record<string, any>;
   hasExplicitProviderFlag?: boolean;
+  isTTY?: boolean;
 } = {}): boolean {
   if (options.hasExplicitProviderFlag) return false;
+  if (options.isTTY === false) return false;
+  if (process.env.OMEGA_SKIP_ONBOARDING === '1' || process.env.CI === 'true') return false;
+  if (process.env.OM_PROVIDER && process.env.OM_PROVIDER.trim()) return false;
   const cfgPath = options.globalConfigPath || getDefaultGlobalConfigPath();
   if (fs.existsSync(cfgPath)) return false;
   if (detectConfiguredCloudProviders(options.config).length > 0) return false;

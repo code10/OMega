@@ -355,6 +355,11 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
       apiKey: overrides.embedding?.apiKey || process.env.OM_EMBEDDING_API_KEY || fileConfig.embedding?.apiKey || ''
     },
     llmCompaction: overrides.llmCompaction ?? (process.env.OM_LLM_COMPACTION === 'true' || Boolean(fileConfig.llmCompaction)),
+    outputStyle: (overrides.outputStyle || process.env.OM_OUTPUT_STYLE || fileConfig.outputStyle || 'default') as any,
+    toolCompression: overrides.toolCompression !== undefined ? overrides.toolCompression : fileConfig.toolCompression,
+    contextBudget: (fileConfig.contextBudget || overrides.contextBudget)
+      ? { ...fileConfig.contextBudget, ...overrides.contextBudget }
+      : undefined,
     selfHeal: {
       enabled: false,
       autoCommit: false,

@@ -1,9 +1,27 @@
 import path from 'node:path';
+import type { ChatMessage, OMConfig, ProviderLike } from '../types.js';
 import { estimateMessagesTokens, getModelContextLimit } from '../tokenizer.js';
 import { createLogger } from '../utils/logger.js';
 import { evictDuplicateToolOutputs, resolveToolCompressionConfig } from './toolCompression.js';
 
 const log = createLogger('OMAgent:Compaction');
+
+export interface CompactionAgentLike {
+  config?: Partial<OMConfig>;
+  history: ChatMessage[];
+  provider?: ProviderLike | null;
+  router?: {
+    chat?: (provider: ProviderLike | null | undefined, params: Record<string, unknown>, opts?: Record<string, unknown>) => Promise<Record<string, unknown>>;
+  };
+  memory?: {
+    appendDailyJournal?: (entry: string) => void;
+    saveSession?: (sessionId: string, messages: ChatMessage[], meta?: Record<string, unknown>) => void;
+  };
+  sessionId?: string;
+  lastContextUsage?: Record<string, unknown> | null;
+  emit?: (event: string, payload?: unknown) => boolean;
+  _logActivity?: (type: string, data: Record<string, unknown>) => void;
+}
 
 /**
  * Lossless micro-compaction: replace older `read_file` tool outputs in `history`
@@ -166,11 +184,11 @@ export function getOutputStyleDirective(style?: string): string | null {
  *   Tier 2 (70%): Older tool-output aging (keeps recent turns byte-exact)
  *   Tier 3 (85%): Full history summarization
  */
-export function computeAdaptiveContextBudget(agent: any): AdaptiveContextBudget {
+export function computeAdaptiveContextBudget(agent: CompactionAgentLike): AdaptiveContextBudget {
   const cfg = agent?.config || {};
   const configuredLimit =
     Number(cfg.contextLength || 0) ||
-    Number(cfg.providers?.[cfg.provider]?.contextLength || 0) ||
+    Number((cfg.provider ? cfg.providers?.[cfg.provider]?.contextLength : 0) || 0) ||
     Number(cfg.routing?.contextLimitTokens || 0) ||
     undefined;
   const modelLimit = getModelContextLimit(cfg.provider, cfg.model, configuredLimit);
@@ -310,7 +328,7 @@ function findCompactionSplit(agent: any): { older: any[]; recent: any[]; totalTo
  * Preserves assistant/tool message pairs and supports both `compactionThresholdTokens`
  * and legacy `compactionThresholdChars`.
  */
-export function compactHistoryIfNeeded(agent: any) {
+export function compactHistoryIfNeeded(agent: CompactionAgentLike) {
   evictStaleFileReads(agent.history, agent.config?.workspaceDir);
   if (resolveToolCompressionConfig(agent.config?.toolCompression).dedupCrossTurn) {
     evictDuplicateToolOutputs(agent.history);
@@ -375,7 +393,7 @@ export function compactHistoryIfNeeded(agent: any) {
  * @returns {Promise<{ compacted: boolean, mode?: 'llm' | 'heuristic' }>}
  */
 export async function compactHistory(
-  agent: any,
+  agent: CompactionAgentLike,
   options: { useLLM?: boolean; model?: string } = {}
 ): Promise<{ compacted: boolean; mode?: 'llm' | 'heuristic' }> {
   evictStaleFileReads(agent.history, agent.config?.workspaceDir);
@@ -387,7 +405,7 @@ export async function compactHistory(
     return { compacted: false };
   }
   const { older, recent } = split;
-  const useLLM = options.useLLM ?? Boolean(agent.config.llmCompaction);
+  const useLLM = options.useLLM ?? Boolean(agent.config?.llmCompaction);
 
   if (useLLM && (agent.router?.chat || agent.provider?.chat)) {
     try {
@@ -397,14 +415,14 @@ export async function compactHistory(
       }).join('\n');
 
       const chatParams = {
-        model: options.model || agent.config.model,
+        model: options.model || agent.config?.model,
         systemPrompt: 'Summarize this earlier conversation concisely. Preserve exact file paths, symbol names, key decisions, errors resolved, and pending tasks.',
-        messages: [{ role: 'user', content: transcript.slice(0, 16000) }],
+        messages: [{ role: 'user' as const, content: transcript.slice(0, 16000) }],
         temperature: 0.1
       };
       const res = agent.router?.chat
         ? await agent.router.chat(agent.provider, chatParams)
-        : await agent.provider.chat(chatParams);
+        : await agent.provider!.chat(chatParams);
 
       const summary = String(res?.content || '').trim();
       if (summary) {

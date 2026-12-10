@@ -132,6 +132,23 @@ export class ProviderHealthTracker {
         lastSuccessAt: null
       });
     }
+    for (const pm of this._db.loadProviderMetrics()) {
+      this.providerMetrics.set(pm.targetKey, {
+        calls: pm.calls,
+        successes: pm.successes,
+        failures: pm.failures,
+        ewmaLatencyMs: pm.ewmaLatencyMs,
+        ewmaTtftMs: pm.ewmaTtftMs,
+        lastLatencyMs: pm.lastLatencyMs,
+        lastTtftMs: pm.lastTtftMs,
+        lastLatencyAt: pm.lastLatencyAt,
+        lastTtftAt: pm.lastTtftAt,
+        lastSuccessAt: pm.lastSuccessAt,
+        lastFailureAt: pm.lastFailureAt,
+        openCount: 0,
+        halfOpen: false
+      });
+    }
   }
 
   key(provider: string, model?: string): string {
@@ -549,6 +566,20 @@ export class ProviderHealthTracker {
       m.ewmaTtftMs = m.ewmaTtftMs === null ? ttftMs : Math.round(alpha * ttftMs + (1 - alpha) * m.ewmaTtftMs);
     }
     m.lastSuccessAt = now;
+    this._db?.upsertProviderMetric({
+      targetKey: this.key(provider, model),
+      calls: m.calls,
+      successes: m.successes,
+      failures: m.failures,
+      ewmaLatencyMs: m.ewmaLatencyMs,
+      ewmaTtftMs: m.ewmaTtftMs,
+      lastLatencyMs: m.lastLatencyMs,
+      lastTtftMs: m.lastTtftMs,
+      lastLatencyAt: m.lastLatencyAt,
+      lastTtftAt: m.lastTtftAt,
+      lastSuccessAt: m.lastSuccessAt,
+      lastFailureAt: m.lastFailureAt
+    });
   }
 
   /**

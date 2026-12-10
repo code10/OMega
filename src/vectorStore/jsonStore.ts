@@ -11,6 +11,11 @@ import {
   tokenize
 } from './embeddings.js';
 import { EmbeddingService } from '../embeddingService.js';
+import {
+  isSqliteVectorAvailable,
+  loadDocumentsFromSqlite,
+  saveDocumentsToSqlite
+} from './sqliteBackend.js';
 
 const log = createLogger('VectorStore');
 
@@ -47,6 +52,7 @@ export interface VectorSearchResult {
 
 export class VectorStore {
   storePath: string;
+  storageBackend: 'sqlite' | 'json';
   documents: VectorDocument[];
   _loaded: boolean;
   _saveTimer: NodeJS.Timeout | null;
@@ -58,8 +64,22 @@ export class VectorStore {
   embeddingService: EmbeddingService;
   asyncEmbedder: ((text: string) => Promise<number[]>) | null;
 
-  constructor(storePath: string, options: { embeddingService?: EmbeddingService; asyncEmbedder?: ((text: string) => Promise<number[]>) | null } = {}) {
-    this.storePath = storePath;
+  constructor(
+    storePath: string,
+    options: {
+      embeddingService?: EmbeddingService;
+      asyncEmbedder?: ((text: string) => Promise<number[]>) | null;
+      storageBackend?: 'auto' | 'sqlite' | 'json';
+    } = {}
+  ) {
+    const wantsSqlite =
+      options.storageBackend === 'sqlite' ||
+      (options.storageBackend !== 'json' && /\.(sqlite|sqlite3|db)$/i.test(storePath || ''));
+    this.storageBackend = wantsSqlite && isSqliteVectorAvailable() ? 'sqlite' : 'json';
+    this.storePath =
+      this.storageBackend === 'sqlite' && /\.json$/i.test(storePath || '')
+        ? storePath.replace(/\.json$/i, '.sqlite')
+        : storePath;
     this.documents = [];
     this._loaded = false;
     this._saveTimer = null;
@@ -108,7 +128,39 @@ export class VectorStore {
   _ensureLoaded() {
     if (this._loaded) return;
     this._loaded = true;
-    if (this.storePath && fs.existsSync(this.storePath)) {
+    if (!this.storePath) return;
+
+    if (this.storageBackend === 'sqlite') {
+      if (fs.existsSync(this.storePath)) {
+        try {
+          this.documents = loadDocumentsFromSqlite(this.storePath);
+          this._rebuildIndexes();
+          return;
+        } catch (err: unknown) {
+          log.warn(`Failed to load SQLite vector store at ${this.storePath}: ${getErrorMessage(err)}`);
+          this.documents = [];
+          return;
+        }
+      }
+      // One-time transparent migration from legacy sibling vectors.json
+      const legacyJsonPath = this.storePath.replace(/\.(sqlite|sqlite3|db)$/i, '.json');
+      if (legacyJsonPath !== this.storePath && fs.existsSync(legacyJsonPath)) {
+        try {
+          const raw = JSON.parse(fs.readFileSync(legacyJsonPath, 'utf8'));
+          if (Array.isArray(raw.documents) && raw.documents.length > 0) {
+            this.documents = raw.documents;
+            this._rebuildIndexes();
+            saveDocumentsToSqlite(this.storePath, this.documents);
+          }
+        } catch (err: unknown) {
+          log.warn(`Failed to migrate legacy vector store at ${legacyJsonPath}: ${getErrorMessage(err)}`);
+          this.documents = [];
+        }
+      }
+      return;
+    }
+
+    if (fs.existsSync(this.storePath)) {
       try {
         const raw = JSON.parse(fs.readFileSync(this.storePath, 'utf8'));
         if (Array.isArray(raw.documents)) {
@@ -147,6 +199,10 @@ export class VectorStore {
     }
     this._dirty = false;
     try {
+      if (this.storageBackend === 'sqlite') {
+        saveDocumentsToSqlite(this.storePath, this.documents);
+        return;
+      }
       const dir = path.dirname(this.storePath);
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
@@ -184,6 +240,10 @@ export class VectorStore {
     if (this._closed || !this._dirty || !this.storePath) return;
     this._dirty = false;
     try {
+      if (this.storageBackend === 'sqlite') {
+        saveDocumentsToSqlite(this.storePath, this.documents);
+        return;
+      }
       const dir = path.dirname(this.storePath);
       await fs.promises.mkdir(dir, { recursive: true });
       await fs.promises.writeFile(this.storePath, this._buildPayload(), 'utf8');

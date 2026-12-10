@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { VectorStore } from './vectorStore.js';
+import { isSqliteVectorAvailable } from './vectorStore/sqliteBackend.js';
 import { createLogger } from './utils/logger.js';
 import { recursiveChunkText } from './memory/chunker.js';
 import {
@@ -37,7 +38,7 @@ export class OMMemory {
     this.memoryFile = path.join(this.baseDir, 'MEMORY.md');
     this.dailyDir = path.join(this.baseDir, 'daily');
     this.sessionsDir = path.join(this.baseDir, 'sessions');
-    this.vectorFile = path.join(this.baseDir, 'vectors.json');
+    this.vectorFile = path.join(this.baseDir, isSqliteVectorAvailable() ? 'vectors.sqlite' : 'vectors.json');
     this._longTermCache = null;
     this._writeQueue = Promise.resolve();
     this._closed = false;

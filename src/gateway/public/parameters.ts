@@ -1,3 +1,5 @@
+import { initRoutingControls } from './routingControls.js';
+
 export interface ParametersPanelElements {
   systemPromptInput: HTMLTextAreaElement | null;
   saveSystemPromptBtn: HTMLButtonElement | null;
@@ -8,6 +10,7 @@ export interface ParametersPanelElements {
 
 export function initParametersPanel(elements: ParametersPanelElements) {
   const { systemPromptInput, saveSystemPromptBtn, tempSlider, tempValBadge, onEffortLoaded } = elements;
+  const { loadRoutingControls } = initRoutingControls();
   let savedSystemPromptValue = '';
   let userModifiedTemperature = false;
   let tempSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -219,7 +222,8 @@ export function initParametersPanel(elements: ParametersPanelElements) {
     try {
       const [promptRes, permRes] = await Promise.all([
         fetch('/api/system-prompt'),
-        fetch('/api/permissions')
+        fetch('/api/permissions'),
+        loadRoutingControls()
       ]);
       if (promptRes.ok) {
         const data = await promptRes.json();

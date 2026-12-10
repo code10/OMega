@@ -545,6 +545,45 @@
           </div>
         </div>
 
+        <!-- Routing & Context Controls -->
+        <div class="param-section" id="routingControlsSection">
+          <div class="param-section-title">
+            <span>Routing &amp; Context</span>
+          </div>
+          <div class="perm-toggle-list">
+            <div class="perm-toggle-row perm-select-row" title="Candidate selection strategy for multi-provider routing">
+              <span>Strategy</span>
+              <select id="paramRoutingStrategy" class="param-select" aria-label="Routing strategy">
+                <option value="priority">Priority</option>
+                <option value="latency">Latency</option>
+                <option value="round_robin">Round Robin</option>
+                <option value="fill_first">Fill First (Free)</option>
+                <option value="cost_optimized">Cost Optimized</option>
+                <option value="context_optimized">Context Optimized</option>
+                <option value="quota_weighted">Quota Weighted</option>
+                <option value="lkgp">LKGP (Sticky)</option>
+              </select>
+            </div>
+            <div class="perm-toggle-row perm-select-row" title="Response conciseness preset injected into system prompt">
+              <span>Output Style</span>
+              <select id="paramOutputStyle" class="param-select" aria-label="Output style preset">
+                <option value="default">Default</option>
+                <option value="terse">Terse</option>
+                <option value="less-code">Less Code</option>
+                <option value="action-first">Action First</option>
+              </select>
+            </div>
+            <label class="perm-toggle-row" title="Pin each session to its last successful provider/model to preserve prompt cache hits">
+              <span>Session Stickiness</span>
+              <input type="checkbox" id="paramSessionStickiness" />
+            </label>
+            <label class="perm-toggle-row" title="Compress noisy tool outputs and deduplicate repeated reads across turns">
+              <span>Tool Compression</span>
+              <input type="checkbox" id="paramToolCompression" checked />
+            </label>
+          </div>
+        </div>
+
         <!-- Machine Permissions & Explicit Approval -->
         <div class="param-section" id="machinePermissionsSection">
           <div class="param-section-title">
