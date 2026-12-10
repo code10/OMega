@@ -695,8 +695,6 @@ export function initModels(deps: ModelsDeps) {
       const isCurrent = m.id.toLowerCase() === activeModel;
       const row = document.createElement('div');
       row.className = 'config-row';
-      row.style.cursor = 'pointer';
-      row.title = `Click to load: ${m.id}`;
       row.innerHTML = `
         <span class="config-key" style="color: var(--accent-amber); font-weight: 600;">
           ${escapeHtml(m.id)} ${isCurrent ? '<span style="color:var(--accent-green);">[ACTIVE]</span>' : ''}
@@ -705,7 +703,6 @@ export function initModels(deps: ModelsDeps) {
           ${escapeHtml(m.displayName || m.id)}
         </span>
       `;
-      row.addEventListener('click', () => switchActiveModel(m.provider || 'google', m.id));
       modelsTable.appendChild(row);
     }
   }

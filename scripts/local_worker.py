@@ -25,11 +25,15 @@ STATE: Dict[str, Any] = {
     "model_id": "",
     "device_desc": "cpu",
 }
+CANCEL_LOCK = threading.Lock()
+CANCEL_EVENTS: Dict[str, threading.Event] = {}
+EMIT_LOCK = threading.Lock()
 
 
 def emit(payload: Dict[str, Any]) -> None:
-    sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
-    sys.stdout.flush()
+    with EMIT_LOCK:
+        sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
 
 
 def get_weight_size_gb(model_dir: str) -> float:
@@ -313,9 +317,13 @@ def normalize_messages(raw_messages: List[Dict[str, Any]], compact_for_cpu: bool
     return [sys_msg] + recent
 
 
-def handle_chat(req: Dict[str, Any]) -> None:
+def handle_chat(req: Dict[str, Any], cancel_event: Optional[threading.Event] = None) -> None:
     import torch
-    from transformers import TextIteratorStreamer
+    from transformers import StoppingCriteria, StoppingCriteriaList, TextIteratorStreamer
+
+    class _CancelCriteria(StoppingCriteria):
+        def __call__(self, input_ids: Any, scores: Any, **kwargs: Any) -> bool:
+            return bool(cancel_event is not None and cancel_event.is_set())
 
     req_id = str(req.get("id", ""))
     model_dir = str(req.get("model_dir", ""))
@@ -401,6 +409,7 @@ def handle_chat(req: Dict[str, Any]) -> None:
         "use_cache": True,
         "stop_strings": stop_strings,
         "tokenizer": tokenizer,
+        "stopping_criteria": StoppingCriteriaList([_CancelCriteria()]),
     }
     if gen_defaults.get("eos_token_id") is not None:
         gen_kwargs["eos_token_id"] = gen_defaults["eos_token_id"]
@@ -438,10 +447,14 @@ def handle_chat(req: Dict[str, Any]) -> None:
         t.start()
         chunks: List[str] = []
         for piece in streamer:
+            if cancel_event is not None and cancel_event.is_set():
+                break
             if piece:
                 chunks.append(piece)
                 emit({"id": req_id, "type": "delta", "text": piece})
         t.join()
+        if cancel_event is not None and cancel_event.is_set():
+            return
         if err_holder:
             emit({"id": req_id, "type": "error", "error": err_holder[0]})
             return
@@ -488,6 +501,20 @@ def main() -> None:
         emit({"id": "init", "type": "error", "error": f"Missing Python ML dependencies ({exc}). Install torch & transformers."})
         return
 
+    chat_lock = threading.Lock()
+
+    def _run_chat_job(req_obj: Dict[str, Any], rid: str, ev: threading.Event) -> None:
+        try:
+            with chat_lock:
+                if ev.is_set():
+                    return
+                handle_chat(req_obj, cancel_event=ev)
+        except Exception as exc:
+            emit({"id": rid, "type": "error", "error": str(exc)})
+        finally:
+            with CANCEL_LOCK:
+                CANCEL_EVENTS.pop(rid, None)
+
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:
@@ -499,16 +526,29 @@ def main() -> None:
             cmd = req.get("cmd")
             if cmd == "ping":
                 emit({"id": req_id, "type": "pong", "model": STATE["model_id"], "device": STATE["device_desc"]})
+            elif cmd == "abort":
+                target_id = str(req.get("target_id", ""))
+                with CANCEL_LOCK:
+                    ev = CANCEL_EVENTS.get(target_id)
+                    if ev is not None:
+                        ev.set()
             elif cmd == "shutdown":
+                with CANCEL_LOCK:
+                    for ev in CANCEL_EVENTS.values():
+                        ev.set()
                 emit({"id": req_id, "type": "bye"})
                 break
             elif cmd == "warmup":
                 model_dir = str(req.get("model_dir", ""))
                 model_id = str(req.get("model_id", "local"))
-                load_model(model_dir, model_id, req_id)
+                with chat_lock:
+                    load_model(model_dir, model_id, req_id)
                 emit({"id": req_id, "type": "done", "content": "warmed", "model": model_id, "device": STATE["device_desc"]})
             elif cmd == "chat":
-                handle_chat(req)
+                ev = threading.Event()
+                with CANCEL_LOCK:
+                    CANCEL_EVENTS[req_id] = ev
+                threading.Thread(target=_run_chat_job, args=(req, req_id, ev), daemon=True).start()
             else:
                 emit({"id": req_id, "type": "error", "error": f"Unknown command: {cmd}"})
         except Exception as exc:

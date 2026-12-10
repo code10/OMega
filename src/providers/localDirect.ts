@@ -163,8 +163,14 @@ class StdioSafetensorsWorker {
     temperature?: number;
     maxTokens?: number;
     stream?: boolean;
+    signal?: AbortSignal;
     onDelta?: (text: string) => void;
   }): Promise<ProviderChatResult> {
+    if (params.signal?.aborted) {
+      const err = new Error('The operation was aborted');
+      err.name = 'AbortError';
+      throw err;
+    }
     await this.ensureStarted();
     if (!this.proc || this.proc.killed) {
       throw new Error('Local inference worker is not running.');
@@ -186,9 +192,35 @@ class StdioSafetensorsWorker {
     };
 
     return new Promise<ProviderChatResult>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject, onDelta: params.onDelta });
+      const onAbort = () => {
+        if (!this.pending.has(id)) return;
+        this.pending.delete(id);
+        try {
+          if (this.proc && !this.proc.killed) {
+            this.proc.stdin.write(`${JSON.stringify({ id: `abort_${id}`, cmd: 'abort', target_id: id })}\n`, 'utf8');
+          }
+        } catch {}
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        reject(err);
+      };
+
+      const cleanup = () => {
+        params.signal?.removeEventListener('abort', onAbort);
+      };
+
+      if (params.signal) {
+        params.signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      this.pending.set(id, {
+        resolve: (res) => { cleanup(); resolve(res); },
+        reject: (err) => { cleanup(); reject(err); },
+        onDelta: params.onDelta
+      });
       this.proc!.stdin.write(`${JSON.stringify(payload)}\n`, 'utf8', (err) => {
         if (err) {
+          cleanup();
           this.pending.delete(id);
           reject(err);
         }
@@ -250,14 +282,87 @@ function hasOnnxWeights(dirPath: string): boolean {
 }
 
 /**
+ * Parse lightweight `<tool_call>{"name":"...","args":{...}}</tool_call>` blocks
+ * emitted by local `.safetensors` / ONNX models so local models can invoke OMega tools.
+ */
+export function parseLocalToolCalls(
+  rawText: string
+): { content: string; toolCalls: Array<{ id: string; name: string; args: Record<string, any> }> } {
+  if (!rawText || !rawText.includes('<tool_call>')) {
+    return { content: rawText, toolCalls: [] };
+  }
+  const toolCalls: Array<{ id: string; name: string; args: Record<string, any> }> = [];
+  const cleaned = rawText.replace(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi, (_match, jsonBody: string) => {
+    try {
+      const parsed = JSON.parse(jsonBody.trim());
+      const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
+      if (name) {
+        const rawArgs = parsed.args ?? parsed.arguments ?? {};
+        const args = typeof rawArgs === 'string' ? JSON.parse(rawArgs) : (rawArgs && typeof rawArgs === 'object' ? rawArgs : {});
+        toolCalls.push({
+          id: `local_call_${Date.now().toString(36)}_${toolCalls.length + 1}`,
+          name,
+          args
+        });
+        return '';
+      }
+    } catch {
+      // keep malformed block as text so nothing is silently lost
+    }
+    return _match;
+  });
+  return { content: cleaned.trim(), toolCalls };
+}
+
+function buildLocalMessages(options: ProviderChatOptions): any[] {
+  const out: any[] = [];
+  const sysParts: string[] = [];
+  if (typeof options.systemPrompt === 'string' && options.systemPrompt.trim()) {
+    sysParts.push(options.systemPrompt.trim());
+  }
+  const dynCtx = (options as Record<string, any>).dynamicContext;
+  if (typeof dynCtx === 'string' && dynCtx.trim()) {
+    sysParts.push(`[Dynamic Context]\n${dynCtx.trim()}`);
+  }
+  if (Array.isArray(options.tools) && options.tools.length > 0) {
+    const names = options.tools
+      .map((t: any) => t?.name || t?.function?.name)
+      .filter((n): n is string => typeof n === 'string' && n.length > 0)
+      .slice(0, 20);
+    if (names.length > 0) {
+      sysParts.push(
+        `To call a tool, output <tool_call>{"name":"tool_name","args":{...}}</tool_call>. Available: ${names.join(', ')}.`
+      );
+    }
+  }
+  if (sysParts.length > 0) {
+    out.push({ role: 'system', content: sysParts.join('\n\n') });
+  }
+  for (const m of options.messages || []) {
+    if (!m) continue;
+    if (m.role === 'tool') {
+      out.push({
+        role: 'user',
+        content: `[Tool Result (${m.name || 'tool'})]: ${typeof m.content === 'string' ? m.content : JSON.stringify(m.content ?? '')}`
+      });
+    } else {
+      out.push(m);
+    }
+  }
+  return out;
+}
+
+/**
  * Zero-port, hardware-adaptive direct local model provider.
  * - Runs ONNX local models directly in-process in Node.js via @huggingface/transformers.
  * - Runs .safetensors local models directly via persistent stdio worker (no HTTP ports).
- * - Automatically adapts to whatever PC hardware it runs on (CPU-only, Apple Silicon MPS, or CUDA GPU).
+ * - Supports live token streaming (`onToken`), `AbortSignal` mid-generation cancellation,
+ *   systemPrompt + memory injection, cached model resolution, and `<tool_call>` parsing.
  */
 export class LocalDirectProvider extends BaseProvider {
   config: Record<string, any>;
   private onnxPipelineCache = new Map<string, any>();
+  private resolvedModelCache: { requested: string; id: string; dir: string } | null = null;
 
   constructor(options: ProviderConstructorOptions & Record<string, any> = {}) {
     super({ ...options, name: 'local', model: options.model || 'auto' });
@@ -265,6 +370,15 @@ export class LocalDirectProvider extends BaseProvider {
   }
 
   private async resolveLocalModelDir(): Promise<{ id: string; dir: string }> {
+    const requestedKey = (this.model || '').trim().toLowerCase();
+    if (
+      this.resolvedModelCache &&
+      this.resolvedModelCache.requested === requestedKey &&
+      fs.existsSync(this.resolvedModelCache.dir)
+    ) {
+      return { id: this.resolvedModelCache.id, dir: this.resolvedModelCache.dir };
+    }
+
     const installed = await ModelService.listLocalModels({
       config: this.config,
       includeUnsupported: true
@@ -277,28 +391,35 @@ export class LocalDirectProvider extends BaseProvider {
       );
     }
 
-    const requested = (this.model || '').trim().toLowerCase();
+    const requested = requestedKey;
     const compact = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, '');
+    let chosen: { id: string; dir: string } | null = null;
+
     if (!requested || requested === 'auto' || requested === 'default' || requested === 'local') {
       const lastUsed = String(this.config?.providers?.local?.model || '').trim().toLowerCase();
       if (lastUsed && lastUsed !== 'auto' && lastUsed !== 'default') {
         const lastMatch = diskModels.find((m) => m.id.toLowerCase() === lastUsed || compact(m.id) === compact(lastUsed));
-        if (lastMatch) return { id: lastMatch.id, dir: lastMatch.localPath! };
+        if (lastMatch) chosen = { id: lastMatch.id, dir: lastMatch.localPath! };
       }
-      const best = diskModels.find((m) => m.hardwareFit?.status !== 'unsupported') || diskModels[0];
-      return { id: best.id, dir: best.localPath! };
+      if (!chosen) {
+        const best = diskModels.find((m) => m.hardwareFit?.status !== 'unsupported') || diskModels[0];
+        chosen = { id: best.id, dir: best.localPath! };
+      }
+    } else {
+      const exact = diskModels.find((m) => m.id.toLowerCase() === requested || compact(m.id) === compact(requested));
+      const partial = exact || diskModels.find((m) => compact(m.id).includes(compact(requested)));
+      if (partial) chosen = { id: partial.id, dir: partial.localPath! };
     }
 
-    const exact = diskModels.find((m) => m.id.toLowerCase() === requested || compact(m.id) === compact(requested));
-    if (exact) return { id: exact.id, dir: exact.localPath! };
+    if (!chosen) {
+      throw new Error(
+        `Local model '${this.model}' was not found on this PC. ` +
+        `Installed local models: ${diskModels.map((m) => m.id).join(', ')}`
+      );
+    }
 
-    const partial = diskModels.find((m) => compact(m.id).includes(compact(requested)));
-    if (partial) return { id: partial.id, dir: partial.localPath! };
-
-    throw new Error(
-      `Local model '${this.model}' was not found on this PC. ` +
-      `Installed local models: ${diskModels.map((m) => m.id).join(', ')}`
-    );
+    this.resolvedModelCache = { requested: requestedKey, id: chosen.id, dir: chosen.dir };
+    return chosen;
   }
 
   private async runOnnxInProcess(dir: string, options: ProviderChatOptions): Promise<ProviderChatResult> {
@@ -333,37 +454,40 @@ export class LocalDirectProvider extends BaseProvider {
 
   async chat(options: ProviderChatOptions): Promise<ProviderChatResult> {
     const { id, dir } = await this.resolveLocalModelDir();
+    const messages = buildLocalMessages(options);
+    const onDelta = typeof options.onToken === 'function' ? options.onToken : undefined;
+    let res: ProviderChatResult;
     if (hasOnnxWeights(dir)) {
-      return this.runOnnxInProcess(dir, options);
+      res = await this.runOnnxInProcess(dir, { ...options, messages });
+      if (res.content && onDelta) onDelta(res.content);
+    } else {
+      res = await sharedStdioWorker.chat({
+        modelDir: dir,
+        modelId: id,
+        messages,
+        temperature: options.temperature,
+        maxTokens: options.maxTokens,
+        stream: Boolean(onDelta),
+        signal: options.signal,
+        onDelta
+      });
     }
-    return sharedStdioWorker.chat({
-      modelDir: dir,
-      modelId: id,
-      messages: options.messages || [],
-      temperature: options.temperature,
-      maxTokens: options.maxTokens,
-      stream: false
-    });
+    if (Array.isArray(options.tools) && options.tools.length > 0 && res.content) {
+      const parsed = parseLocalToolCalls(res.content);
+      if (parsed.toolCalls.length > 0) {
+        return { ...res, content: parsed.content, toolCalls: parsed.toolCalls };
+      }
+    }
+    return res;
   }
 
   async chatStream(
     options: ProviderChatOptions,
     callbacks?: { onDelta?: (text: string) => void }
   ): Promise<ProviderChatResult> {
-    const { id, dir } = await this.resolveLocalModelDir();
-    if (hasOnnxWeights(dir)) {
-      const res = await this.runOnnxInProcess(dir, options);
-      if (res.content) callbacks?.onDelta?.(res.content);
-      return res;
-    }
-    return sharedStdioWorker.chat({
-      modelDir: dir,
-      modelId: id,
-      messages: options.messages || [],
-      temperature: options.temperature,
-      maxTokens: options.maxTokens,
-      stream: Boolean(callbacks?.onDelta),
-      onDelta: callbacks?.onDelta
+    return this.chat({
+      ...options,
+      onToken: callbacks?.onDelta || options.onToken
     });
   }
 

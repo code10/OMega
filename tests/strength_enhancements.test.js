@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SkillRegistry } from '../dist/skills/index.js';
 import { isPureConversationalPrompt } from '../dist/agent/runnerHelpers.js';
+import { parseLocalToolCalls } from '../dist/providers/localDirect.js';
 import { OMAgent } from '../dist/agent.js';
 
 function makeTempDir(prefix) {
@@ -101,5 +102,19 @@ describe('Session-Driven Strength Enhancements (Batch read_file, patch_file hint
       await agent.close();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
+  });
+
+  it('4. parseLocalToolCalls extracts <tool_call> JSON blocks for local safetensors/ONNX models', () => {
+    const raw = 'Let me check that file.\n<tool_call>{"name":"read_file","args":{"path":"package.json"}}</tool_call>';
+    const parsed = parseLocalToolCalls(raw);
+    assert.equal(parsed.content, 'Let me check that file.');
+    assert.equal(parsed.toolCalls.length, 1);
+    assert.equal(parsed.toolCalls[0].name, 'read_file');
+    assert.deepEqual(parsed.toolCalls[0].args, { path: 'package.json' });
+
+    // Plain text without tool calls passes through untouched
+    const plain = parseLocalToolCalls('Just a normal answer.');
+    assert.equal(plain.content, 'Just a normal answer.');
+    assert.equal(plain.toolCalls.length, 0);
   });
 });
