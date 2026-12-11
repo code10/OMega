@@ -36,33 +36,41 @@
             </div>
 
             <div class="memory-layout" style="margin-top: 18px;">
-              <div class="memory-card">
-                <div class="memory-header">
-                  <div class="mem-title-grp">
+              <details class="specs-card specs-card-stack specs-collapsible" open>
+                <summary class="specs-card-summary">
+                  <div class="specs-summary-left">
+                    <svg class="specs-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
                     <div>
                       <h4>Long-Term Memory</h4>
-                      <span class="mem-sub">Persistent knowledge</span>
+                      <span class="mem-sub">Persistent knowledge (MEMORY.md)</span>
                     </div>
                   </div>
-                  <button class="btn-sm primary-sm" id="saveMemoryBtn">Save Changes</button>
+                </summary>
+                <div class="specs-collapsible-body">
+                  <div class="audit-toolbar-controls" style="justify-content: flex-end; margin-bottom: 0.75rem;">
+                    <button type="button" class="btn-sm primary-sm" id="saveMemoryBtn">Save Changes</button>
+                  </div>
+                  <textarea id="longTermMemoryEditor" class="memory-editor" spellcheck="false"
+                    aria-label="Long-term memory markdown editor"></textarea>
                 </div>
-                <textarea id="longTermMemoryEditor" class="memory-editor" spellcheck="false"
-                  aria-label="Long-term memory markdown editor"></textarea>
-              </div>
+              </details>
 
-              <div class="memory-card">
-                <div class="memory-header">
-                  <div class="mem-title-grp">
+              <details class="specs-card specs-card-stack specs-collapsible">
+                <summary class="specs-card-summary">
+                  <div class="specs-summary-left">
+                    <svg class="specs-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
                     <div>
                       <h4>Today's Activity Journal</h4>
                       <span class="mem-sub">Chronological ledger of user instructions and actions</span>
                     </div>
                   </div>
+                </summary>
+                <div class="specs-collapsible-body">
+                  <div id="dailyJournalViewer" class="journal-viewer">
+                    <em>No activity logged yet today.</em>
+                  </div>
                 </div>
-                <div id="dailyJournalViewer" class="journal-viewer">
-                  <em>No activity logged yet today.</em>
-                </div>
-              </div>
+              </details>
             </div>
           </div>
         </section>

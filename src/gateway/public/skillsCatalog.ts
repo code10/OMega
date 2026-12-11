@@ -45,8 +45,8 @@ export function initSkillsCatalog(deps: SkillsCatalogDeps) {
   }
 
   function createSkillCardElement(skill: Record<string, any>): HTMLElement {
-    const card = document.createElement('div');
-    card.className = 'skill-card';
+    const card = document.createElement('details');
+    card.className = 'skill-card skill-collapsible';
     card.innerHTML = renderSkillCardHtml(skill as any);
     card.querySelectorAll<HTMLElement>('.ref-pill-btn').forEach((btn) => {
       btn.addEventListener('click', (ev) => {

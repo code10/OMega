@@ -1243,7 +1243,8 @@
 .skills-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 16px;
+  gap: 12px;
+  align-items: start;
 }
 
 .skill-card {
@@ -1254,6 +1255,54 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.skill-card.skill-collapsible {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+  transition: border-color 0.15s ease;
+}
+
+.skill-card.skill-collapsible:hover,
+.skill-card.skill-collapsible[open] {
+  border-color: var(--border-default);
+}
+
+.skill-card-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 14px;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.skill-card-summary::-webkit-details-marker {
+  display: none;
+}
+
+.skill-card-summary-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.skill-card.skill-collapsible[open] .skill-chevron {
+  transform: rotate(90deg);
+  color: var(--accent-primary);
+}
+
+.skill-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px 14px;
+  border-top: 1px solid var(--border-subtle);
+  padding-top: 12px;
 }
 
 .skill-card-top {
@@ -1333,8 +1382,13 @@
    ======================================================== */
 .memory-layout {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 20px;
+  grid-template-columns: 1fr;
+  gap: 14px;
+}
+
+.memory-layout .specs-card-stack {
+  margin-top: 0;
+  margin-bottom: 0;
 }
 
 .memory-card {
@@ -1399,6 +1453,8 @@
 }
 
 .memory-editor {
+  width: 100%;
+  box-sizing: border-box;
   flex: 1;
   min-height: 380px;
   background: var(--bg-base);

@@ -113,14 +113,19 @@ export function renderSkillCardHtml(skill: SkillCardViewModel): string {
   }
 
   return `
-    <div class="skill-card-top">
-      <span class="skill-title"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px;"><polyline points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polyline></svg>${escapeHtml(skill.name)}</span>
+    <summary class="skill-card-summary">
+      <div class="skill-card-summary-left">
+        <svg class="specs-chevron skill-chevron" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+        <span class="skill-title"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-1px;margin-right:5px;"><polyline points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polyline></svg>${escapeHtml(skill.name)}</span>
+      </div>
       <span class="skill-tag ${tagClass}">${tagLabel}</span>
-    </div>
-    <div class="skill-desc">${escapeHtml(skill.description || '')}</div>
-    ${refsHtml}
-    <div class="skill-params">
-      <pre><code>${escapeHtml(JSON.stringify(skill.parameters || {}, null, 2))}</code></pre>
+    </summary>
+    <div class="skill-card-body">
+      <div class="skill-desc">${escapeHtml(skill.description || '')}</div>
+      ${refsHtml}
+      <div class="skill-params">
+        <pre><code>${escapeHtml(JSON.stringify(skill.parameters || {}, null, 2))}</code></pre>
+      </div>
     </div>
   `;
 }
