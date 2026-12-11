@@ -1,4 +1,4 @@
-import { BaseProvider } from './base.js';
+import { BaseProvider, normalizeProviderUsage } from './base.js';
 import { ModelService } from '../modelService.js';
 import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs, parseRateLimitHeaders, type RateLimitHeaderSnapshot } from '../utils/http.js';
 
@@ -231,7 +231,7 @@ export class OpenAIProvider extends BaseProvider {
         }
         toolCalls.push({ id: tc.id, name: tc.name, args: parsedArgs });
       }
-      return { content, toolCalls, usage, ...(rateLimit ? { rateLimit } : {}) };
+      return { content, toolCalls, usage: normalizeProviderUsage(usage), ...(rateLimit ? { rateLimit } : {}) };
     }
 
     const data = await res.json();
@@ -262,7 +262,7 @@ export class OpenAIProvider extends BaseProvider {
     return {
       content: message.content || '',
       toolCalls,
-      usage: data.usage,
+      usage: normalizeProviderUsage(data.usage),
       ...(rateLimit ? { rateLimit } : {})
     };
   }
@@ -397,21 +397,7 @@ export class OpenAIProvider extends BaseProvider {
       throw err;
     }
 
-    const normalizeResponsesUsage = (u: any) => {
-      if (!u) return undefined;
-      const promptTokens = u.input_tokens ?? u.prompt_tokens ?? 0;
-      const completionTokens = u.output_tokens ?? u.completion_tokens ?? 0;
-      const totalTokens = u.total_tokens ?? (promptTokens + completionTokens);
-      return {
-        promptTokens,
-        completionTokens,
-        totalTokens,
-        prompt_tokens: promptTokens,
-        completion_tokens: completionTokens,
-        total_tokens: totalTokens,
-        cached_tokens: u.input_tokens_details?.cached_tokens ?? 0
-      };
-    };
+    const normalizeResponsesUsage = (u: any) => normalizeProviderUsage(u);
 
     if (useStream) {
       let content = '';

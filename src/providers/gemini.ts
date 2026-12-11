@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { BaseProvider } from './base.js';
+import { BaseProvider, normalizeProviderUsage } from './base.js';
 import { ModelService } from '../modelService.js';
 import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs, parseRateLimitHeaders, type RateLimitHeaderSnapshot } from '../utils/http.js';
 
@@ -331,7 +331,7 @@ export class GeminiProvider extends BaseProvider {
         }
       }, { idleTimeoutMs: this.idleTimeoutMs, signal });
 
-      return { content: textContent, toolCalls, rawParts, usage, ...(rateLimit ? { rateLimit } : {}) };
+      return { content: textContent, toolCalls, rawParts, usage: normalizeProviderUsage(usage), ...(rateLimit ? { rateLimit } : {}) };
     }
 
     const data = await okRes.json();
@@ -362,7 +362,7 @@ export class GeminiProvider extends BaseProvider {
       content: textContent,
       toolCalls,
       rawParts,
-      usage: data.usageMetadata,
+      usage: normalizeProviderUsage(data.usageMetadata),
       ...(rateLimit ? { rateLimit } : {})
     };
   }

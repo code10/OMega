@@ -3,8 +3,73 @@ import type {
   ProviderChatOptions,
   ProviderChatResult,
   ProviderConstructorOptions,
-  ProviderLike
+  ProviderLike,
+  TokenUsage
 } from '../types.js';
+
+export interface NormalizedTokenUsage extends TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+  cachedTokens: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cached_tokens: number;
+}
+
+/**
+ * Normalize provider-specific usage payloads (OpenAI Chat/Responses, Anthropic Messages,
+ * Gemini usageMetadata, and LocalDirect worker stats) into a single canonical shape
+ * with backward-compatible snake_case aliases.
+ */
+export function normalizeProviderUsage(raw: unknown): NormalizedTokenUsage | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const u = raw as Record<string, any>;
+  const hasAny =
+    u.promptTokens !== undefined ||
+    u.prompt_tokens !== undefined ||
+    u.input_tokens !== undefined ||
+    u.promptTokenCount !== undefined ||
+    u.completionTokens !== undefined ||
+    u.completion_tokens !== undefined ||
+    u.output_tokens !== undefined ||
+    u.candidatesTokenCount !== undefined ||
+    u.totalTokens !== undefined ||
+    u.total_tokens !== undefined ||
+    u.totalTokenCount !== undefined;
+  if (!hasAny) return undefined;
+
+  const promptTokens = Number(
+    u.promptTokens ?? u.prompt_tokens ?? u.input_tokens ?? u.promptTokenCount ?? 0
+  ) || 0;
+  const completionTokens = Number(
+    u.completionTokens ?? u.completion_tokens ?? u.output_tokens ?? u.candidatesTokenCount ?? 0
+  ) || 0;
+  const totalTokens = Number(
+    u.totalTokens ?? u.total_tokens ?? u.totalTokenCount ?? (promptTokens + completionTokens)
+  ) || (promptTokens + completionTokens);
+  const cachedTokens = Number(
+    u.cachedTokens ??
+    u.cached_tokens ??
+    u.cache_read_input_tokens ??
+    u.cachedContentTokenCount ??
+    u.prompt_tokens_details?.cached_tokens ??
+    u.input_tokens_details?.cached_tokens ??
+    0
+  ) || 0;
+
+  return {
+    promptTokens,
+    completionTokens,
+    totalTokens,
+    cachedTokens,
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: totalTokens,
+    cached_tokens: cachedTokens
+  };
+}
 
 /**
  * Base Model Provider Interface

@@ -3,7 +3,7 @@ import path from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
-import { BaseProvider } from './base.js';
+import { BaseProvider, normalizeProviderUsage } from './base.js';
 import { ModelService } from '../modelService.js';
 import { detectSystemHardware } from '../deviceSpecs.js';
 import type {
@@ -119,7 +119,7 @@ class StdioSafetensorsWorker {
           req.resolve({
             content: String(msg.content || ''),
             toolCalls: [],
-            usage: msg.usage || undefined
+            usage: normalizeProviderUsage(msg.usage)
           });
         } else if (msg.type === 'error') {
           this.pending.delete(String(msg.id));

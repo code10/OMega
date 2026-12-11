@@ -4,6 +4,9 @@ import http from 'node:http';
 import { OpenAIProvider } from '../dist/providers/openai.js';
 import { AnthropicProvider } from '../dist/providers/anthropic.js';
 import { GeminiProvider } from '../dist/providers/gemini.js';
+import { normalizeProviderUsage } from '../dist/providers/base.js';
+import { parseLocalToolCalls } from '../dist/providers/localDirect.js';
+import { MockProvider } from '../dist/providers/mock.js';
 
 function startMockWireServer(handler) {
   return new Promise((resolve) => {
@@ -65,9 +68,11 @@ describe('Provider SSE Wire-Format Golden Contracts (OpenAI, Anthropic, Gemini)'
       assert.equal(result.toolCalls[0].id, 'call_1');
       assert.equal(result.toolCalls[0].name, 'read_file');
       assert.deepEqual(result.toolCalls[0].args, { path: 'README.md' });
-      assert.equal(result.usage?.prompt_tokens ?? result.usage?.promptTokens, 120);
-      assert.equal(result.usage?.completion_tokens ?? result.usage?.completionTokens, 24);
-      assert.equal(result.usage?.prompt_tokens_details?.cached_tokens ?? result.usage?.cached_tokens ?? result.usage?.cachedTokens, 80);
+      assert.equal(result.usage?.promptTokens, 120);
+      assert.equal(result.usage?.completionTokens, 24);
+      assert.equal(result.usage?.totalTokens, 144);
+      assert.equal(result.usage?.cachedTokens, 80);
+      assert.equal(result.usage?.prompt_tokens, 120);
       assert.equal(result.rateLimit?.remainingRequests, 42);
       assert.equal(result.rateLimit?.remainingTokens, 95000);
     } finally {
@@ -114,9 +119,10 @@ describe('Provider SSE Wire-Format Golden Contracts (OpenAI, Anthropic, Gemini)'
       assert.equal(result.toolCalls[0].id, 'toolu_99');
       assert.equal(result.toolCalls[0].name, 'list_dir');
       assert.deepEqual(result.toolCalls[0].args, { path: 'src' });
-      assert.equal(result.usage?.input_tokens ?? result.usage?.prompt_tokens ?? result.usage?.promptTokens, 200);
-      assert.equal(result.usage?.output_tokens ?? result.usage?.completion_tokens ?? result.usage?.completionTokens, 33);
-      assert.equal(result.usage?.cache_read_input_tokens ?? result.usage?.cached_tokens ?? result.usage?.cachedTokens, 150);
+      assert.equal(result.usage?.promptTokens, 200);
+      assert.equal(result.usage?.completionTokens, 33);
+      assert.equal(result.usage?.totalTokens, 233);
+      assert.equal(result.usage?.cachedTokens, 150);
     } finally {
       await srv.close();
     }
@@ -148,9 +154,10 @@ describe('Provider SSE Wire-Format Golden Contracts (OpenAI, Anthropic, Gemini)'
       assert.equal(result.toolCalls.length, 1);
       assert.equal(result.toolCalls[0].name, 'git_status');
       assert.deepEqual(result.toolCalls[0].args, {});
-      assert.equal(result.usage?.prompt_tokens ?? result.usage?.promptTokenCount ?? result.usage?.promptTokens, 90);
-      assert.equal(result.usage?.completion_tokens ?? result.usage?.candidatesTokenCount ?? result.usage?.completionTokens, 18);
-      assert.equal(result.usage?.cached_tokens ?? result.usage?.cachedContentTokenCount ?? result.usage?.cachedTokens, 60);
+      assert.equal(result.usage?.promptTokens, 90);
+      assert.equal(result.usage?.completionTokens, 18);
+      assert.equal(result.usage?.totalTokens, 108);
+      assert.equal(result.usage?.cachedTokens, 60);
     } finally {
       await srv.close();
     }
@@ -193,5 +200,42 @@ describe('Provider SSE Wire-Format Golden Contracts (OpenAI, Anthropic, Gemini)'
     } finally {
       await srv.close();
     }
+  });
+
+  it('5. Enforces uniform usage & tool-call parity across cloud, LocalDirect, and Mock backends', async () => {
+    const shapes = [
+      { prompt_tokens: 100, completion_tokens: 25, total_tokens: 125, prompt_tokens_details: { cached_tokens: 40 } },
+      { input_tokens: 100, output_tokens: 25, cache_read_input_tokens: 40 },
+      { promptTokenCount: 100, candidatesTokenCount: 25, totalTokenCount: 125, cachedContentTokenCount: 40 },
+      { promptTokens: 100, completionTokens: 25, totalTokens: 125, cachedTokens: 40 }
+    ];
+    for (const raw of shapes) {
+      const norm = normalizeProviderUsage(raw);
+      assert.deepEqual(norm, {
+        promptTokens: 100,
+        completionTokens: 25,
+        totalTokens: 125,
+        cachedTokens: 40,
+        prompt_tokens: 100,
+        completion_tokens: 25,
+        total_tokens: 125,
+        cached_tokens: 40
+      });
+    }
+    assert.equal(normalizeProviderUsage(null), undefined);
+    assert.equal(normalizeProviderUsage({}), undefined);
+
+    // LocalDirect <tool_call> parity with cloud toolCalls shape
+    const localParsed = parseLocalToolCalls('Checking file.\n<tool_call>{"name":"read_file","arguments":{"path":"README.md"}}</tool_call>');
+    assert.equal(localParsed.content, 'Checking file.');
+    assert.equal(localParsed.toolCalls.length, 1);
+    assert.equal(localParsed.toolCalls[0].name, 'read_file');
+    assert.deepEqual(localParsed.toolCalls[0].args, { path: 'README.md' });
+
+    // MockProvider satisfies the same { content, toolCalls } contract
+    const mock = new MockProvider({ model: 'mock-turbo' });
+    const mockRes = await mock.chat({ messages: [{ role: 'user', content: 'hello' }] });
+    assert.equal(typeof mockRes.content, 'string');
+    assert.ok(Array.isArray(mockRes.toolCalls));
   });
 });

@@ -1,4 +1,4 @@
-import { BaseProvider } from './base.js';
+import { BaseProvider, normalizeProviderUsage } from './base.js';
 import { ModelService } from '../modelService.js';
 import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs, parseRateLimitHeaders, type RateLimitHeaderSnapshot } from '../utils/http.js';
 
@@ -208,7 +208,7 @@ export class AnthropicProvider extends BaseProvider {
         }
       }, { idleTimeoutMs: this.idleTimeoutMs, signal });
 
-      return { content: textContent, toolCalls, usage, ...(rateLimit ? { rateLimit } : {}) };
+      return { content: textContent, toolCalls, usage: normalizeProviderUsage(usage), ...(rateLimit ? { rateLimit } : {}) };
     }
 
     const data = await res.json();
@@ -230,7 +230,7 @@ export class AnthropicProvider extends BaseProvider {
     return {
       content: textContent,
       toolCalls,
-      usage: data.usage,
+      usage: normalizeProviderUsage(data.usage),
       ...(rateLimit ? { rateLimit } : {})
     };
   }
