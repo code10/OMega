@@ -260,7 +260,14 @@ def _load_draft_model_if_configured(draft_dir: str, hw: Dict[str, Any]) -> Optio
             draft_kwargs["dtype"] = torch.bfloat16 if hw.get("bf16_supported") else torch.float16
         else:
             draft_kwargs["dtype"] = torch.float32
-        draft = AutoModelForCausalLM.from_pretrained(abs_draft, **draft_kwargs)
+        try:
+            draft = AutoModelForCausalLM.from_pretrained(abs_draft, **draft_kwargs)
+        except Exception as exc:
+            if "scaled_dot_product_attention" in str(exc).lower() or "attn_implementation" in str(exc).lower():
+                draft_kwargs["attn_implementation"] = "eager"
+                draft = AutoModelForCausalLM.from_pretrained(abs_draft, **draft_kwargs)
+            else:
+                raise
         if hw["mps"]:
             draft = draft.to("mps")
         draft.eval()
@@ -529,6 +536,24 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
         except Exception:
             pass
 
+    def _from_pretrained_safe(cls: Any, path: str, kwargs: Dict[str, Any]) -> Any:
+        nonlocal device_desc
+        try:
+            return cls.from_pretrained(path, **kwargs)
+        except Exception as exc:
+            msg = str(exc).lower()
+            if kwargs.get("attn_implementation") and (
+                "attn_implementation" in msg
+                or "scaled_dot_product_attention" in msg
+                or "flash_attention" in msg
+                or "does not support an attention implementation" in msg
+            ):
+                fallback_kwargs = dict(kwargs)
+                fallback_kwargs["attn_implementation"] = "eager"
+                device_desc = device_desc.replace(", SDPA", ", eager").replace(", FA2", ", eager")
+                return cls.from_pretrained(path, **fallback_kwargs)
+            raise
+
     model = None
     if is_multimodal:
         for cls_name in ("AutoModelForMultimodalLM", "AutoModelForImageTextToText"):
@@ -537,18 +562,18 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
 
                 cls = getattr(transformers, cls_name, None)
                 if cls is not None:
-                    model = cls.from_pretrained(abs_dir, **load_kwargs)
+                    model = _from_pretrained_safe(cls, abs_dir, load_kwargs)
                     break
             except Exception:
                 model = None
 
     if model is None:
         try:
-            model = AutoModelForCausalLM.from_pretrained(abs_dir, **load_kwargs)
+            model = _from_pretrained_safe(AutoModelForCausalLM, abs_dir, load_kwargs)
         except ValueError:
             from transformers import AutoModelForImageTextToText
 
-            model = AutoModelForImageTextToText.from_pretrained(abs_dir, **load_kwargs)
+            model = _from_pretrained_safe(AutoModelForImageTextToText, abs_dir, load_kwargs)
 
     if use_mps:
         model = model.to("mps")
