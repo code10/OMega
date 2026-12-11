@@ -146,8 +146,7 @@ test('Isolated worktree trigger captures diff and supports 1-click merge & disca
 
 test('Gateway daemon API routes create, run, inspect, and delete triggers', async () => {
   const dir = path.join(TMP_BASE, 'gw_daemon');
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true });
+  setupTempGitRepo(dir);
 
   const token = 'test-daemon-token';
   const gw = await startGateway({
@@ -215,7 +214,8 @@ test('Gateway daemon API routes create, run, inspect, and delete triggers', asyn
     });
     assert.equal(delRes.status, 200);
   } finally {
+    await gw.agent?.close?.();
     gw.server.close();
-    fs.rmSync(TMP_BASE, { recursive: true, force: true });
+    fs.rmSync(TMP_BASE, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });
