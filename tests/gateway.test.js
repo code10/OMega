@@ -9,7 +9,7 @@ const TEST_DIR = path.resolve('./tests/tmp_gateway_test');
 
 test('OM Gateway Server API endpoints', async (t) => {
   const { server, agent, url, authToken } = await startGateway({
-    port: 3099,
+    port: 0,
     host: '127.0.0.1',
     memoryDir: path.join(TEST_DIR, 'memory'),
     workspaceDir: TEST_DIR,
@@ -25,8 +25,8 @@ test('OM Gateway Server API endpoints', async (t) => {
     return rawFetch(target, { ...init, headers });
   };
 
-  t.after(() => {
-    agent.stopWatching();
+  t.after(async () => {
+    await agent.close();
     server.close();
     try {
       fs.rmSync(TEST_DIR, { recursive: true, force: true });

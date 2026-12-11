@@ -189,9 +189,9 @@ function categorizeToolName(name) {
   if (/^(read|write|patch|list|search|move|delete)_file$|^list_dir$|^search_files$/.test(name)) return 'file';
   if (/^(exec_command|terminal_)/.test(name)) return 'shell';
   if (/^(file_outline|go_to_definition|find_references|get_diagnostics|get_workspace_diagnostics|repo_map)$/.test(name)) return 'code';
-  if (/^git_/.test(name)) return 'git';
+  if (name.startsWith('git_')) return 'git';
   if (/^(search_web|fetch_page|http_request)$/.test(name)) return 'web';
-  if (/^browser_/.test(name)) return 'browser';
+  if (name.startsWith('browser_')) return 'browser';
   if (/^(screen_capture|list_windows|desktop_|clipboard_)/.test(name)) return 'desktop';
   if (/^(save|read|search|distill)_memory$|^index_knowledge$/.test(name)) return 'memory';
   if (/^(pdf_|markdown_to_pdf)/.test(name)) return 'docs';

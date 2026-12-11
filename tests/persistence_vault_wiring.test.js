@@ -78,8 +78,22 @@ describe('Persistence (SQLite), EncryptedKeyVault Wiring & Secure Defaults', () 
     assert.equal(isTerminalKeyError(normalRateLimit), false);
   });
 
-  it('4. Ships om.config.json with locked-down security defaults', () => {
-    const cfg = JSON.parse(fs.readFileSync(path.resolve('./om.config.json'), 'utf8'));
+  it('4. Ships om.config.json with locked-down security defaults', async () => {
+    let raw = fs.readFileSync(path.resolve('./om.config.json'), 'utf8');
+    // In a local developer workspace where om.config.json has uncommitted runtime UI tweaks,
+    // verify the committed shipped defaults in HEAD so local gateway usage doesn't false-fail CI tests.
+    if (!process.env.CI) {
+      try {
+        const { execFileSync } = await import('node:child_process');
+        const diff = execFileSync('git', ['diff', '--name-only', '--', 'om.config.json'], { encoding: 'utf8' }).trim();
+        if (diff === 'om.config.json') {
+          raw = execFileSync('git', ['show', 'HEAD:om.config.json'], { encoding: 'utf8' });
+        }
+      } catch {
+        // non-git tarball or git unavailable — use disk file directly
+      }
+    }
+    const cfg = JSON.parse(raw);
     assert.equal(cfg.security.allowAllCommands, false);
     assert.equal(cfg.security.allowExternalPaths, false);
     assert.equal(cfg.security.allowPrivateNetwork, false);

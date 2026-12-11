@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { startGateway } from '../dist/gateway/server.js';
-import { formatMarkdown, formatRelativeDateTime } from '../dist/gateway/public/utils.js';
+import { formatMarkdown, formatRelativeDateTime, formatStreamingMarkdown } from '../dist/gateway/public/utils.js';
+import { highlightCode } from '../dist/gateway/public/syntaxHighlight.js';
 
 const TMP_DIR = path.resolve('./tests/tmp_frontend_integrity');
 
@@ -43,7 +44,14 @@ test('Frontend HTML partials, CSS modules, and DOM IDs integrity', async () => {
       'grantFullMachineBtn',
       'refViewerModal',
       'skillCreatorModal',
-      'routingConfigModal'
+      'routingConfigModal',
+      'paramRoutingStrategy',
+      'paramOutputStyle',
+      'paramSessionStickiness',
+      'paramToolCompression',
+      'scrollToBottomBtn',
+      'longTermMemoryEditor',
+      'dailyJournalViewer'
     ];
     for (const id of requiredIds) {
       assert.ok(html.includes(`id="${id}"`), `Rendered HTML missing #${id}`);
@@ -63,12 +71,22 @@ test('Frontend HTML partials, CSS modules, and DOM IDs integrity', async () => {
       assert.ok(modText.trim().length > 0, `CSS module /${match[1]} is empty`);
     }
 
-    // 3. Verify static DOM IDs referenced via byId(...) or getElementById(...) in app.ts and agents.ts exist in HTML
+    // 3. Verify static DOM IDs referenced via byId(...) or getElementById(...) across ALL modular UI files exist in HTML
     const optionalLegacyIds = new Set([
       'omApprovalContainer'
     ]);
     const htmlIds = new Set([...html.matchAll(/\bid=["']([^"']+)["']/g)].map((m) => m[1]));
-    for (const tsFile of ['src/gateway/public/app.ts', 'src/gateway/public/agents.ts']) {
+    const uiFiles = [
+      'src/gateway/public/app.ts',
+      'src/gateway/public/agents.ts',
+      'src/gateway/public/routingControls.ts',
+      'src/gateway/public/diffDrawer.ts',
+      'src/gateway/public/parameters.ts',
+      'src/gateway/public/skillsCatalog.ts',
+      'src/gateway/public/traceRenderer.ts',
+      'src/gateway/public/models.ts'
+    ];
+    for (const tsFile of uiFiles) {
       const src = fs.readFileSync(path.resolve(tsFile), 'utf8');
       const idRefs = [
         ...src.matchAll(/\bbyId(?:<[^>]+>)?\(\s*['"]([^'"]+)['"]\s*\)/g),
@@ -80,6 +98,7 @@ test('Frontend HTML partials, CSS modules, and DOM IDs integrity', async () => {
       }
     }
   } finally {
+    await gw.agent?.close?.();
     gw.server.close();
     fs.rmSync(TMP_DIR, { recursive: true, force: true });
   }
@@ -129,4 +148,39 @@ test('formatRelativeDateTime distinguishes Today, Yesterday, and older dates', (
   assert.match(formatRelativeDateTime(yesterdayTs, { now }), /^Yesterday, /);
   assert.match(formatRelativeDateTime(olderSameYear, { now }), /^Dec 2, /);
   assert.match(formatRelativeDateTime(olderPrevYear, { now }), /^Nov 20, 2025, /);
+});
+
+test('highlightCode tokenizes JS/TS, Python, JSON, and Diff safely in a single pass without XSS', () => {
+  const tsOut = highlightCode('const x = &quot;return false&quot;; // const comment\nfoo(42);', 'ts');
+  assert.ok(tsOut.includes('<span class="tok-kw">const</span>'));
+  assert.ok(tsOut.includes('<span class="tok-str">&quot;return false&quot;</span>'));
+  assert.ok(tsOut.includes('<span class="tok-com">// const comment</span>'));
+  assert.ok(tsOut.includes('<span class="tok-fn">foo</span>'));
+  assert.ok(tsOut.includes('<span class="tok-num">42</span>'));
+  // Ensure keywords inside strings/comments were NOT double-wrapped
+  assert.ok(!tsOut.includes('<span class="tok-kw">return</span>'));
+
+  const pyOut = highlightCode('def greet(name):\n  # return True\n  return &quot;hi&quot;', 'py');
+  assert.ok(pyOut.includes('<span class="tok-kw">def</span>'));
+  assert.ok(pyOut.includes('<span class="tok-com"># return True</span>'));
+
+  const jsonOut = highlightCode('{ &quot;ok&quot;: true, &quot;count&quot;: 3 }', 'json');
+  assert.ok(jsonOut.includes('<span class="tok-prop">&quot;ok&quot;</span>'));
+  assert.ok(jsonOut.includes('<span class="tok-kw">true</span>'));
+  assert.ok(jsonOut.includes('<span class="tok-num">3</span>'));
+
+  const diffOut = highlightCode('@@ -1,2 +1,2 @@\n-old line\n+new line', 'diff');
+  assert.ok(diffOut.includes('<span class="tok-meta">@@ -1,2 +1,2 @@</span>'));
+  assert.ok(diffOut.includes('<span class="tok-del">-old line</span>'));
+  assert.ok(diffOut.includes('<span class="tok-add">+new line</span>'));
+});
+
+test('formatStreamingMarkdown renders unclosed fenced code blocks with syntax highlighting and XSS escaping', () => {
+  const partial = 'Here is code:\n```ts\nconst safe = "<script>alert(1)</script>";\nreturn safe;';
+  const html = formatStreamingMarkdown(partial);
+  assert.ok(html.includes('class="md-code-block"'));
+  assert.ok(html.includes('class="md-code-lang">ts</span>'));
+  assert.ok(html.includes('data-copy-code'));
+  assert.ok(html.includes('<span class="tok-kw">const</span>'));
+  assert.ok(!html.includes('<script>'), 'Must escape raw script tags inside streaming code blocks');
 });

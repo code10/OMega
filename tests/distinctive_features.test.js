@@ -467,7 +467,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
         messages: [
           { role: 'user', content: 'Analyze the architecture trade-offs and debug this stack trace:\n```js\nTypeError: x is not a function\n```' }
         ],
-        tools: new Array(6).fill({ name: 't' })
+        tools: Array.from({ length: 6 }, () => ({ name: 't' }))
       }),
       'complex'
     );

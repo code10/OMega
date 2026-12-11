@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
-import http from 'node:http';
 import path from 'node:path';
 import { ApprovalManager, extractCommandPrefix, matchesCommandRule } from '../dist/gateway/approvals.js';
 import { OMGitManager } from '../dist/git.js';

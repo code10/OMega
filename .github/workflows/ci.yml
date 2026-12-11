@@ -41,8 +41,8 @@ jobs:
       - name: Lint TypeScript sources (zero warnings)
         run: npm run lint
 
-      - name: Run unit & integration suite
-        run: npm test
+      - name: Run unit & integration suite with coverage gate (70% lines / 60% branches / 74% funcs)
+        run: npm run test:coverage
 
       - name: Run benchmark suite
         run: npm run benchmark
@@ -71,13 +71,17 @@ jobs:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
+        node: [22]
+        include:
+          - os: ubuntu-24.04
+            node: 20
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
           cache: npm
 
       - name: Install dependencies

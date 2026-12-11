@@ -321,7 +321,7 @@ test('OMega Architectural & Security Improvements', async (t) => {
   await t.test('Gateway enforces Bearer auth when configured and isolates X-Session-Id', async () => {
     const gwDir = path.join(TMP_DIR, 'gw_mem');
     const { server, agent, url } = await startGateway({
-      port: 3098,
+      port: 0,
       host: '127.0.0.1',
       memoryDir: gwDir,
       workspaceDir: TMP_DIR,
@@ -329,8 +329,8 @@ test('OMega Architectural & Security Improvements', async (t) => {
       authToken: 'test-secret-token'
     });
 
-    t.after(() => {
-      agent.stopWatching();
+    t.after(async () => {
+      await agent.close();
       server.close();
     });
 
@@ -418,6 +418,7 @@ test('OMega Architectural & Security Improvements', async (t) => {
       routing: {
         enabled: true,
         maxRetries: 0,
+        maxRateLimitWaitMs: 0,
         fallbackChain: [
           { provider: 'mock', model: 'mock-reasoning' },
           { provider: 'vllm', model: 'qwen3.8-27b', allowLocalFallback: true }
@@ -458,13 +459,18 @@ test('OMega Architectural & Security Improvements', async (t) => {
       workspaceDir: TMP_DIR
     });
 
+    let inFlight = 0;
+    let peakInFlight = 0;
     agent.registerSkill({
       name: 'slow_tool',
       description: 'Waits 80ms',
       sideEffectClass: 'read_only',
       parameters: { type: 'object', properties: { label: { type: 'string' } }, required: ['label'] },
       execute: async ({ label }) => {
+        inFlight++;
+        if (inFlight > peakInFlight) peakInFlight = inFlight;
         await new Promise((r) => setTimeout(r, 80));
+        inFlight--;
         return { success: true, label };
       }
     });
@@ -472,9 +478,11 @@ test('OMega Architectural & Security Improvements', async (t) => {
     const t0 = Date.now();
     const res = await agent.run('Run A and B');
     const elapsed = Date.now() - t0;
+    await agent.close();
     assert.equal(res.success, true);
     assert.equal(res.steps[0].toolCalls.length, 2);
-    assert.ok(elapsed < 150, `Expected parallel execution < 150ms, took ${elapsed}ms`);
+    assert.equal(peakInFlight, 2, `Expected both slow_tool calls to execute concurrently, peak in-flight was ${peakInFlight}`);
+    assert.ok(elapsed < 500, `Expected parallel execution well under 500ms, took ${elapsed}ms`);
   });
 
   await t.test('OMMemory supports async writes, recursive chunking, and memory pruning', async () => {
@@ -500,7 +508,7 @@ test('OMega Architectural & Security Improvements', async (t) => {
       source: 'daily/2020-01-01.md',
       metadata: {},
       hash: 'oldhash1',
-      vector: new Array(256).fill(0),
+      vector: Array.from({ length: 256 }, () => 0),
       timestamp: '2020-01-01T00:00:00.000Z'
     });
 

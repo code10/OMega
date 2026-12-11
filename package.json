@@ -27,6 +27,7 @@
     "init": "node bin/om.js init",
     "gateway": "node bin/om.js gateway",
     "test": "npm run build && node --test tests/*.test.js",
+    "test:coverage": "npm run build && node --test --experimental-test-coverage --test-coverage-exclude=\"tests/**\" --test-coverage-lines=70 --test-coverage-branches=60 --test-coverage-functions=74 tests/*.test.js",
     "test:e2e": "npm run build && node tests/e2e_ui.test.mjs",
     "benchmark": "npm run build && node --test tests/benchmark.test.js",
     "benchmark:eval": "npm run build && node scripts/run-benchmark.js",
@@ -34,7 +35,7 @@
     "check:types": "tsc --noEmit && tsc -p tsconfig.public.json --noEmit",
     "docs:check": "node scripts/sync-docs.js --check",
     "docs:sync": "node scripts/sync-docs.js --write",
-    "lint": "oxlint --deny-warnings src",
+    "lint": "oxlint --deny-warnings src tests bin/om.js",
     "format": "prettier --write \"src/**/*.ts\" \"*.md\""
   },
   "keywords": [
