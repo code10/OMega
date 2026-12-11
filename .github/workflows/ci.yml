@@ -138,7 +138,7 @@ jobs:
           OM_SSH_TEST_PORT: "2222"
           OM_SSH_TEST_KEY: ~/.ssh/om_ci_ed25519
           OM_SSH_TEST_WORKDIR: /tmp
-        run: node --test tests/remote_integration.test.js
+        run: node scripts/run-tests.mjs tests/remote_integration.test.js
 
       - name: Cleanup SSH test container
         if: always()
