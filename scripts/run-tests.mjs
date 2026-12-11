@@ -65,6 +65,8 @@ for (const [k, v] of Object.entries(process.env)) {
 cleanEnv.TZ = 'UTC';
 cleanEnv.LANG = 'C.UTF-8';
 cleanEnv.OMEGA_SKIP_ONBOARDING = '1';
+cleanEnv.OM_PROVIDER = 'mock';
+cleanEnv.OM_MODEL = 'mock-turbo';
 cleanEnv.OM_CONFIG_PATH = path.join(sterileHome, 'config.json');
 cleanEnv.OMEGA_KEY_VAULT_PATH = path.join(sterileHome, 'keys.enc.json');
 
