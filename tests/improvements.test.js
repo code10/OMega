@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { OMAgent } from '../dist/agent.js';
 import { HarnessRuntime } from '../dist/runtime.js';
@@ -11,7 +12,7 @@ import { MCPClient } from '../dist/mcp/client.js';
 import { ModelRouter } from '../dist/providers/router.js';
 import { buildSandboxedCommand } from '../dist/skills/sandbox.js';
 
-const TMP_DIR = path.resolve('./tests/tmp_improvements_test');
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'om-improvements-test-'));
 
 test('OMega Architectural & Security Improvements', async (t) => {
   fs.mkdirSync(TMP_DIR, { recursive: true });

@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { startGateway } from '../dist/gateway/server.js';
 import { hashToken, signJwtHs256 } from '../dist/gateway/auth.js';
 import { TenantManager } from '../dist/gateway/tenantManager.js';
 
-const TMP_DIR = path.resolve('./tests/tmp_multiuser_auth');
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'om-multiuser-auth-'));
 
 test('Multi-User Auth, RBAC, and Per-Tenant Storage Isolation', async (t) => {
   fs.mkdirSync(TMP_DIR, { recursive: true });

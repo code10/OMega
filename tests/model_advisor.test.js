@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -280,8 +281,7 @@ test('buildLocalRecommendationReport returns curated recommendations and practic
 });
 
 test('Gateway GET /api/models/recommend and CLI `om recommend --json` work end-to-end', async () => {
-  const tmpDir = path.resolve('./tests/tmp_model_advisor');
-  fs.mkdirSync(tmpDir, { recursive: true });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-model-advisor-'));
   const gw = await startGateway({
     port: 0,
     host: '127.0.0.1',
@@ -312,8 +312,9 @@ test('Gateway GET /api/models/recommend and CLI `om recommend --json` work end-t
     const badPullData = await badPull.json();
     assert.equal(badPullData.success, false);
   } finally {
+    await gw.agent?.close?.();
     gw.server.close();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 
   const { stdout } = await execFileAsync(process.execPath, ['bin/om.js', 'recommend', '--json'], {
@@ -326,8 +327,7 @@ test('Gateway GET /api/models/recommend and CLI `om recommend --json` work end-t
 });
 
 test('In-chat /recommend and om recommend slash commands run locally with 0 LLM steps', async () => {
-  const tmpDir = path.resolve('./tests/tmp_slash_recommend');
-  fs.mkdirSync(tmpDir, { recursive: true });
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'om-slash-recommend-'));
   const agent = new OMAgent({
     provider: 'mock',
     model: 'mock-turbo',

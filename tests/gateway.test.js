@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { startGateway } from '../dist/gateway/server.js';
 import { saveConfigPatch } from '../dist/config.js';
 
-const TEST_DIR = path.resolve('./tests/tmp_gateway_test');
+const TEST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'om-gateway-test-'));
 
 test('OM Gateway Server API endpoints', async (t) => {
   const { server, agent, url, authToken } = await startGateway({

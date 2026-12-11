@@ -158,10 +158,16 @@ export class RouterStateDb {
       }
       // Lazily create directory/file on first write; only initialize schema now if file already exists
       if (fs.existsSync(this.filePath)) {
+        if (fs.statSync(this.filePath).isDirectory()) {
+          this.available = false;
+          return;
+        }
+        this.available = true;
         this._withDb((db) => {
           db.exec(SCHEMA_SQL);
           this._schemaReady = true;
         });
+        return;
       }
       this.available = true;
     } catch {

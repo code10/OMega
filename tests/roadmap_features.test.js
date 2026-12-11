@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { ApprovalManager, extractCommandPrefix, matchesCommandRule } from '../dist/gateway/approvals.js';
 import { OMGitManager } from '../dist/git.js';
@@ -79,9 +80,7 @@ test('ApprovalManager scopes Always Allow for exec_command to commandPrefix', as
 });
 
 test('OMGitManager links node_modules into worktree and includes untracked files in diff summary', () => {
-  const tmpRepo = path.resolve('./tests/tmp_worktree_features');
-  fs.rmSync(tmpRepo, { recursive: true, force: true });
-  fs.mkdirSync(tmpRepo, { recursive: true });
+  const tmpRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'om-worktree-features-'));
 
   try {
     execFileSync('git', ['init'], { cwd: tmpRepo });

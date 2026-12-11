@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execSync } from 'node:child_process';
 import { OMDaemon } from '../dist/daemon.js';
 import { startGateway } from '../dist/gateway/server.js';
 
-const TMP_BASE = path.resolve('./tests/tmp_daemon_last_mile');
+const TMP_BASE = fs.mkdtempSync(path.join(os.tmpdir(), 'om-daemon-last-mile-'));
 
 function setupTempGitRepo(dir) {
   fs.rmSync(dir, { recursive: true, force: true });

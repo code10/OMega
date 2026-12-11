@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   OMAgent,
@@ -9,7 +10,7 @@ import {
   runInitCommand
 } from '../dist/index.js';
 
-const BENCH_DIR = path.resolve('./tests/tmp_benchmark_suite');
+const BENCH_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'om-benchmark-suite-'));
 
 test('OMega Autonomous Evaluation & Benchmark Suite', async (t) => {
   if (!fs.existsSync(BENCH_DIR)) {

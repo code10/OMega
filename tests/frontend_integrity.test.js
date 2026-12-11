@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { startGateway } from '../dist/gateway/server.js';
 import { formatMarkdown, formatRelativeDateTime, formatStreamingMarkdown } from '../dist/gateway/public/utils.js';
 import { highlightCode } from '../dist/gateway/public/syntaxHighlight.js';
 
-const TMP_DIR = path.resolve('./tests/tmp_frontend_integrity');
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'om-frontend-integrity-'));
 
 test('Frontend HTML partials, CSS modules, and DOM IDs integrity', async () => {
   fs.mkdirSync(TMP_DIR, { recursive: true });

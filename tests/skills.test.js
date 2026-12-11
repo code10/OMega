@@ -1,11 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { SkillRegistry } from '../dist/skills/index.js';
 import { OMMemory } from '../dist/memory.js';
 
-const TEST_DIR = path.resolve('./tests/tmp_test_env');
+const TEST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'om-skills-test-'));
 const TEST_MEMORY_DIR = path.join(TEST_DIR, 'memory');
 
 test('SkillRegistry built-in skills and execution', async (t) => {
@@ -15,6 +16,10 @@ test('SkillRegistry built-in skills and execution', async (t) => {
 
   const registry = new SkillRegistry();
   const memory = new OMMemory(TEST_MEMORY_DIR);
+  t.after(async () => {
+    await memory.close();
+    try { fs.rmSync(TEST_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
+  });
   const context = {
     config: { workspaceDir: TEST_DIR },
     memory

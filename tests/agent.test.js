@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { OMAgent } from '../dist/agent.js';
 
-const TEST_DIR = path.resolve('./tests/tmp_agent_test');
+const TEST_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'om-agent-test-'));
 
 test('OMAgent initialization, dynamic skills, and execution loop', async (t) => {
   const agent = new OMAgent({
@@ -15,6 +16,10 @@ test('OMAgent initialization, dynamic skills, and execution loop', async (t) => 
   });
 
   await agent.init();
+  t.after(async () => {
+    await agent.close();
+    try { fs.rmSync(TEST_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }); } catch {}
+  });
 
   await t.test('Loads custom skills from ./skills directory including SKILL.md workflows', async () => {
     assert.equal(agent.skills.has('calculate'), false);

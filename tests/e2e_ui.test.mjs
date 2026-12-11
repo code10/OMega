@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { startGateway } from '../dist/gateway/server.js';
 
-const TMP_DIR = path.resolve('./tests/tmp_e2e_ui');
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'om-e2e-ui-'));
 
 async function runE2E() {
   fs.mkdirSync(TMP_DIR, { recursive: true });
