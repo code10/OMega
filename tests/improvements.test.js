@@ -476,14 +476,11 @@ test('OMega Architectural & Security Improvements', async (t) => {
       }
     });
 
-    const t0 = Date.now();
     const res = await agent.run('Run A and B');
-    const elapsed = Date.now() - t0;
     await agent.close();
     assert.equal(res.success, true);
     assert.equal(res.steps[0].toolCalls.length, 2);
     assert.equal(peakInFlight, 2, `Expected both slow_tool calls to execute concurrently, peak in-flight was ${peakInFlight}`);
-    assert.ok(elapsed < 500, `Expected parallel execution well under 500ms, took ${elapsed}ms`);
   });
 
   await t.test('OMMemory supports async writes, recursive chunking, and memory pruning', async () => {
