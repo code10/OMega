@@ -358,9 +358,10 @@ export class ModelService {
                 return await ModelService.listOpenAIModels({ apiKey: openAiKey, onlyGenerative: true });
               }
               return [
-                { id: 'gpt-4o', name: 'gpt-4o', displayName: 'GPT-4o', description: 'High-intelligence flagship OpenAI cloud model', supportedGenerationMethods: ['generateContent', 'chat'], provider: 'openai', target: 'cloud', canGenerate: true },
-                { id: 'gpt-4o-mini', name: 'gpt-4o-mini', displayName: 'GPT-4o Mini', description: 'Fast, lightweight intelligence for everyday tasks', supportedGenerationMethods: ['generateContent', 'chat'], provider: 'openai', target: 'cloud', canGenerate: true },
-                { id: 'o3-mini', name: 'o3-mini', displayName: 'o3-mini', description: 'High-speed reasoning model for coding and STEM', supportedGenerationMethods: ['generateContent', 'chat'], provider: 'openai', target: 'cloud', canGenerate: true }
+                { id: 'gpt-5', name: 'gpt-5', displayName: 'GPT-5', description: 'Flagship OpenAI reasoning & coding model', supportedGenerationMethods: ['generateContent', 'chat'], provider: 'openai', target: 'cloud', canGenerate: true },
+                { id: 'gpt-5-mini', name: 'gpt-5-mini', displayName: 'GPT-5 Mini', description: 'Fast, cost-efficient OpenAI model', supportedGenerationMethods: ['generateContent', 'chat'], provider: 'openai', target: 'cloud', canGenerate: true },
+                { id: 'gpt-4.1', name: 'gpt-4.1', displayName: 'GPT-4.1', description: '1M-context coding & instruction-following model', supportedGenerationMethods: ['generateContent', 'chat'], provider: 'openai', target: 'cloud', canGenerate: true },
+                { id: 'o4-mini', name: 'o4-mini', displayName: 'o4-mini', description: 'High-speed reasoning model for coding and STEM', supportedGenerationMethods: ['generateContent', 'chat'], provider: 'openai', target: 'cloud', canGenerate: true }
               ];
             } catch {
               return [];
@@ -372,8 +373,9 @@ export class ModelService {
               return await ModelService.listAnthropicModels({ apiKey: anthropicKey });
             } catch {
               return [
-                { id: 'claude-3-5-sonnet-20241022', name: 'claude-3-5-sonnet-20241022', displayName: 'Claude 3.5 Sonnet', description: 'Flagship reasoning and coding model by Anthropic', supportedGenerationMethods: ['generateContent'], provider: 'anthropic', target: 'cloud', canGenerate: true },
-                { id: 'claude-3-5-haiku-20241022', name: 'claude-3-5-haiku-20241022', displayName: 'Claude 3.5 Haiku', description: 'Fastest Claude model for rapid iteration', supportedGenerationMethods: ['generateContent'], provider: 'anthropic', target: 'cloud', canGenerate: true }
+                { id: 'claude-sonnet-4-6', name: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', description: 'Flagship balanced reasoning and coding model by Anthropic', supportedGenerationMethods: ['generateContent'], provider: 'anthropic', target: 'cloud', canGenerate: true },
+                { id: 'claude-opus-4-6', name: 'claude-opus-4-6', displayName: 'Claude Opus 4.6', description: 'Frontier deep-reasoning model by Anthropic', supportedGenerationMethods: ['generateContent'], provider: 'anthropic', target: 'cloud', canGenerate: true },
+                { id: 'claude-haiku-4-5', name: 'claude-haiku-4-5', displayName: 'Claude Haiku 4.5', description: 'Fast, low-latency Claude model for rapid iteration', supportedGenerationMethods: ['generateContent'], provider: 'anthropic', target: 'cloud', canGenerate: true }
               ];
             }
           })(),

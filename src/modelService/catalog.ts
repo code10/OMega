@@ -59,9 +59,8 @@ const COMPAT_SPECS: Record<
     apiKeyEnvs: ['KIMI_API_KEY', 'MOONSHOT_API_KEY'],
     baseUrlEnvs: ['KIMI_BASE_URL', 'MOONSHOT_BASE_URL'],
     fallback: [
-      { id: 'kimi-k2-0711-preview', displayName: 'Kimi K2', description: 'Flagship agentic & coding model by Moonshot AI' },
-      { id: 'kimi-latest', displayName: 'Kimi Latest', description: 'Latest auto-routed Kimi model by Moonshot AI' },
-      { id: 'moonshot-v1-128k', displayName: 'Moonshot v1 128K', description: 'Long-context Moonshot AI model' }
+      { id: 'kimi-k2.5', displayName: 'Kimi K2.5', description: 'Flagship agentic & coding model by Moonshot AI' },
+      { id: 'kimi-latest', displayName: 'Kimi Latest', description: 'Latest auto-routed Kimi model by Moonshot AI' }
     ]
   },
   qwen: {
@@ -71,9 +70,8 @@ const COMPAT_SPECS: Record<
     fallback: [
       { id: 'qwen-max', displayName: 'Qwen Max', description: 'Flagship Alibaba Cloud Qwen model' },
       { id: 'qwen-plus', displayName: 'Qwen Plus', description: 'Balanced high-performance Qwen model' },
-      { id: 'qwen-turbo', displayName: 'Qwen Turbo', description: 'Fast, low-latency Qwen model' },
       { id: 'qwq-plus', displayName: 'QwQ Plus (Reasoning)', description: 'Deep reasoning Qwen model' },
-      { id: 'qwen-coder-plus', displayName: 'Qwen Coder Plus', description: 'Specialized code generation Qwen model' }
+      { id: 'qwen3-coder-plus', displayName: 'Qwen3 Coder Plus', description: 'Specialized code generation Qwen3 model' }
     ]
   },
   glm: {
@@ -91,8 +89,8 @@ const COMPAT_SPECS: Record<
     apiKeyEnvs: ['HF_TOKEN', 'HUGGINGFACE_API_KEY', 'HUGGINGFACEHUB_API_TOKEN'],
     baseUrlEnvs: ['HF_BASE_URL', 'HUGGINGFACE_BASE_URL'],
     fallback: [
-      { id: 'google/gemma-3-4b-it', displayName: 'Gemma 3 4B IT (HF Router)', description: 'Google Gemma 3 4B instruction-tuned via Hugging Face Inference Router' },
-      { id: 'Qwen/Qwen2.5-72B-Instruct', displayName: 'Qwen 2.5 72B Instruct (HF Router)', description: 'Qwen 2.5 72B via Hugging Face Inference Router' },
+      { id: 'google/gemma-4-e4b-it', displayName: 'Gemma 4 E4B IT (HF Router)', description: 'Google Gemma 4 instruction-tuned via Hugging Face Inference Router' },
+      { id: 'Qwen/Qwen3-Coder-480B-A35B-Instruct', displayName: 'Qwen3 Coder 480B (HF Router)', description: 'Qwen3 Coder flagship via Hugging Face Inference Router' },
       { id: 'meta-llama/Llama-3.3-70B-Instruct', displayName: 'Llama 3.3 70B Instruct (HF Router)', description: 'Meta Llama 3.3 70B via Hugging Face Inference Router' },
       { id: 'deepseek-ai/DeepSeek-R1', displayName: 'DeepSeek R1 (HF Router)', description: 'DeepSeek R1 reasoning model via Hugging Face Inference Router' }
     ]
@@ -147,19 +145,17 @@ export async function listGeminiModels({
   } while (pageToken);
 
   const priorityList = [
-    'gemini-3.5-flash',
-    'gemini-3.5-flash-lite',
-    'gemini-3.6-flash',
     'gemini-3.8-flash',
     'gemini-3.7-flash',
+    'gemini-3.6-flash',
+    'gemini-3.5-flash',
+    'gemini-3.5-flash-lite',
     'gemini-flash-latest',
     'gemini-flash-lite-latest',
     'gemini-pro-latest',
-    'gemini-3.1-flash-lite',
-    'gemini-3.1-pro-preview',
-    'gemini-3.1-pro-preview-customtools',
-    'gemini-3-flash-preview',
-    'gemini-4-argon'
+    'gemini-4-hydrogen',
+    'gemini-4-carbon',
+    'gemini-4-neon'
   ];
 
   return allModels
@@ -188,10 +184,13 @@ export async function listGeminiModels({
       const id = m.id.toLowerCase();
       const desc = (m.description || '').toLowerCase();
       const disp = (m.displayName || '').toLowerCase();
-      if (/^(?:models\/)?(?:gemini-[12]\.|gemma|lyria|aqa|deep-research-pro-preview-12-2025)/i.test(m.name)) {
+      if (/^(?:models\/)?(?:gemini-[12]\.|gemini-3\.0|gemini-3\.1|gemini-3-flash-preview|gemini-4-argon$|gemini-omni-1\.1|gemma|lyria|aqa|deep-research|antigravity-preview)/i.test(m.name)) {
         return false;
       }
       if (
+        id === 'gemini-4-argon' ||
+        id.startsWith('antigravity-preview') ||
+        id.startsWith('deep-research') ||
         id.includes('tts') ||
         id.includes('transcribe') ||
         id.includes('embedding') ||
@@ -200,6 +199,8 @@ export async function listGeminiModels({
         id.includes('image') ||
         id.includes('banana') ||
         desc.includes('deprecated') ||
+        desc.includes('discontinued') ||
+        desc.includes('no longer available') ||
         desc.includes('rerouted') ||
         disp.includes('tts') ||
         disp.includes('transcribe') ||
@@ -250,13 +251,18 @@ export async function listOpenAIModels({
   const list: any[] = data.data || [];
   return list
     .map((m: any): ModelCatalogEntry => {
+      const id = String(m.id || '');
+      const isLegacyOpenAI =
+        provider === 'openai' &&
+        (/^(gpt-3\.5|gpt-4(?!\.1|o)|o1-preview|o1-mini|babbage|davinci|curie|ada)/i.test(id) ||
+          /realtime|audio|transcribe|tts|whisper|embedding|moderation|dall-e|search-preview/i.test(id));
       const isChat = provider !== 'openai'
-        ? !/embedding|rerank|tts|whisper|audio|image/i.test(m.id)
-        : (m.id.startsWith('gpt-') || m.id.startsWith('o1') || m.id.startsWith('o3') || m.id.startsWith('chatgpt'));
+        ? !/embedding|rerank|tts|whisper|audio|image/i.test(id)
+        : !isLegacyOpenAI && /^(gpt-5|gpt-4\.1|gpt-4o|o3|o4|codex)/i.test(id);
       return {
-        id: m.id,
-        name: m.id,
-        displayName: m.id,
+        id,
+        name: id,
+        displayName: id,
         description: `${provider} model owned by ${m.owned_by || provider}`,
         supportedGenerationMethods: isChat ? ['generateContent', 'chat'] : ['embed'],
         canGenerate: isChat,
@@ -289,24 +295,26 @@ export async function listAnthropicModels({
     if (res.ok) {
       const data: any = await res.json();
       if (Array.isArray(data.data) && data.data.length > 0) {
-        return data.data.map((m: any): ModelCatalogEntry => ({
-          id: m.id,
-          name: m.id,
-          displayName: m.display_name || m.id,
-          description: m.description || 'Anthropic Claude model',
-          supportedGenerationMethods: ['generateContent'],
-          canGenerate: true,
-          provider: 'anthropic',
-          target: 'cloud'
-        }));
+        return data.data
+          .filter((m: any) => !/^claude-(?:2|instant|3-(?:opus|sonnet|haiku)-2024)/i.test(String(m.id || '')))
+          .map((m: any): ModelCatalogEntry => ({
+            id: m.id,
+            name: m.id,
+            displayName: m.display_name || m.id,
+            description: m.description || 'Anthropic Claude model',
+            supportedGenerationMethods: ['generateContent'],
+            canGenerate: true,
+            provider: 'anthropic',
+            target: 'cloud'
+          }));
       }
     }
   } catch {}
 
   const known = [
-    { id: 'claude-3-5-sonnet-20241022', displayName: 'Claude 3.5 Sonnet', description: 'Most intelligent model for reasoning and coding' },
-    { id: 'claude-3-5-haiku-20241022', displayName: 'Claude 3.5 Haiku', description: 'Fastest, most cost-effective Claude model' },
-    { id: 'claude-3-opus-20240229', displayName: 'Claude 3 Opus', description: 'Powerful model for highly complex tasks' }
+    { id: 'claude-sonnet-4-6', displayName: 'Claude Sonnet 4.6', description: 'Flagship balanced reasoning and coding model by Anthropic' },
+    { id: 'claude-opus-4-6', displayName: 'Claude Opus 4.6', description: 'Frontier deep-reasoning model by Anthropic' },
+    { id: 'claude-haiku-4-5', displayName: 'Claude Haiku 4.5', description: 'Fast, low-latency Claude model for rapid iteration' }
   ];
   return known.map((m) => ({
     ...m,

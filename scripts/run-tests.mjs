@@ -18,9 +18,16 @@ const rawArgs = process.argv.slice(2);
 const enableCoverage = rawArgs.includes('--coverage');
 const forwardedArgs = rawArgs.filter((a) => a !== '--coverage');
 
-// Allow explicit test files (`node scripts/run-tests.mjs tests/foo.test.js`), defaulting to all unit/integration tests
+// Allow explicit test files (`node scripts/run-tests.mjs tests/foo.test.js`), defaulting to all unit/integration tests.
+// Expand `tests/*.test.js` explicitly so Node 20 (which does not auto-expand globs in `node --test`) works identically to Node 22+.
 const hasExplicitTestFiles = forwardedArgs.some((a) => !a.startsWith('-'));
-const testTargets = hasExplicitTestFiles ? [] : ['tests/*.test.js'];
+const testTargets = hasExplicitTestFiles
+  ? []
+  : fs
+      .readdirSync(path.resolve('tests'))
+      .filter((f) => f.endsWith('.test.js'))
+      .sort()
+      .map((f) => path.join('tests', f));
 
 const sterileHome = fs.mkdtempSync(path.join(os.tmpdir(), 'om-hermetic-test-'));
 
