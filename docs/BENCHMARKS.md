@@ -96,3 +96,17 @@ node scripts/run-swebench.js \
 
 > **Observed live failure modes (fixed):** (1) Both GLM failures hit the old hardcoded 90s timeout before calling `patch_file` (`--timeout` now defaults to 120s and is configurable); (2) OpenAI returned HTTP 429 `"You have no credits remaining"`, now classified as a terminal key error so dead keys quarantine immediately instead of retrying.
 <!-- LIVE_SWEBENCH_SCORECARD_END -->
+
+<!-- LOCAL_THROUGHPUT_SCORECARD_START -->
+## Local Inference Throughput Scorecard (`scripts/local_worker.py`)
+
+Reproducible hardware throughput measurements generated directly by `npm run benchmark:local -- --write`:
+
+| Date | Host / Hardware | Model & Backend | Load Time | Turn-1 Cold TTFT | Turn-2 KV-Cache TTFT | KV Speedup | Decode Speed | Batch (2x) Throughput |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| 2026-12-11 | Intel(R) Core(TM) i7-4770 CPU @ 3.40GHz (4C/8T, CPU-only) | `gemma-3-4b-it` (CPU (4 physical cores, SDPA)) | 46.1s | 19888ms | 28390ms (0 cached) | **0.70x** | **1.61 tok/s** | 0.18 tok/s (34256ms) |
+| _Pending_ | NVIDIA CUDA GPU (RTX 30/40/50 / A100) | Safetensors (FA2/SDPA + bf16/NF4) or GGUF | — | — | — | — | — | Run `npm run benchmark:local -- --write` |
+| _Pending_ | Apple Silicon (M1–M4) | `mlx-lm` Metal or Metal GGUF | — | — | — | — | — | Run `npm run benchmark:local -- --write` |
+
+> **How to add your hardware row:** Run `npm run benchmark:local -- --write` (or `--model-dir=/path/to/model --write`).
+<!-- LOCAL_THROUGHPUT_SCORECARD_END -->

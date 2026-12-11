@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { BaseProvider, normalizeProviderUsage } from './base.js';
@@ -46,9 +46,11 @@ class StdioSafetensorsWorker {
           'python'
         ];
     for (const c of candidates) {
-      if (c === 'python' || c === 'python3' || fs.existsSync(c)) {
-        return c;
-      }
+      if (c !== 'python' && c !== 'python3' && !fs.existsSync(c)) continue;
+      try {
+        const probe = spawnSync(c, ['-c', 'import sys'], { stdio: 'ignore', timeout: 3000, windowsHide: true });
+        if (probe.status === 0) return c;
+      } catch {}
     }
     return 'python';
   }
@@ -160,6 +162,8 @@ class StdioSafetensorsWorker {
     modelDir: string;
     modelId: string;
     messages: any[];
+    sessionId?: string;
+    draftModelDir?: string;
     temperature?: number;
     maxTokens?: number;
     stream?: boolean;
@@ -180,7 +184,7 @@ class StdioSafetensorsWorker {
       role: m?.role || 'user',
       content: typeof m?.content === 'string' ? m.content.slice(0, 64000) : m?.content
     }));
-    const payload = {
+    const payload: Record<string, any> = {
       id,
       cmd: 'chat',
       model_dir: params.modelDir,
@@ -190,6 +194,8 @@ class StdioSafetensorsWorker {
       max_tokens: params.maxTokens ?? 512,
       stream: Boolean(params.stream)
     };
+    if (params.sessionId) payload.session_id = params.sessionId;
+    if (params.draftModelDir) payload.draft_model_dir = params.draftModelDir;
 
     return new Promise<ProviderChatResult>((resolve, reject) => {
       const onAbort = () => {
@@ -465,6 +471,8 @@ export class LocalDirectProvider extends BaseProvider {
         modelDir: dir,
         modelId: id,
         messages,
+        sessionId: (options as any).sessionId || (options as any).session_id,
+        draftModelDir: (options as any).draftModelDir || process.env.OM_LOCAL_DRAFT_MODEL,
         temperature: options.temperature,
         maxTokens: options.maxTokens,
         stream: Boolean(onDelta),

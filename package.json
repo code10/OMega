@@ -32,6 +32,7 @@
     "benchmark": "npm run build && node scripts/run-tests.mjs tests/benchmark.test.js",
     "benchmark:eval": "npm run build && node scripts/run-benchmark.js",
     "benchmark:swebench": "npm run build && node scripts/run-swebench.js",
+    "benchmark:local": "npm run build && node scripts/bench-local.mjs",
     "check:types": "tsc --noEmit && tsc -p tsconfig.public.json --noEmit",
     "docs:check": "node scripts/sync-docs.js --check",
     "docs:sync": "node scripts/sync-docs.js --write",
