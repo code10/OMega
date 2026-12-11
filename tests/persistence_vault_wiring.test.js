@@ -13,11 +13,22 @@ function makeTempDir(prefix) {
 }
 
 describe('Persistence (SQLite), EncryptedKeyVault Wiring & Secure Defaults', () => {
-  it('1. Persists rolling budgets, terminal key quarantines, and session pins across ModelRouter restarts', () => {
+  it('1. Persists rolling budgets, terminal key quarantines, and session pins across ModelRouter restarts', (t) => {
     const tmp = makeTempDir('om-sqlite-');
     const dbPath = path.join(tmp, 'router-state.sqlite');
     try {
       const r1 = new ModelRouter({ stateDbPath: dbPath });
+      const [major, minor] = process.versions.node.split('.').map(Number);
+      const expectsSqlite = major > 22 || (major === 22 && minor >= 5);
+      if (!expectsSqlite && !r1.stateDb?.available) {
+        // Node 20 graceful fallback: in-memory tracking must still work cleanly without crashing
+        const now = Date.now();
+        r1.budgetLedger.recordUsage('alice', 4000, 0.75, now);
+        assert.equal(r1.budgetLedger.checkBudget('alice', { maxHourlyCostUsd: 0.50 }, now + 1000).exceeded, true);
+        r1.close();
+        t.skip('node:sqlite requires Node >= 22.5 (verified graceful in-memory fallback)');
+        return;
+      }
       assert.equal(r1.stateDb?.available, true);
 
       const now = Date.now();
