@@ -5,6 +5,28 @@
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./surfaces": {
+      "types": "./dist/surfaces/index.d.ts",
+      "import": "./dist/surfaces/index.js"
+    },
+    "./gateway": {
+      "types": "./dist/gateway/server.d.ts",
+      "import": "./dist/gateway/server.js"
+    },
+    "./desktop": {
+      "types": "./dist/skills/desktop.d.ts",
+      "import": "./dist/skills/desktop.js"
+    },
+    "./local-worker": {
+      "types": "./dist/providers/localDirect.d.ts",
+      "import": "./dist/providers/localDirect.js"
+    }
+  },
   "bin": {
     "omega-harness": "bin/om.js",
     "OMega": "bin/om.js",

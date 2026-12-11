@@ -103,11 +103,25 @@ export function parseSkillMarkdown(content: string, defaultName = 'workflow-skil
   };
 }
 
+export interface SkillRegistryOptions {
+  skipBuiltIns?: boolean;
+  /** Toggle optional built-in surfaces (defaults to enabled for backward compatibility). */
+  optionalSurfaces?: {
+    desktop?: boolean;
+    browser?: boolean;
+  };
+}
+
 export class SkillRegistry {
   skills: Map<string, SkillDefinition<any>>;
+  private optionalSurfaces: { desktop: boolean; browser: boolean };
 
-  constructor(options: { skipBuiltIns?: boolean } = {}) {
+  constructor(options: SkillRegistryOptions = {}) {
     this.skills = new Map();
+    this.optionalSurfaces = {
+      desktop: options.optionalSurfaces?.desktop !== false,
+      browser: options.optionalSurfaces?.browser !== false
+    };
     if (!options.skipBuiltIns) {
       this.registerBuiltIns();
     }
@@ -139,9 +153,9 @@ export class SkillRegistry {
       ...subagentSkills,
       ...gitSkills,
       ...codeIntelSkills,
-      ...browserSkills,
+      ...(this.optionalSurfaces.browser ? browserSkills : []),
       ...terminalSkills,
-      ...desktopSkills,
+      ...(this.optionalSurfaces.desktop ? desktopSkills : []),
       ...clipboardSkills,
       ...documentSkills
     ]) {

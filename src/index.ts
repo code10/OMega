@@ -102,6 +102,15 @@ export { AgentManager } from './gateway/agentManager.js';
 export { LocalExecutionBackend, defaultLocalExecutionBackend, getExecutionBackend } from './execution/backend.js';
 export { DockerExecutionBackend, SSHExecutionBackend, RemoteShellExecutionBackend, createExecutionBackend } from './execution/remote.js';
 export { TerminalSessionManager, defaultTerminalManager } from './skills/terminal.js';
+export {
+  OPTIONAL_SURFACES,
+  listOptionalSurfaces,
+  isOptionalSurfaceAvailable,
+  loadGatewaySurface,
+  loadDesktopAutomationSurface,
+  loadLocalPythonWorkerSurface
+} from './surfaces/index.js';
+export type { OptionalSurfaceId, OptionalSurfaceDescriptor } from './surfaces/index.js';
 export { OMAuditLedger, estimateCostUsd, DEFAULT_MODEL_PRICING_PER_1M } from './audit.js';
 export type {
   AuditEventType,

@@ -20,6 +20,8 @@ import {
   type PhaseClassificationContext
 } from './router/classifiers.js';
 import { executeHedgedChat } from './router/hedging.js';
+import { resolveDefaultModelForProvider, tryPrePrimaryRoutes, type PreRouteHost } from './router/preRoutes.js';
+import { executeFailoverChain, sleepWithSignal, waitAndResumeRateLimit, type FailoverHost } from './router/failover.js';
 
 export { SessionBudgetLedger, ProviderHealthTracker, CandidateSelector };
 export type { BudgetPolicy, LatencyMetricMode, ProviderHealthMetrics };
@@ -629,31 +631,7 @@ export class ModelRouter {
   }
 
   getDefaultModelForProvider(providerName: string) {
-    const p = (providerName || '').toLowerCase();
-    const defaults: Record<string, string> = {
-      gemini: this.config.providers?.gemini?.model || 'gemini-3.5-flash',
-      openai: this.config.providers?.openai?.model || 'gpt-5-mini-2025-08-07',
-      anthropic: this.config.providers?.anthropic?.model || 'claude-fable-5-2',
-      deepseek: this.config.providers?.deepseek?.model || 'deepseek-chat',
-      kimi: this.config.providers?.kimi?.model || 'kimi-k2-0711-preview',
-      moonshot: this.config.providers?.kimi?.model || 'kimi-k2-0711-preview',
-      qwen: this.config.providers?.qwen?.model || 'qwen-plus',
-      dashscope: this.config.providers?.qwen?.model || 'qwen-plus',
-      glm: this.config.providers?.glm?.model || 'glm-4.5-flash',
-      zhipu: this.config.providers?.glm?.model || 'glm-4.5-flash',
-      openrouter: this.config.providers?.openrouter?.model || 'openrouter/free',
-      groq: this.config.providers?.groq?.model || 'llama-3.3-70b-versatile',
-      cerebras: this.config.providers?.cerebras?.model || 'llama-3.3-70b',
-      mistral: this.config.providers?.mistral?.model || 'mistral-small-latest',
-      sambanova: this.config.providers?.sambanova?.model || 'Meta-Llama-3.3-70B-Instruct',
-      github: this.config.providers?.github?.model || 'gpt-4o-mini',
-      'github-models': this.config.providers?.github?.model || 'gpt-4o-mini',
-      local: this.config.providers?.local?.model || 'auto',
-      lmstudio: this.config.providers?.lmstudio?.model || 'local-model',
-      vllm: this.config.providers?.vllm?.model || 'default',
-      mock: this.config.providers?.mock?.model || 'mock-reasoning'
-    };
-    return defaults[p] || 'default';
+    return resolveDefaultModelForProvider(this.config, providerName);
   }
 
   /**
@@ -702,163 +680,24 @@ export class ModelRouter {
       throw abortErr;
     }
 
-    // 0. Per-session budget guardrails (token & cost ceiling)
-    const budget = options.budget || this.routingConfig.budget;
-    if (budget) {
-      const check = this.budgetLedger.checkBudget(options.sessionId, budget);
-      if (check.exceeded) {
-        if (budget.fallbackToLocal && !isLocal && budget.localTarget) {
-          const localTarget = budget.localTarget;
-          const localProv = this._getOrCreateProvider(localTarget);
-          this.onEvent('route_decision', {
-            reason: 'budget_exceeded_local_fallback',
-            fromProvider: primaryName,
-            toProvider: localTarget.provider,
-            toModel: localTarget.model
-          });
-          const res = await localProv.chat(chatParams);
-          return { ...res, routedProvider: localTarget.provider, routedModel: localTarget.model, routedProviderInstance: localProv, fallbackUsed: true };
-        }
-        const budgetErr: Error & { code?: string } = new Error(
-          check.overCost
-            ? `Session cost budget exceeded ($${check.estimatedCostUsd.toFixed(4)} >= $${budget.maxSessionCostUsd})`
-            : `Session token budget exceeded (${check.totalTokens} >= ${budget.maxSessionTokens})`
-        );
-        budgetErr.code = 'BUDGET_EXCEEDED';
-        throw budgetErr;
-      }
-    }
-
-    // 0b. Complexity-aware hybrid routing (optional; supports custom classifier callback)
-    const complexityCfg = options.complexityRouting || this.routingConfig.complexityRouting;
-    if (complexityCfg?.enabled) {
-      const complexity = typeof complexityCfg.classifier === 'function'
-        ? await complexityCfg.classifier(chatParams)
-        : (await this.systemOne?.classifyComplexity?.(chatParams)) || ModelRouter.classifyComplexity(chatParams);
-      if (complexity === 'simple' && !isLocal && complexityCfg.simpleToLocal && complexityCfg.localTarget) {
-        const target = complexityCfg.localTarget;
-        const localProv = this.providerFactory({ ...this.config, ...target });
-        this.stats.complexityRoutes++;
-        this.onEvent('route_decision', { complexity, fromProvider: primaryName, toProvider: target.provider, toModel: target.model });
-        const res = await localProv.chat(chatParams);
-        return { ...res, routedProvider: target.provider, routedModel: target.model, fallbackUsed: false, complexityRouted: true };
-      }
-      if (complexity === 'complex' && isLocal && complexityCfg.complexToCloud && complexityCfg.cloudTarget && this.canUseCandidate(complexityCfg.cloudTarget)) {
-        const target = complexityCfg.cloudTarget;
-        const cloudProv = this.providerFactory({ ...this.config, ...target });
-        let adaptedTools = chatParams.tools;
-        if (options.getToolsForProvider) adaptedTools = options.getToolsForProvider(target.provider);
-        this.stats.complexityRoutes++;
-        this.onEvent('route_decision', { complexity, fromProvider: primaryName, toProvider: target.provider, toModel: target.model });
-        const res = await cloudProv.chat({ ...chatParams, tools: adaptedTools });
-        this._recordUsage(options.sessionId, target.provider, target.model, res.usage);
-        return { ...res, routedProvider: target.provider, routedModel: target.model, routedProviderInstance: cloudProv, fallbackUsed: false, complexityRouted: true };
-      }
-    }
-
-    // 0b-2. Phase-based model routing (explore / plan / edit / verify / synthesize)
-    const phaseTarget = options.phase ? this.resolvePhaseTarget(options.phase as ExecutionPhase) : null;
-    if (phaseTarget) {
-      let adaptedTools = chatParams.tools;
-      if (options.getToolsForProvider && phaseTarget.provider !== primaryName) {
-        adaptedTools = options.getToolsForProvider(phaseTarget.provider);
-      }
-      const phaseParams = {
-        ...chatParams,
-        tools: adaptedTools,
-        ...(phaseTarget.effort ? { effort: phaseTarget.effort } : {})
-      };
-      this.onEvent('route_decision', {
-        reason: 'phase_route',
-        phase: options.phase,
-        fromProvider: primaryName,
-        toProvider: phaseTarget.provider,
-        toModel: phaseTarget.model,
-        effort: phaseTarget.effort
-      });
-      try {
-        const res = await phaseTarget.providerInstance.chat(phaseParams);
-        this._recordUsage(options.sessionId, phaseTarget.provider, phaseTarget.model, res.usage);
-        return {
-          ...res,
-          routedProvider: phaseTarget.provider,
-          routedModel: phaseTarget.model,
-          routedProviderInstance: phaseTarget.providerInstance,
-          fallbackUsed: false,
-          phaseRouted: options.phase
-        };
-      } catch (phaseErr: any) {
-        if (phaseErr?.name === 'AbortError' || chatParams.signal?.aborted) throw phaseErr;
-        // Fall through cleanly to normal primary/fallback routing on phase-target error
-      }
-    }
-
-    // 0c. Hardware-aware VRAM / RAM / Thermal routing for local inference
-    const hwCfg = options.hardwareRouting || this.routingConfig.hardwareRouting;
-    if (hwCfg?.enabled && isLocal) {
-      const ttlMs = Number(hwCfg.cacheTtlMs ?? 5000);
-      const specs = await this._getHardwareSnapshot(options, ttlMs);
-      const gpus = Array.isArray(specs?.gpus) ? specs.gpus : [];
-      const freeVramList = gpus
-        .map((g) => (typeof g.vramFreeMb === 'number' ? g.vramFreeMb : g.vramTotalMb > 0 && typeof g.vramUsedMb === 'number' ? Math.max(0, g.vramTotalMb - g.vramUsedMb) : null))
-        .filter((v): v is number => typeof v === 'number');
-      const freeVramMb = freeVramList.length > 0 ? Math.max(...freeVramList) : null;
-      const freeRamMb = Math.round(Number(specs?.ram?.freeGb ?? 0) * 1024);
-      const maxTempC = gpus.length > 0 ? Math.max(...gpus.map((g) => Number(g.temperatureC ?? 0))) : 0;
-
-      const minFreeVramMb = Number(hwCfg.minFreeVramMb ?? 1536);
-      const minFreeRamMb = Number(hwCfg.minFreeRamMb ?? 1024);
-      const maxTempLimit = Number(hwCfg.maxTempC ?? 88);
-
-      let hardwareReason: string | null = null;
-      if (minFreeVramMb > 0 && freeVramMb !== null && freeVramMb < minFreeVramMb) {
-        hardwareReason = `hardware_vram_pressure (${freeVramMb}MB < ${minFreeVramMb}MB)`;
-      } else if (minFreeRamMb > 0 && freeRamMb > 0 && freeRamMb < minFreeRamMb) {
-        hardwareReason = `hardware_ram_pressure (${freeRamMb}MB < ${minFreeRamMb}MB)`;
-      } else if (maxTempLimit > 0 && maxTempC >= maxTempLimit) {
-        hardwareReason = `hardware_thermal_pressure (${maxTempC}C >= ${maxTempLimit}C)`;
-      }
-
-      if (hardwareReason) {
-        const cloudTarget =
-          hwCfg.cloudTarget && this.canUseCandidate(hwCfg.cloudTarget)
-            ? hwCfg.cloudTarget
-            : hwCfg.autoCloudFallback !== false
-              ? this._findUsableCloudFallback()
-              : null;
-        const target = cloudTarget || hwCfg.localFallbackTarget || null;
-
-        if (target) {
-          const targetProv = target.providerInstance || this.providerFactory({ ...this.config, ...target });
-          let adaptedTools = chatParams.tools;
-          if (options.getToolsForProvider && target.provider) {
-            adaptedTools = options.getToolsForProvider(target.provider);
-          }
-          this.stats.hardwareRoutes++;
-          this.onEvent('route_decision', {
-            reason: hardwareReason,
-            fromProvider: primaryName,
-            fromModel: primaryModel,
-            toProvider: target.provider,
-            toModel: target.model,
-            freeVramMb,
-            freeRamMb,
-            maxTempC
-          });
-          const res = await targetProv.chat({ ...chatParams, tools: adaptedTools });
-          this._recordUsage(options.sessionId, target.provider, target.model, res.usage);
-          return {
-            ...res,
-            routedProvider: target.provider,
-            routedModel: target.model,
-            routedProviderInstance: targetProv,
-            fallbackUsed: true,
-            hardwareRouted: true,
-            hardwareReason
-          };
-        }
-      }
-    }
+    // 0. Pre-primary routes: budget guardrails, complexity routing, phase routing, hardware routing
+    const preRouteHost: PreRouteHost = {
+      config: this.config,
+      routingConfig: this.routingConfig,
+      stats: this.stats,
+      budgetLedger: this.budgetLedger,
+      systemOne: this.systemOne,
+      providerFactory: this.providerFactory,
+      onEvent: this.onEvent,
+      canUseCandidate: (c) => this.canUseCandidate(c),
+      getOrCreateProvider: (t) => this._getOrCreateProvider(t),
+      resolvePhaseTarget: (p) => this.resolvePhaseTarget(p),
+      getHardwareSnapshot: (o, ttl) => this._getHardwareSnapshot(o, ttl),
+      findUsableCloudFallback: () => this._findUsableCloudFallback(),
+      recordUsage: (sid, p, m, u) => this._recordUsage(sid, p, m, u)
+    };
+    const preRouted = await tryPrePrimaryRoutes(preRouteHost, primaryName, primaryModel, chatParams, options);
+    if (preRouted) return preRouted;
 
     // 1. Proactive Context Limit Handoff: only tokenize when local auto-handoff is active
     if (
@@ -1106,195 +945,36 @@ export class ModelRouter {
     return this._executeFailover(activePrimary, effectiveChatParams, lastError, reasonType, options);
   }
 
-  async _sleepWithSignal(ms: number, signal?: AbortSignal) {
-    if (ms <= 0) return;
-    if (signal?.aborted) {
-      const err = new Error('The operation was aborted');
-      err.name = 'AbortError';
-      throw err;
-    }
-    await new Promise<void>((resolve, reject) => {
-      const onAbort = () => {
-        clearTimeout(timer);
-        const err = new Error('The operation was aborted');
-        err.name = 'AbortError';
-        reject(err);
-      };
-      const timer = setTimeout(() => {
-        signal?.removeEventListener('abort', onAbort);
-        resolve();
-      }, ms);
-      signal?.addEventListener('abort', onAbort, { once: true });
-    });
-  }
-
-  async _waitAndResumeRateLimit(primaryProvider: any, chatParams: Record<string, any>, primaryError: any, options: Record<string, any> = {}) {
-    const primaryName = primaryProvider.name || this.config.provider || 'unknown';
-    const primaryModel = primaryProvider.model || this.config.model || 'default';
-    const maxWaitMs = Number(options.maxRateLimitWaitMs ?? this.routingConfig.maxRateLimitWaitMs ?? 65000);
-    if (options.waitOnRateLimit === false || maxWaitMs <= 0) {
-      throw primaryError;
-    }
-
-    const key = this._cooldownKey(primaryName, primaryModel);
-    const until = this.cooldowns.get(key);
-    const rawWait = until ? Math.max(0, until - Date.now()) : Number(primaryError?.retryAfterMs || this.routingConfig.rateLimitCooldownMs || 15000);
-    const waitMs = Math.min(Math.max(rawWait, 250), maxWaitMs);
-
-    this.stats.retries++;
-    this.onEvent('retry', {
-      attempt: 1,
-      maxRetries: 1,
-      provider: primaryName,
-      model: primaryModel,
-      reason: `Rate limit reached — waiting ${Math.ceil(waitMs / 1000)}s to resume`,
-      waitMs,
-      timestamp: new Date().toISOString()
-    });
-
-    await this._sleepWithSignal(waitMs, chatParams.signal);
-    this.cooldowns.delete(key);
-
-    const { response, ttftMs, latencyMs } = await this._invokeWithTelemetry(
-      primaryProvider,
-      primaryName,
-      primaryModel,
-      chatParams
-    );
-    this.recordSuccess(primaryName, primaryModel);
-    this._recordUsage(options.sessionId, primaryName, primaryModel, response.usage);
+  private _getFailoverHost(): FailoverHost {
     return {
-      ...response,
-      routedProvider: primaryProvider.name || primaryName,
-      routedModel: primaryProvider.model || primaryModel,
-      routedProviderInstance: primaryProvider,
-      fallbackUsed: false,
-      rateLimitWaitedMs: waitMs,
-      ttftMs,
-      latencyMs
+      config: this.config,
+      routingConfig: this.routingConfig,
+      stats: this.stats,
+      health: this.health,
+      selector: this.selector,
+      cooldowns: this.cooldowns,
+      onEvent: this.onEvent,
+      cooldownKey: (p, m) => this._cooldownKey(p, m),
+      getFallbackCandidates: (p, m, o) => this.getFallbackCandidates(p, m, o),
+      getOrCreateProvider: (c) => this._getOrCreateProvider(c),
+      resolveKeyId: (inst, c) => this._resolveKeyId(inst, c),
+      invokeWithTelemetry: (prov, p, m, params) => this._invokeWithTelemetry(prov, p, m, params),
+      recordSuccess: (p, m) => this.recordSuccess(p, m),
+      recordUsage: (sid, p, m, u) => this._recordUsage(sid, p, m, u),
+      handleScopedFailure: (p, m, k, err, c) => this._handleScopedFailure(p, m || 'default', k, err, c)
     };
   }
 
+  async _sleepWithSignal(ms: number, signal?: AbortSignal) {
+    return sleepWithSignal(ms, signal);
+  }
+
+  async _waitAndResumeRateLimit(primaryProvider: any, chatParams: Record<string, any>, primaryError: any, options: Record<string, any> = {}) {
+    return waitAndResumeRateLimit(this._getFailoverHost(), primaryProvider, chatParams, primaryError, options);
+  }
+
   async _executeFailover(primaryProvider: any, chatParams: Record<string, any>, primaryError: any, reasonType: string, options: Record<string, any> = {}) {
-    const primaryName = primaryProvider.name || this.config.provider || 'unknown';
-    const primaryModel = primaryProvider.model || this.config.model || 'default';
-    const metricMode: LatencyMetricMode = typeof chatParams.onToken === 'function' ? 'streaming' : 'non_streaming';
-    const candidates = this.getFallbackCandidates(primaryName, primaryModel, {
-      mode: metricMode,
-      sessionId: options.sessionId
-    });
-
-    if (candidates.length === 0) {
-      if (reasonType.includes('rate_limit')) {
-        return this._waitAndResumeRateLimit(primaryProvider, chatParams, primaryError, options);
-      }
-      throw primaryError;
-    }
-
-    const errors = [`${primaryName}/${primaryModel}: ${primaryError.message}`];
-
-    for (const candidate of candidates) {
-      try {
-        const targetProvider = this._getOrCreateProvider(candidate);
-
-        // Reformat tools if switching between provider families (e.g. vLLM/OpenAI -> Gemini/Anthropic)
-        let adaptedTools = chatParams.tools;
-        if (options.getToolsForProvider && typeof options.getToolsForProvider === 'function') {
-          adaptedTools = options.getToolsForProvider(candidate.provider);
-        }
-
-        const fallbackEvent = {
-          fromProvider: primaryName,
-          fromModel: primaryModel,
-          toProvider: candidate.provider,
-          toModel: candidate.model,
-          reasonType,
-          reason: primaryError.message,
-          timestamp: new Date().toISOString()
-        };
-
-        this.stats.fallbacks++;
-        if (reasonType.includes('context')) {
-          this.stats.contextHandoffs++;
-        }
-        if (reasonType.includes('rate_limit')) {
-          this.stats.rateLimitFallbacks++;
-        }
-        this.stats.history.push(fallbackEvent);
-        if (this.stats.history.length > 200) this.stats.history.shift();
-        this.onEvent('fallback', fallbackEvent);
-
-        const candKeyId = this._resolveKeyId(targetProvider, candidate);
-        const { response, ttftMs, latencyMs } = await this._invokeWithTelemetry(
-          targetProvider,
-          candidate.provider,
-          targetProvider.model || candidate.model,
-          {
-            ...chatParams,
-            tools: adaptedTools
-          }
-        );
-        this.recordSuccess(candidate.provider, candidate.model);
-        if (candKeyId) this.health.recordKeySuccess(candidate.provider, candKeyId);
-        this.selector.recordLastKnownGood(options.sessionId, candidate.provider, targetProvider.model || candidate.model);
-        this._recordUsage(options.sessionId, candidate.provider, targetProvider.model || candidate.model, response.usage);
-
-        return {
-          ...response,
-          routedProvider: candidate.provider,
-          routedModel: targetProvider.model || candidate.model,
-          routedProviderInstance: targetProvider,
-          fallbackUsed: true,
-          fallbackInfo: fallbackEvent,
-          ttftMs,
-          latencyMs
-        };
-      } catch (fallbackErr: any) {
-        if (fallbackErr.name === 'AbortError' || chatParams.signal?.aborted) {
-          throw fallbackErr;
-        }
-        if (fallbackErr._emittedTokens > 0) {
-          this.onEvent('stream_reset', {
-            provider: candidate.provider,
-            model: candidate.model,
-            emittedTokens: fallbackErr._emittedTokens,
-            reason: fallbackErr.message
-          });
-        }
-        this._handleScopedFailure(
-          candidate.provider,
-          candidate.model,
-          this._resolveKeyId(candidate.providerInstance, candidate),
-          fallbackErr,
-          candidate
-        );
-        errors.push(`${candidate.provider}/${candidate.model}: ${fallbackErr.message}`);
-      }
-    }
-
-    if (reasonType.includes('rate_limit') && options.waitOnRateLimit !== false) {
-      try {
-        return await this._waitAndResumeRateLimit(primaryProvider, chatParams, primaryError, options);
-      } catch (waitErr: any) {
-        if (waitErr.name === 'AbortError' || chatParams.signal?.aborted) throw waitErr;
-        errors.push(`rate_limit_wait_retry: ${waitErr.message}`);
-      }
-    }
-
-    const combined: Error & { primaryError?: Error; code?: string; chainErrors?: string[] } = new Error(
-      `All model providers failed after failover. Primary error: ${primaryError.message}. Chain errors: [${errors.join(' | ')}]`
-    );
-    combined.code = 'ALL_PROVIDERS_FAILED';
-    combined.primaryError = primaryError;
-    combined.chainErrors = errors;
-    this.onEvent('all_providers_failed', {
-      primaryProvider: primaryName,
-      primaryModel,
-      reasonType,
-      errors,
-      timestamp: new Date().toISOString()
-    });
-    throw combined;
+    return executeFailoverChain(this._getFailoverHost(), primaryProvider, chatParams, primaryError, reasonType, options);
   }
 
   close(): void {

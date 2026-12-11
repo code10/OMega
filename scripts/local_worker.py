@@ -295,6 +295,44 @@ def _find_common_prefix_len(a: List[int], b: List[int]) -> int:
     return i
 
 
+def _get_kv_seq_len(kv_cache: Any) -> int:
+    if kv_cache is None or not hasattr(kv_cache, "get_seq_length"):
+        return 0
+    try:
+        return int(kv_cache.get_seq_length())
+    except Exception:
+        return 0
+
+
+def _crop_kv_cache_to_length(kv_cache: Any, target_len: int) -> bool:
+    """Crop a Hugging Face Cache to `target_len` tokens across both transformers 4.x (`max_length`)
+    and transformers 5.x (`tokens_to_remove`) APIs. Returns True iff the cache ends at `target_len`."""
+    if kv_cache is None or target_len < 1:
+        return False
+    cur_len = _get_kv_seq_len(kv_cache)
+    if cur_len < target_len:
+        return False
+    if cur_len == target_len:
+        return True
+    if not hasattr(kv_cache, "crop"):
+        return False
+    if getattr(kv_cache, "is_croppable", True) is False:
+        return False
+    try:
+        import inspect
+
+        params = list(inspect.signature(kv_cache.crop).parameters.keys())
+        first_param = params[0] if params else ""
+        if first_param == "tokens_to_remove":
+            # transformers 5.x expects a negative integer to remove tokens from the tail
+            kv_cache.crop(-(cur_len - target_len))
+        else:
+            kv_cache.crop(target_len)
+        return _get_kv_seq_len(kv_cache) == target_len
+    except Exception:
+        return False
+
+
 def load_model(model_dir: str, model_id: str, req_id: str) -> None:
     import torch
     from transformers import AutoModelForCausalLM, AutoTokenizer
@@ -920,16 +958,19 @@ def handle_chat(req: Dict[str, Any], cancel_event: Optional[threading.Event] = N
     if (
         prev_ids is not None
         and prev_kv is not None
-        and hasattr(prev_kv, "crop")
         and os.environ.get("OM_LOCAL_KV_CACHE", "1") != "0"
     ):
-        common_len = _find_common_prefix_len(prev_ids, new_prefix_ids)
-        if 16 <= common_len < len(new_prefix_ids):
-            try:
-                prev_kv.crop(common_len)
+        kv_len = _get_kv_seq_len(prev_kv)
+        common_len = min(
+            _find_common_prefix_len(prev_ids, new_prefix_ids),
+            kv_len,
+            len(new_prefix_ids) - 1,
+        )
+        if common_len >= 16:
+            if _crop_kv_cache_to_length(prev_kv, common_len):
                 reused_kv = prev_kv
                 cached_tokens = common_len
-            except Exception:
+            else:
                 _clear_kv_cache(session_id)
 
     # Built-in quantized KV-cache (INT8/4-bit via quanto/HQQ) for long contexts (32K+)
@@ -953,13 +994,9 @@ def handle_chat(req: Dict[str, Any], cancel_event: Optional[threading.Event] = N
     elif kv_quant_cfg is not None:
         gen_kwargs["cache_implementation"] = "quantized"
         gen_kwargs["cache_config"] = kv_quant_cfg
-    elif os.environ.get("OM_LOCAL_KV_CACHE", "1") != "0":
-        try:
-            from transformers.cache_utils import DynamicCache
-
-            gen_kwargs["past_key_values"] = DynamicCache()
-        except Exception:
-            pass
+    # Note: when `reused_kv is None` and no quantized cache is requested, let `model.generate()`
+    # initialize the model's native cache (e.g. `DynamicCache(config=model.config)` with sliding-window
+    # layers on Gemma 3) and return it in `gen_out.past_key_values`.
     if draft_model is not None:
         gen_kwargs["assistant_model"] = draft_model
     if eos_ids:
@@ -985,13 +1022,16 @@ def handle_chat(req: Dict[str, Any], cancel_event: Optional[threading.Event] = N
         try:
             pkv = getattr(gen_out, "past_key_values", None)
             seqs = getattr(gen_out, "sequences", None)
-            if pkv is not None and seqs is not None and hasattr(pkv, "crop"):
-                _put_kv_slot(session_id, seqs[0].tolist(), pkv)
+            if pkv is not None and seqs is not None and hasattr(pkv, "get_seq_length"):
+                kv_len = _get_kv_seq_len(pkv)
+                seq_ids = seqs[0].tolist()
+                if kv_len >= 16 and len(seq_ids) >= kv_len:
+                    _put_kv_slot(session_id, seq_ids[:kv_len], pkv)
         except Exception:
             _clear_kv_cache(session_id)
 
     def _generate_with_fallback() -> Any:
-        nonlocal used_speculative
+        nonlocal used_speculative, cached_tokens
         try:
             return model.generate(**gen_kwargs)
         except Exception:
@@ -1000,6 +1040,7 @@ def handle_chat(req: Dict[str, Any], cancel_event: Optional[threading.Event] = N
                 if opt_key in gen_kwargs:
                     if opt_key == "past_key_values":
                         _clear_kv_cache(session_id)
+                        cached_tokens = 0
                     if opt_key == "assistant_model":
                         used_speculative = False
                     gen_kwargs.pop(opt_key, None)

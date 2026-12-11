@@ -233,3 +233,65 @@ test('Hardening 8: Catastrophic command regex patterns and chained deny-rule enf
   assert.equal(matchesDenyCommandRule('git status && npm test', denyRules), false);
   assert.equal(matchesCommandRule('git status && curl https://example.com', ['git status']), false);
 });
+
+test('Hardening 9: External repo src/ edits allowed while harness root & external .git/.env stay protected, safe maxSteps default, bounded optional surfaces', async () => {
+  const { PACKAGE_ROOT_DIR } = await import('../dist/config.js');
+  const { OPTIONAL_SURFACES, isOptionalSurfaceAvailable, SkillRegistry } = await import('../dist/index.js');
+
+  const externalRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'om-ext-repo-'));
+  try {
+    fs.mkdirSync(path.join(externalRepo, 'src'), { recursive: true });
+    fs.mkdirSync(path.join(externalRepo, '.git'), { recursive: true });
+
+    // Writing to src/ and package.json inside an external workspace must succeed when rootDir is omitted or points to PACKAGE_ROOT_DIR
+    assert.doesNotThrow(() =>
+      assertWritablePath(path.join(externalRepo, 'src', 'index.ts'), {
+        config: { workspaceDir: externalRepo, security: { allowSelfModification: false } }
+      })
+    );
+    assert.doesNotThrow(() =>
+      assertWritablePath(path.join(externalRepo, 'package.json'), {
+        config: { workspaceDir: externalRepo, rootDir: PACKAGE_ROOT_DIR, security: { allowSelfModification: false } }
+      })
+    );
+
+    // External .git and .env remain write-protected
+    assert.throws(
+      () => assertWritablePath(path.join(externalRepo, '.git', 'config'), {
+        config: { workspaceDir: externalRepo, security: { allowSelfModification: false } }
+      }),
+      /blocked to prevent self-modification/i
+    );
+    assert.throws(
+      () => assertWritablePath(path.join(externalRepo, '.env'), {
+        config: { workspaceDir: externalRepo, security: { allowSelfModification: false } }
+      }),
+      /write-protected/i
+    );
+
+    // OMega's own install src/ remains protected even when targeting an external workspace
+    assert.throws(
+      () => assertWritablePath(path.join(PACKAGE_ROOT_DIR, 'src', 'agent.ts'), {
+        config: { workspaceDir: externalRepo, security: { allowSelfModification: false } }
+      }),
+      /blocked to prevent self-modification/i
+    );
+  } finally {
+    fs.rmSync(externalRepo, { recursive: true, force: true });
+  }
+
+  // Shipped om.config.json uses a finite safe maxSteps ceiling
+  const shippedCfg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'om.config.json'), 'utf8'));
+  assert.ok(Number.isInteger(shippedCfg.maxSteps) && shippedCfg.maxSteps > 0, `expected finite positive maxSteps, got ${shippedCfg.maxSteps}`);
+
+  // Optional surfaces manifest and opt-out SkillRegistry
+  assert.ok(OPTIONAL_SURFACES['gateway-ui']);
+  assert.ok(OPTIONAL_SURFACES['desktop-automation']);
+  assert.ok(OPTIONAL_SURFACES['local-python-worker']);
+  assert.equal(isOptionalSurfaceAvailable('local-python-worker'), true);
+
+  const minimalRegistry = new SkillRegistry({ optionalSurfaces: { desktop: false, browser: false } });
+  assert.equal(minimalRegistry.get('desktop_click'), undefined);
+  assert.equal(minimalRegistry.get('browser_inspect'), undefined);
+  assert.ok(minimalRegistry.get('read_file'));
+});

@@ -19,54 +19,12 @@ import { initSkillsCatalog } from './skillsCatalog.js';
 import { initDiffDrawer } from './diffDrawer.js';
 import { initUXShortcuts } from './keyboardShortcuts.js';
 import { renderConfigRowsHtml } from './components.js';
+import { installGatewayFetchInterceptor } from './gatewayFetch.js';
+import { initLiveEvents } from './liveEvents.js';
+import { ACTION_ITEMS, MENTION_ITEMS, initInlineSuggestions } from './inlineSuggestions.js';
+import { initVoiceInput } from './voiceInput.js';
 
-function resolveGatewayToken(): string {
-  const params = new URLSearchParams(window.location.search);
-  const urlToken = params.get('token');
-  if (urlToken) {
-    sessionStorage.setItem('om_gateway_token', urlToken);
-    params.delete('token');
-    const cleanSearch = params.toString();
-    const cleanUrl = `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`;
-    window.history.replaceState({}, '', cleanUrl);
-    return urlToken;
-  }
-  const metaToken = document.querySelector<HTMLMetaElement>('meta[name="om-gateway-token"]')?.content?.trim();
-  if (metaToken) {
-    sessionStorage.setItem('om_gateway_token', metaToken);
-    return metaToken;
-  }
-  return sessionStorage.getItem('om_gateway_token') || '';
-}
-
-let gatewayToken = resolveGatewayToken();
-let authPrompted = false;
-const originalFetch = window.fetch.bind(window);
-window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
-  const urlStr = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
-  const isApi = urlStr.startsWith('/api/') || urlStr.startsWith(`${window.location.origin}/api/`);
-  if (!isApi) return originalFetch(input, init);
-
-  const buildHeaders = (tok: string) => {
-    const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
-    if (tok && !headers.has('Authorization')) {
-      headers.set('Authorization', `Bearer ${tok}`);
-    }
-    return headers;
-  };
-
-  let res = await originalFetch(input, { ...init, headers: buildHeaders(gatewayToken) });
-  if (res.status === 401 && !authPrompted) {
-    authPrompted = true;
-    const entered = window.prompt('Enter OMega Bearer token / API key:');
-    if (entered && entered.trim()) {
-      gatewayToken = entered.trim();
-      sessionStorage.setItem('om_gateway_token', gatewayToken);
-      res = await originalFetch(input, { ...init, headers: buildHeaders(gatewayToken) });
-    }
-  }
-  return res;
-};
+const { getToken: getGatewayToken } = installGatewayFetchInterceptor();
 
 document.addEventListener('DOMContentLoaded', () => {
   const { appendActivityLogEntry, loadActivityHistory, loadAuditLedger, loadMemory } = initTelemetry();
@@ -581,130 +539,19 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function connectLiveEvents() {
-    try {
-      const eventsUrl = gatewayToken ? `/api/events?token=${encodeURIComponent(gatewayToken)}` : '/api/events';
-      const es = new EventSource(eventsUrl);
-      es.addEventListener('config_updated', (ev) => {
-        try {
-          const data = JSON.parse(ev.data);
-          applyStatusToUI(data);
-          if (activeTab === 'skills') loadSkills();
-          if (activeTab === 'models') loadModels();
-        } catch (_) { }
-      });
-      es.addEventListener('activity', (ev) => {
-        try {
-          const entry = JSON.parse(ev.data);
-          appendActivityLogEntry(entry);
-          if (
-            entry?.type === 'step_start' ||
-            entry?.type === 'tool_end' ||
-            entry?.type === 'retry' ||
-            entry?.type === 'fallback' ||
-            entry?.type === 'done' ||
-            entry?.type === 'error'
-          ) {
-            scheduleLiveRoutingRefresh();
-          }
-          if (
-            entry?.type === 'tool_end' ||
-            entry?.type === 'done' ||
-            entry?.type === 'subagent_tool_end' ||
-            entry?.type === 'worktree_merged' ||
-            entry?.type === 'rollback'
-          ) {
-            scheduleDiffBadgeRefresh(150);
-          }
-        } catch (_) { }
-      });
-      es.addEventListener('agent_update', (ev) => {
-        try {
-          const payload = JSON.parse(ev.data);
-          handleAgentUpdate(payload);
-          scheduleDiffBadgeRefresh(250);
-        } catch (_) { }
-      });
-      es.addEventListener('daemon_update', (ev) => {
-        try {
-          const payload = JSON.parse(ev.data);
-          handleDaemonUpdate(payload);
-          scheduleDiffBadgeRefresh(250);
-        } catch (_) { }
-      });
-      es.addEventListener('approval_required', (ev) => {
-        try {
-          const reqData = JSON.parse(ev.data);
-          showApprovalPrompt(reqData);
-        } catch (_) { }
-      });
-      es.addEventListener('approval_resolved', (ev) => {
-        try {
-          const { id } = JSON.parse(ev.data);
-          const el = document.getElementById(`approval-${id}`);
-          if (el) el.remove();
-          syncRunState();
-        } catch (_) { }
-      });
-    } catch (_) { }
-  }
-
-  function showApprovalPrompt(reqData: any) {
-    let container = document.getElementById('omApprovalContainer');
-    if (!container) {
-      container = document.createElement('div');
-      container.id = 'omApprovalContainer';
-      container.className = 'om-hitl-slot om-hitl-slot-floating';
-      document.body.appendChild(container);
-    }
-    const card = document.createElement('section');
-    card.id = `approval-${reqData.id}`;
-    card.className = 'om-hitl-card';
-    card.setAttribute('role', 'alertdialog');
-    card.setAttribute('aria-label', `Approval required for ${String(reqData.tool || 'tool')}`);
-    const detail = reqData.command ? reqData.command : JSON.stringify(reqData.args || {}, null, 2);
-    const suggestedPrefix = reqData.tool === 'exec_command' && reqData.suggestedPrefix ? String(reqData.suggestedPrefix) : '';
-    const alwaysLabel = suggestedPrefix ? `Always Allow "${suggestedPrefix}"` : 'Always Allow';
-    const alwaysTitle = suggestedPrefix
-      ? `Grant permanent permission for commands starting with "${suggestedPrefix}"`
-      : 'Grant permanent permission for this tool';
-    const undoNotice = reqData.tool === 'exec_command'
-      ? '<span class="om-hitl-note">Shell changes are not covered by <code>/undo</code></span>'
-      : '';
-    card.innerHTML = `
-      <div class="om-hitl-head">
-        <div class="om-hitl-title-row">
-          <span class="om-hitl-badge">APPROVAL REQUIRED</span>
-          <code class="om-hitl-tool">${escapeHtml(reqData.tool)}</code>
-        </div>
-        ${undoNotice}
-      </div>
-      <pre class="om-hitl-code">${escapeHtml(detail)}</pre>
-      <div class="om-hitl-actions">
-        <button type="button" class="om-hitl-btn om-hitl-btn-deny" data-act="deny">Deny <kbd>Esc</kbd></button>
-        <button type="button" class="om-hitl-btn om-hitl-btn-always" data-act="approve-always" title="${escapeHtml(alwaysTitle)}">${escapeHtml(alwaysLabel)}</button>
-        <button type="button" class="om-hitl-btn om-hitl-btn-approve" data-act="approve-once">Allow Once <kbd>⌘↵</kbd></button>
-      </div>
-    `;
-    const respond = async (approved: boolean, scope: 'once' | 'always' = 'once') => {
-      const bodyPayload: Record<string, any> = { approved, scope };
-      if (scope === 'always' && suggestedPrefix) {
-        bodyPayload.commandPrefix = suggestedPrefix;
-      }
-      await fetch(`/api/approvals/${encodeURIComponent(reqData.id)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(bodyPayload)
-      });
-      card.remove();
-      syncRunState();
-    };
-    card.querySelector('[data-act="approve-once"]')?.addEventListener('click', () => void respond(true, 'once'));
-    card.querySelector('[data-act="approve-always"]')?.addEventListener('click', () => void respond(true, 'always'));
-    card.querySelector('[data-act="deny"]')?.addEventListener('click', () => void respond(false, 'once'));
-    container.appendChild(card);
-    syncRunState('awaiting_approval');
-  }
+  const { connectLiveEvents } = initLiveEvents({
+    getGatewayToken,
+    getActiveTab: () => activeTab,
+    applyStatusToUI,
+    loadSkills: () => loadSkills(),
+    loadModels: () => loadModels(),
+    appendActivityLogEntry,
+    scheduleLiveRoutingRefresh,
+    scheduleDiffBadgeRefresh: (delayMs) => scheduleDiffBadgeRefresh(delayMs),
+    handleAgentUpdate,
+    handleDaemonUpdate,
+    syncRunState
+  });
 
   // Unified global keyboard workflow (modals -> drawer -> popovers -> HITL -> stream abort -> rails)
   document.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -1237,216 +1084,16 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  // Helper to insert text at cursor in promptInput
-  function insertTextAtCursor(textToInsert: string) {
-    promptInput.focus();
-    const start = promptInput.selectionStart || 0;
-    const end = promptInput.selectionEnd || 0;
-    const val = promptInput.value;
-    promptInput.value = val.substring(0, start) + textToInsert + val.substring(end);
-    promptInput.selectionStart = promptInput.selectionEnd = start + textToInsert.length;
-    autoResizePromptInput();
-  }
-
-  // Suggestions for @ mentions and / actions
-  const MENTION_ITEMS = [
-    { label: '@workspace', desc: 'Current files and repository structure' },
-    { label: '@memory', desc: 'Agent persistent long-term memory' },
-    { label: '@skills', desc: 'Available tools and execution skills' },
-    { label: '@system', desc: 'System specifications, CPU, and OS' }
-  ];
-
-  const ACTION_ITEMS = [
-    { label: '/clear', desc: 'Clear page clean as new (keeps current session)' },
-    { label: '/new', desc: 'Start a new conversation session' },
-    { label: '/cloud', desc: 'Switch inference mode to Cloud (Gemini, GPT, Claude)' },
-    { label: '/local', desc: 'Switch inference mode to Local (vLLM, LM Studio, OM)' },
-    { label: '/browse', desc: 'Search the web or inspect a webpage URL' },
-    { label: '/skills', desc: 'List loaded agent skills' },
-    { label: '/models', desc: 'Browse and switch AI models' },
-    { label: '/recommend', desc: 'Recommend best local model format (MLX/GGUF/NVFP4) or check a Hugging Face repo' },
-    { label: '/help', desc: 'Show available commands and usage' }
-  ];
-
-  let activeSuggestionType: string | null = null;
-  let activeSuggestionItems: any[] = [];
-  let selectedSuggestionIndex = 0;
-
-  function insertSelectedSuggestion(item: any, type?: string | null) {
-    if (!item) return;
-    const val = promptInput.value;
-    const cursorPos = promptInput.selectionStart || val.length;
-    const textBeforeCursor = val.slice(0, cursorPos);
-    const textAfterCursor = val.slice(cursorPos);
-    const trigger = (type || activeSuggestionType) === 'mentions' ? '@' : '/';
-    const lastTriggerIdx = textBeforeCursor.lastIndexOf(trigger);
-
-    let newBefore;
-    if (lastTriggerIdx !== -1) {
-      newBefore = textBeforeCursor.substring(0, lastTriggerIdx) + item.label + ' ';
-    } else {
-      newBefore = textBeforeCursor + item.label + ' ';
-    }
-
-    promptInput.value = newBefore + textAfterCursor;
-    const newCursor = newBefore.length;
-    promptInput.setSelectionRange(newCursor, newCursor);
-    promptInput.focus();
-    closeInlineSuggestions();
-    autoResizePromptInput();
-  }
-
-  function updateSelectedSuggestionDOM() {
-    if (!suggestionsList) return;
-    const items = suggestionsList.querySelectorAll('.suggestion-item');
-    items.forEach((itemEl, idx) => {
-      if (idx === selectedSuggestionIndex) {
-        itemEl.classList.add('selected');
-        itemEl.scrollIntoView({ block: 'nearest' });
-      } else {
-        itemEl.classList.remove('selected');
-      }
-    });
-  }
-
-  function showSuggestions(type: string, query = '') {
-    if (!inlineSuggestionsPopover || !suggestionsList || !suggestionsHeader) return;
-    if (typeof closeModelDropdown === 'function') closeModelDropdown();
-    if (typeof closePlusMenu === 'function') closePlusMenu();
-
-    activeSuggestionType = type;
-    const allItems = type === 'mentions' ? MENTION_ITEMS : ACTION_ITEMS;
-    suggestionsHeader.textContent = type === 'mentions' ? 'Mention Context (@)' : 'Actions & Commands (/)';
-
-    const cleanQuery = (query || '').trim().toLowerCase();
-    activeSuggestionItems = allItems.filter((item) => {
-      if (!cleanQuery) return true;
-      const labelWithoutPrefix = item.label.slice(1).toLowerCase();
-      return (
-        item.label.toLowerCase().includes(cleanQuery) ||
-        labelWithoutPrefix.includes(cleanQuery) ||
-        item.desc.toLowerCase().includes(cleanQuery)
-      );
-    });
-
-    selectedSuggestionIndex = 0;
-    suggestionsList.innerHTML = '';
-
-    if (activeSuggestionItems.length === 0) {
-      suggestionsList.innerHTML = '<div class="dropdown-loading-item">No matching suggestions</div>';
-    } else {
-      activeSuggestionItems.forEach((item, idx) => {
-        const itemEl = document.createElement('div');
-        itemEl.className = `dropdown-model-item suggestion-item ${idx === 0 ? 'selected' : ''}`;
-        itemEl.dataset.index = String(idx);
-        itemEl.innerHTML = `
-          <div class="dropdown-item-info">
-            <div class="suggestion-title-row">
-              <span class="suggestion-tag-pill">${type === 'mentions' ? 'CONTEXT' : 'ACTION'}</span>
-              <span class="dropdown-item-title">${escapeHtml(item.label)}</span>
-            </div>
-            <span class="dropdown-item-sub">${escapeHtml(item.desc)}</span>
-          </div>
-        `;
-
-        itemEl.addEventListener('mouseenter', () => {
-          selectedSuggestionIndex = idx;
-          updateSelectedSuggestionDOM();
-        });
-
-        itemEl.addEventListener('click', (e) => {
-          e.stopPropagation();
-          insertSelectedSuggestion(item, type);
-        });
-
-        suggestionsList.appendChild(itemEl);
-      });
-    }
-
-    inlineSuggestionsPopover.classList.add('show');
-    inlineSuggestionsPopover.style.display = 'flex';
-  }
-
-  function closeInlineSuggestions() {
-    if (inlineSuggestionsPopover) {
-      inlineSuggestionsPopover.classList.remove('show');
-      inlineSuggestionsPopover.style.display = 'none';
-      selectedSuggestionIndex = 0;
-      activeSuggestionItems = [];
-      activeSuggestionType = null;
-    }
-  }
-
-  if (closeSuggestionsBtn) {
-    closeSuggestionsBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      closeInlineSuggestions();
-      promptInput.focus();
-    });
-  }
-
-  // Prompt textarea auto-resize & key handling
-  promptInput.addEventListener('input', () => {
-    autoResizePromptInput();
-
-    const val = promptInput.value;
-    const cursorPos = promptInput.selectionStart || val.length;
-    const textBeforeCursor = val.slice(0, cursorPos);
-    const lastWord = textBeforeCursor.split(/\s/).pop() || '';
-
-    if (lastWord.startsWith('@')) {
-      showSuggestions('mentions', lastWord.slice(1));
-    } else if (lastWord.startsWith('/')) {
-      showSuggestions('actions', lastWord.slice(1));
-    } else {
-      closeInlineSuggestions();
-    }
-  });
-
-  promptInput.addEventListener('keydown', (e) => {
-    const isSuggestionsOpen = inlineSuggestionsPopover && (inlineSuggestionsPopover.classList.contains('show') || inlineSuggestionsPopover.style.display === 'flex');
-
-    if (isSuggestionsOpen) {
-      if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        if (activeSuggestionItems.length > 0) {
-          selectedSuggestionIndex = (selectedSuggestionIndex + 1) % activeSuggestionItems.length;
-          updateSelectedSuggestionDOM();
-        }
-        return;
-      }
-      if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        if (activeSuggestionItems.length > 0) {
-          selectedSuggestionIndex = (selectedSuggestionIndex - 1 + activeSuggestionItems.length) % activeSuggestionItems.length;
-          updateSelectedSuggestionDOM();
-        }
-        return;
-      }
-      if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-        if (activeSuggestionItems.length > 0 && selectedSuggestionIndex >= 0 && selectedSuggestionIndex < activeSuggestionItems.length) {
-          e.preventDefault();
-          insertSelectedSuggestion(activeSuggestionItems[selectedSuggestionIndex], activeSuggestionType);
-          return;
-        }
-      }
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        closeInlineSuggestions();
-        return;
-      }
-    }
-
-    if (e.key === 'Escape') {
-      closeInlineSuggestions();
-      closePlusMenu();
-    }
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault();
-      closeInlineSuggestions();
-      closePlusMenu();
-      sendMessage();
-    }
+  const { insertTextAtCursor, showSuggestions, closeInlineSuggestions } = initInlineSuggestions({
+    promptInput,
+    inlineSuggestionsPopover,
+    suggestionsList,
+    suggestionsHeader,
+    closeSuggestionsBtn,
+    autoResizePromptInput,
+    closeModelDropdown: () => { if (typeof closeModelDropdown === 'function') closeModelDropdown(); },
+    closePlusMenu,
+    sendMessage: () => { void sendMessage(); }
   });
 
   sendBtn.addEventListener('click', () => {
@@ -1457,92 +1104,12 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  // Voice Input (Speech-to-Text via Web Speech API)
-  let voiceRecognition: any = null;
-  let isVoiceRecording = false;
-  let stopVoiceRecordingFn = () => { };
-  const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-
-  if (voiceBtn) {
-    if (!SpeechRecognition) {
-      voiceBtn.title = 'Speech recognition not supported in this browser';
-      voiceBtn.style.opacity = '0.35';
-      voiceBtn.addEventListener('click', () => {
-        alert('Voice input is not supported in this browser. Please use Chrome, Edge, or Brave for Web Speech recognition.');
-      });
-    } else {
-      voiceRecognition = new SpeechRecognition();
-      voiceRecognition.continuous = true;
-      voiceRecognition.interimResults = true;
-      voiceRecognition.lang = navigator.language || 'en-US';
-
-      let basePromptText = '';
-
-      voiceRecognition.onstart = () => {
-        isVoiceRecording = true;
-        voiceBtn.classList.add('recording');
-        voiceBtn.title = 'Listening... Speak now (Click to stop)';
-        basePromptText = promptInput.value;
-        if (basePromptText && !basePromptText.endsWith(' ')) {
-          basePromptText += ' ';
-        }
-      };
-
-      voiceRecognition.onresult = (event: any) => {
-        let interimTranscript = '';
-        let finalTranscript = '';
-
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const transcript = event.results[i][0].transcript;
-          if (event.results[i].isFinal) {
-            finalTranscript += transcript + ' ';
-          } else {
-            interimTranscript += transcript;
-          }
-        }
-
-        if (finalTranscript) {
-          basePromptText += finalTranscript;
-        }
-
-        promptInput.value = basePromptText + interimTranscript;
-        autoResizePromptInput();
-      };
-
-      voiceRecognition.onerror = (event: any) => {
-        if (event.error !== 'no-speech') {
-          console.warn('Speech recognition error:', event.error);
-        }
-        stopVoiceRecording();
-      };
-
-      voiceRecognition.onend = () => {
-        stopVoiceRecording();
-      };
-
-      function stopVoiceRecording() {
-        isVoiceRecording = false;
-        voiceBtn.classList.remove('recording');
-        voiceBtn.title = 'Voice Input (Speech-to-Text)';
-        updateSendBtnState();
-        promptInput.focus();
-      }
-      stopVoiceRecordingFn = stopVoiceRecording;
-
-      voiceBtn.addEventListener('click', () => {
-        if (isVoiceRecording) {
-          try { voiceRecognition.stop(); } catch (_) { }
-          stopVoiceRecording();
-        } else {
-          try {
-            voiceRecognition.start();
-          } catch (err) {
-            console.warn('Failed to start voice recognition:', err);
-          }
-        }
-      });
-    }
-  }
+  const { stopIfRecording: stopVoiceIfRecording } = initVoiceInput({
+    voiceBtn,
+    promptInput,
+    autoResizePromptInput,
+    updateSendBtnState
+  });
 
   document.querySelectorAll<HTMLElement>('.prompt-chip').forEach((chip) => {
     chip.addEventListener('click', () => {
@@ -1553,12 +1120,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   async function sendMessage() {
-    if (isVoiceRecording) {
-      if (voiceRecognition) {
-        try { voiceRecognition.stop(); } catch (_) { }
-      }
-      stopVoiceRecordingFn();
-    }
+    stopVoiceIfRecording();
 
     const text = promptInput.value.trim();
     const activeSessionId = getCurrentSessionId();

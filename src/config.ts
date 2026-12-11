@@ -7,6 +7,7 @@ import type { OMAgentOptions, OMConfig } from './types.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
+export const PACKAGE_ROOT_DIR: string = ROOT_DIR;
 
 /**
  * Canonical global user config path (`~/.omega/config.json`, overridable via `OM_CONFIG_PATH`).
