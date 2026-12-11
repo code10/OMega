@@ -3294,31 +3294,23 @@ body[data-run-state="error"] .chat-input-box {
   gap: 8px;
 }
 
-.msg-telemetry-pill {
-  font: 500 11px/1 var(--font-mono);
-  color: var(--text-muted);
-  padding: 2px 7px;
-  border-radius: 999px;
-  border: 1px solid var(--border-subtle);
-  background: rgba(242, 236, 224, 0.03);
-}
-
 .scroll-to-bottom-btn {
   position: absolute;
   left: 50%;
-  bottom: 124px;
+  bottom: 138px;
   transform: translateX(-50%);
   z-index: 25;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 6px 12px;
-  border-radius: 999px;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
   border: 1px solid var(--border-default);
   background: var(--surface-glass);
   backdrop-filter: blur(8px);
   color: var(--text-primary);
-  font: 500 12px/1 var(--font-sans);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
   cursor: pointer;
   transition: border-color 0.15s ease, transform 0.15s ease, background 0.15s ease;

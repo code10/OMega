@@ -396,6 +396,7 @@ export function formatStatusHud(stats: {
 const SLASH_COMPLETIONS = [
   '/help', '/diff', '/spec', '/learn', '/plan', '/execute',
   '/provider', '/model', '/models', '/cloud', '/local',
+  '/strategy', '/style', '/sticky', '/compression', '/setup',
   '/skills', '/memory', '/journal', '/undo', '/fork',
   '/compare', '/distill', '/recommend', '/gateway', '/clear', '/new', '/exit'
 ];

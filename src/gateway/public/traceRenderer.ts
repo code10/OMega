@@ -1,4 +1,4 @@
-import { bindCollapsibleToggle, escapeHtml, formatMarkdown, formatRelativeDateTime, formatStreamingMarkdown, formatTokens } from './utils.js';
+import { bindCollapsibleToggle, escapeHtml, formatMarkdown, formatRelativeDateTime, formatStreamingMarkdown } from './utils.js';
 
 export interface TraceRendererDeps {
   messagesContainer: HTMLElement;
@@ -480,23 +480,6 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
         container.appendChild(attrEl);
       }
       appendCopyAction(container, () => data.content || '', data.timestamp);
-      const actionsRow = container.querySelector('.msg-actions-row');
-      if (actionsRow) {
-        const metaParts: string[] = [];
-        if (streamState.tools.length > 0) {
-          metaParts.push(`${streamState.tools.length} tool${streamState.tools.length === 1 ? '' : 's'}`);
-        }
-        const totalTok = Number(data.usage?.totalTokens || data.usage?.total_tokens || 0);
-        if (totalTok > 0) {
-          metaParts.push(`${formatTokens(totalTok)} tok`);
-        }
-        if (metaParts.length > 0) {
-          const pill = document.createElement('span');
-          pill.className = 'msg-telemetry-pill';
-          pill.textContent = metaParts.join(' · ');
-          actionsRow.appendChild(pill);
-        }
-      }
       scrollToBottom();
       updateModelUsageBar();
     }

@@ -41,7 +41,7 @@ jobs:
       - name: Lint TypeScript sources (zero warnings)
         run: npm run lint
 
-      - name: Run unit & integration suite with coverage gate (70% lines / 60% branches / 74% funcs)
+      - name: Run unit & integration suite with hermetic coverage gate (73% lines / 63% branches / 76% funcs)
         run: npm run test:coverage
 
       - name: Run benchmark suite
