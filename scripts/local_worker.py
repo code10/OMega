@@ -214,18 +214,102 @@ def detect_runtime_hardware() -> Dict[str, Any]:
             info["bf16_supported"] = True
         except Exception:
             info["bf16_supported"] = False
+    elif info.get("llama_cpp_gpu_offload"):
+        # Populate NVIDIA GPU name/VRAM via nvidia-smi even when PyTorch is CPU-only
+        try:
+            import subprocess
+            out = subprocess.check_output(
+                ["nvidia-smi", "--query-gpu=name,memory.total,compute_cap", "--format=csv,noheader,nounits"],
+                text=True,
+                timeout=3,
+                stderr=subprocess.DEVNULL,
+            ).strip()
+            if out:
+                parts = [p.strip() for p in out.splitlines()[0].split(",")]
+                if parts:
+                    info["gpu_name"] = parts[0]
+                    info["gpu_count"] = len(out.splitlines())
+                if len(parts) >= 2 and parts[1].replace(".", "", 1).isdigit():
+                    info["vram_gb"] = round(float(parts[1]) / 1024.0, 2)
+                if len(parts) >= 3:
+                    info["compute_capability"] = parts[2]
+                    try:
+                        info["bf16_supported"] = int(parts[2].split(".")[0]) >= 8
+                    except Exception:
+                        pass
+        except Exception:
+            pass
     return info
 
 
-def find_gguf_file(model_dir: str) -> Optional[str]:
-    """Return the preferred .gguf file in model_dir (skipping mmproj), if any."""
+def find_gguf_file(model_dir: str, hw: Optional[Dict[str, Any]] = None) -> Optional[str]:
+    """Return the hardware-optimal .gguf file for model_dir (or direct .gguf file path), skipping mmproj."""
+    if os.path.isfile(model_dir):
+        low = os.path.basename(model_dir).lower()
+        return model_dir if (low.endswith(".gguf") and "mmproj" not in low) else None
     try:
         candidates = [
             f for f in sorted(os.listdir(model_dir))
             if f.lower().endswith(".gguf") and "mmproj" not in f.lower()
         ]
-        if candidates:
+        if not candidates:
+            return None
+        if len(candidates) == 1:
             return os.path.join(model_dir, candidates[0])
+
+        hw = hw or {}
+        vram_gb = float(hw.get("vram_gb") or 0.0)
+        ram_gb = float(hw.get("ram_available_gb") or 0.0)
+        has_gpu = bool(hw.get("cuda") or hw.get("mps") or hw.get("llama_cpp_gpu_offload"))
+        bf16_ok = bool(hw.get("bf16_supported", False))
+        # High-VRAM GPU (>=8 GB) can prefer higher-precision quants (Q8_0 / BF16) that fit in ~72% VRAM;
+        # Entry/mid GPUs (<8 GB, e.g. 4 GB GTX 1050 Ti) and CPU-only machines prefer Q4_K_M for speed + fit.
+        high_vram_gpu = has_gpu and vram_gb >= 8.0
+        mem_budget_gb = (vram_gb * 0.72) if (has_gpu and vram_gb > 0) else (ram_gb * 0.65 if ram_gb > 0 else 6.0)
+
+        def _quant_rank(name: str, high_vram: bool) -> int:
+            up = name.upper()
+            if high_vram:
+                if ("BF16" in up or "F16" in up) and bf16_ok:
+                    return 0
+                if "Q8_0" in up:
+                    return 1
+                if "Q6_K" in up:
+                    return 2
+                if "Q5_K_M" in up:
+                    return 3
+                if "Q4_K_M" in up:
+                    return 4
+                if "Q4_K_S" in up:
+                    return 5
+                return 6
+            # Entry/mid GPU or CPU-only: Q4_K_M is the best speed/quality/VRAM sweet spot
+            if "Q4_K_M" in up:
+                return 0
+            if "Q4_K_S" in up or "IQ4_" in up:
+                return 1
+            if "Q5_K_M" in up or "Q5_K_S" in up:
+                return 2
+            if "Q6_K" in up:
+                return 3
+            if "Q8_0" in up:
+                return 4
+            if "Q3_K" in up or "IQ3_" in up:
+                return 5
+            if "Q2_K" in up or "IQ2_" in up:
+                return 6
+            if "BF16" in up or "F16" in up:
+                return 8
+            return 7
+
+        scored = []
+        for fname in candidates:
+            full = os.path.join(model_dir, fname)
+            size_gb = os.path.getsize(full) / (1024 ** 3)
+            fits = size_gb <= mem_budget_gb
+            scored.append((0 if fits else 1, _quant_rank(fname, high_vram_gpu), size_gb, full))
+        scored.sort(key=lambda item: (item[0], item[1], item[2]))
+        return scored[0][3]
     except OSError:
         pass
     return None
@@ -409,7 +493,7 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
     hw = detect_runtime_hardware()
 
     # Fast-path 1: native C++ CUDA/Metal/AVX2 GGUF via llama-cpp-python when a .gguf file is present
-    gguf_path = find_gguf_file(abs_dir)
+    gguf_path = find_gguf_file(abs_dir, hw)
     if gguf_path is not None:
         try:
             _register_windows_cuda_dll_dirs()
@@ -422,7 +506,7 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
                 f"CUDA {hw['gpu_name'] or 'GPU'}" if (hw["cuda"] or hw.get("llama_cpp_gpu_offload"))
                 else ("Apple Metal" if hw["mps"] else f"CPU {n_threads} threads")
             )
-            device_desc = f"llama.cpp GGUF ({accel_label})"
+            device_desc = f"llama.cpp GGUF ({os.path.basename(gguf_path)}, {accel_label})"
             emit({"id": req_id, "type": "status", "message": f"Loading '{model_id}' on {device_desc}..."})
             n_ctx = int(os.environ.get("OM_LOCAL_CTX", "4096"))
             kv_q_mode = os.environ.get("OM_LOCAL_KV_QUANT", "auto").strip().lower()
@@ -453,8 +537,17 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
             STATE["device_desc"] = device_desc
             STATE["is_cpu"] = not (hw["cuda"] or hw["mps"])
             return
-        except Exception:
-            # llama-cpp-python not installed or load failed; fall through to MLX / PyTorch
+        except Exception as gguf_exc:
+            # If the folder only contains .gguf weights (no .safetensors/.bin), surface the real llama.cpp error
+            has_hf_weights = os.path.isdir(abs_dir) and any(
+                f.endswith(".safetensors") or f.endswith(".bin")
+                for f in os.listdir(abs_dir)
+            )
+            if not has_hf_weights:
+                raise RuntimeError(
+                    f"Failed to load GGUF model '{os.path.basename(gguf_path)}' via llama-cpp-python: {gguf_exc}"
+                ) from gguf_exc
+            # Otherwise fall through to MLX / PyTorch safetensors
             pass
 
     # Fast-path 2: native Apple Silicon Metal acceleration via mlx-lm (3-8x faster than PyTorch MPS)

@@ -457,29 +457,96 @@ export async function listOllamaModels({
 }
 
 function normalizeLocalModelId(folderName: string): string {
-  return folderName.trim().toLowerCase().replace(/\s+/g, '-');
+  return folderName
+    .trim()
+    .replace(/\.gguf$/i, '')
+    .toLowerCase()
+    .replace(/\s+/g, '-');
+}
+
+function pickPreferredGgufFile(dirPath: string, ggufFiles: string[]): string {
+  const rank = (name: string): number => {
+    const up = name.toUpperCase();
+    if (up.includes('Q4_K_M')) return 0;
+    if (up.includes('Q4_K_S')) return 1;
+    if (up.includes('Q5_K_M')) return 2;
+    if (up.includes('Q6_K')) return 3;
+    if (up.includes('Q8_0')) return 4;
+    if (up.includes('Q3_K')) return 5;
+    if (up.includes('Q2_K')) return 6;
+    if (up.includes('BF16') || up.includes('F16')) return 8;
+    return 7;
+  };
+  return [...ggufFiles].sort((a, b) => {
+    const diff = rank(a) - rank(b);
+    if (diff !== 0) return diff;
+    try {
+      return fs.statSync(path.join(dirPath, a)).size - fs.statSync(path.join(dirPath, b)).size;
+    } catch {
+      return a.localeCompare(b);
+    }
+  })[0];
 }
 
 function inspectSafetensorsDir(dirPath: string): ModelCatalogEntry | null {
   if (!dirPath || !fs.existsSync(dirPath)) return null;
   try {
     const stat = fs.statSync(dirPath);
+
+    // Support standalone .gguf files directly inside scan roots (skip mmproj vision projectors)
+    if (stat.isFile()) {
+      const baseName = path.basename(dirPath);
+      const lower = baseName.toLowerCase();
+      if (!lower.endsWith('.gguf') || lower.includes('mmproj')) return null;
+      const cleanName = baseName.replace(/\.gguf$/i, '');
+      const id = normalizeLocalModelId(cleanName);
+      const weightGb = stat.size > 0 ? Math.round((stat.size / (1024 ** 3)) * 10) / 10 : 0;
+      const sizeNote = weightGb > 0 ? `, ${weightGb} GB on disk` : '';
+      return {
+        id,
+        name: id,
+        displayName: `${cleanName} (Local GGUF)`,
+        description: `Installed local model (GGUF llama.cpp${sizeNote}) — direct zero-port execution at ${dirPath}`,
+        supportedGenerationMethods: ['generateContent'],
+        canGenerate: true,
+        inputTokenLimit: 32768,
+        outputTokenLimit: 8192,
+        provider: 'local',
+        target: 'local',
+        localPath: dirPath,
+        installed: true
+      };
+    }
+
     if (!stat.isDirectory()) return null;
     const files = fs.readdirSync(dirPath);
     const shardFiles = files.filter((f) => f.endsWith('.safetensors'));
+    const ggufFiles = files.filter((f) => {
+      const low = f.toLowerCase();
+      return low.endsWith('.gguf') && !low.includes('mmproj');
+    });
     const onnxFiles = files.filter((f) => f.endsWith('.onnx'));
     const onnxSubDir = path.join(dirPath, 'onnx');
     const hasSubOnnx = fs.existsSync(onnxSubDir) && fs.statSync(onnxSubDir).isDirectory()
       && fs.readdirSync(onnxSubDir).some((f) => f.endsWith('.onnx'));
     const isOnnx = onnxFiles.length > 0 || hasSubOnnx;
+    const isGguf = ggufFiles.length > 0;
     const shardCount = shardFiles.length;
-    if (shardCount === 0 && !isOnnx) return null;
+    if (shardCount === 0 && !isOnnx && !isGguf) return null;
 
     let totalWeightBytes = 0;
-    for (const f of [...shardFiles, ...onnxFiles]) {
+    let preferredGguf = '';
+    if (isGguf && shardCount === 0 && !isOnnx) {
+      preferredGguf = pickPreferredGgufFile(dirPath, ggufFiles);
       try {
-        totalWeightBytes += fs.statSync(path.join(dirPath, f)).size;
+        totalWeightBytes = fs.statSync(path.join(dirPath, preferredGguf)).size;
       } catch {}
+    } else {
+      for (const f of [...shardFiles, ...onnxFiles]) {
+        try {
+          totalWeightBytes += fs.statSync(path.join(dirPath, f)).size;
+        } catch {}
+      }
     }
 
     let cfg: Record<string, any> = {};
@@ -489,17 +556,22 @@ function inspectSafetensorsDir(dirPath: string): ModelCatalogEntry | null {
     }
 
     const folderName = path.basename(dirPath);
-    const id = normalizeLocalModelId(folderName);
-    const arch = cfg.architectures?.[0] || cfg.model_type || (isOnnx ? 'onnx' : 'safetensors');
-    const maxPos = cfg.text_config?.max_position_embeddings || cfg.max_position_embeddings || 131072;
+    const cleanName = folderName.replace(/\.gguf$/i, '');
+    const id = normalizeLocalModelId(cleanName);
+    const arch = cfg.architectures?.[0] || cfg.model_type || (isGguf && shardCount === 0 ? 'gguf' : isOnnx ? 'onnx' : 'safetensors');
+    const maxPos = cfg.text_config?.max_position_embeddings || cfg.max_position_embeddings || (isGguf && shardCount === 0 ? 32768 : 131072);
     const weightGb = totalWeightBytes > 0 ? Math.round((totalWeightBytes / (1024 ** 3)) * 10) / 10 : 0;
     const sizeNote = weightGb > 0 ? `, ${weightGb} GB on disk` : '';
-    const formatNote = isOnnx ? 'ONNX in-process' : `${shardCount} safetensors shard${shardCount === 1 ? '' : 's'}`;
+    const formatNote = isGguf && shardCount === 0 && !isOnnx
+      ? `GGUF llama.cpp${ggufFiles.length > 1 ? ` (${ggufFiles.length} quants, auto-selected)` : ''}`
+      : isOnnx
+        ? 'ONNX in-process'
+        : `${shardCount} safetensors shard${shardCount === 1 ? '' : 's'}`;
 
     return {
       id,
       name: id,
-      displayName: `${folderName} (Local)`,
+      displayName: `${cleanName} (Local${isGguf && shardCount === 0 && !isOnnx ? ' GGUF' : ''})`,
       description: `Installed local model (${formatNote}${sizeNote}, ${arch}) — direct zero-port execution at ${dirPath}`,
       supportedGenerationMethods: ['generateContent'],
       canGenerate: true,
@@ -558,8 +630,12 @@ export function listLocalSafetensorsModels(options: Record<string, any> = {}): M
     if (!rootDir || !fs.existsSync(rootDir)) return;
     try {
       for (const dirent of fs.readdirSync(rootDir, { withFileTypes: true })) {
-        if (!dirent.isDirectory() || dirent.name.startsWith('.') || dirent.name === 'node_modules') continue;
-        addDir(path.join(rootDir, dirent.name));
+        if (dirent.name.startsWith('.') || dirent.name === 'node_modules') continue;
+        if (dirent.isDirectory()) {
+          addDir(path.join(rootDir, dirent.name));
+        } else if (dirent.isFile() && dirent.name.toLowerCase().endsWith('.gguf') && !dirent.name.toLowerCase().includes('mmproj')) {
+          addDir(path.join(rootDir, dirent.name));
+        }
       }
     } catch {
       // Ignore unreadable parent directories

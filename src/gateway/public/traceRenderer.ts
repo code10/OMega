@@ -245,6 +245,15 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
       return;
     }
 
+    if (event === 'status' && data?.message) {
+      if (runningBadge) runningBadge.style.display = '';
+      const badgeText = runningBadge ? runningBadge.querySelector('.running-status-text') : null;
+      if (badgeText) {
+        badgeText.textContent = String(data.message);
+      }
+      return;
+    }
+
     if (event === 'retry') {
       if (runningBadge) runningBadge.style.display = '';
       const badgeText = runningBadge ? runningBadge.querySelector('.running-status-text') : null;

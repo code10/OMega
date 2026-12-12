@@ -310,6 +310,10 @@ export async function executeAgentRun(
       telemetry.updatePeakContext(agent.history);
 
       const shouldStream = options.stream !== false && !options.responseFormat;
+      const onStatus = (message: string) => {
+        if (!message) return;
+        agent.emit('status', { step: currentStep, message, provider: activeTurnProvider, model: activeTurnModel });
+      };
       const onToken = shouldStream
         ? (token: string) => {
             if (typeof options.onToken === 'function') options.onToken(token, currentStep);
@@ -414,6 +418,7 @@ export async function executeAgentRun(
             promptCacheKey: agent.sessionId,
             ...(lastResponseId ? { previousResponseId: lastResponseId } : {}),
             onToken,
+            onStatus,
             onToolCallReady,
             signal: combinedSignal
           },

@@ -558,6 +558,7 @@ export interface ProviderChatOptions {
   maxTokens?: number;
   responseFormat?: Record<string, unknown>;
   onToken?: (token: string) => void;
+  onStatus?: (message: string) => void;
   signal?: AbortSignal;
 }
 

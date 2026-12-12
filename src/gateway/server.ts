@@ -446,6 +446,7 @@ export async function startGateway(options: Record<string, any> = {}) {
           sessionAgent.setProvider(sessionAgent.config.provider, reqModel.trim());
         }
         const onStepStart = (d: any) => sendEvent('step_start', d);
+        const onStatus = (d: any) => sendEvent('status', d);
         const onThought = (d: any) => sendEvent('thought', d);
         const onToken = (d: any) => sendEvent('token', d);
         const onToolStart = (d: any) => sendEvent('tool_start', d);
@@ -454,6 +455,7 @@ export async function startGateway(options: Record<string, any> = {}) {
         const onFallback = (d: any) => sendEvent('fallback', d);
 
         sessionAgent.on('step_start', onStepStart);
+        sessionAgent.on('status', onStatus);
         sessionAgent.on('thought', onThought);
         sessionAgent.on('token', onToken);
         sessionAgent.on('tool_start', onToolStart);
@@ -467,6 +469,7 @@ export async function startGateway(options: Record<string, any> = {}) {
         const cleanup = () => {
           clearInterval(heartbeatTimer);
           sessionAgent.off('step_start', onStepStart);
+          sessionAgent.off('status', onStatus);
           sessionAgent.off('thought', onThought);
           sessionAgent.off('token', onToken);
           sessionAgent.off('tool_start', onToolStart);

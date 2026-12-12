@@ -4,6 +4,7 @@ import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:chil
 import { fileURLToPath } from 'node:url';
 import readline from 'node:readline';
 import { BaseProvider, normalizeProviderUsage } from './base.js';
+import { hasGgufWeights, sharedLlamaCppRuntime } from './llamaCppRuntime.js';
 import { ModelService } from '../modelService.js';
 import { detectSystemHardware } from '../deviceSpecs.js';
 import type {
@@ -20,6 +21,7 @@ interface PendingRequest {
   resolve: (res: ProviderChatResult) => void;
   reject: (err: Error) => void;
   onDelta?: (text: string) => void;
+  onStatus?: (message: string) => void;
 }
 
 class StdioSafetensorsWorker {
@@ -116,6 +118,8 @@ class StdioSafetensorsWorker {
 
         if (msg.type === 'delta' && typeof msg.text === 'string') {
           req.onDelta?.(msg.text);
+        } else if (msg.type === 'status' && typeof msg.message === 'string') {
+          req.onStatus?.(msg.message);
         } else if (msg.type === 'done') {
           this.pending.delete(String(msg.id));
           req.resolve({
@@ -169,6 +173,7 @@ class StdioSafetensorsWorker {
     stream?: boolean;
     signal?: AbortSignal;
     onDelta?: (text: string) => void;
+    onStatus?: (message: string) => void;
   }): Promise<ProviderChatResult> {
     if (params.signal?.aborted) {
       const err = new Error('The operation was aborted');
@@ -222,7 +227,8 @@ class StdioSafetensorsWorker {
       this.pending.set(id, {
         resolve: (res) => { cleanup(); resolve(res); },
         reject: (err) => { cleanup(); reject(err); },
-        onDelta: params.onDelta
+        onDelta: params.onDelta,
+        onStatus: params.onStatus
       });
       this.proc!.stdin.write(`${JSON.stringify(payload)}\n`, 'utf8', (err) => {
         if (err) {
@@ -392,8 +398,8 @@ export class LocalDirectProvider extends BaseProvider {
     const diskModels = installed.filter((m) => m.localPath && fs.existsSync(m.localPath));
     if (diskModels.length === 0) {
       throw new Error(
-        'No local model folders (.safetensors or .onnx) were found on this PC. ' +
-        'Place a model folder on your Desktop or ~/models (or set LOCAL_MODELS_DIR).'
+        'No local model folders or files (.gguf, .safetensors, or .onnx) were found on this PC. ' +
+        'Place a model folder or .gguf file on your Desktop or ~/models (or set LOCAL_MODELS_DIR).'
       );
     }
 
@@ -462,8 +468,47 @@ export class LocalDirectProvider extends BaseProvider {
     const { id, dir } = await this.resolveLocalModelDir();
     const messages = buildLocalMessages(options);
     const onDelta = typeof options.onToken === 'function' ? options.onToken : undefined;
+    const onStatus = typeof options.onStatus === 'function' ? options.onStatus : undefined;
     let res: ProviderChatResult;
-    if (hasOnnxWeights(dir)) {
+    if (hasGgufWeights(dir)) {
+      const normalizedMsgs = messages.map((m: any) => {
+        const role = m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user';
+        // Preserve multimodal content arrays (text + image_url) for vision mmproj models
+        if (Array.isArray(m.content)) {
+          const parts = m.content
+            .map((part: any) => {
+              if (!part || typeof part !== 'object') return null;
+              if (part.type === 'text' && typeof part.text === 'string') {
+                return { type: 'text', text: part.text };
+              }
+              if (part.type === 'image_url' && part.image_url?.url) {
+                return { type: 'image_url', image_url: { url: String(part.image_url.url) } };
+              }
+              if (part.type === 'image' && part.data && part.mimeType) {
+                return { type: 'image_url', image_url: { url: `data:${part.mimeType};base64,${part.data}` } };
+              }
+              return null;
+            })
+            .filter(Boolean);
+          return { role, content: parts.length > 0 ? parts : '' };
+        }
+        return {
+          role,
+          content: typeof m.content === 'string' ? m.content : String(m.content ?? '')
+        };
+      });
+      res = await sharedLlamaCppRuntime.chat({
+        modelPath: dir,
+        modelId: id,
+        messages: normalizedMsgs,
+        temperature: options.temperature,
+        maxTokens: options.maxTokens,
+        stream: Boolean(onDelta),
+        signal: options.signal,
+        onDelta,
+        onStatus
+      });
+    } else if (hasOnnxWeights(dir)) {
       res = await this.runOnnxInProcess(dir, { ...options, messages });
       if (res.content && onDelta) onDelta(res.content);
     } else {
@@ -477,7 +522,8 @@ export class LocalDirectProvider extends BaseProvider {
         maxTokens: options.maxTokens,
         stream: Boolean(onDelta),
         signal: options.signal,
-        onDelta
+        onDelta,
+        onStatus
       });
     }
     if (Array.isArray(options.tools) && options.tools.length > 0 && res.content) {
@@ -501,6 +547,10 @@ export class LocalDirectProvider extends BaseProvider {
 
   async warmup(): Promise<string> {
     const { id, dir } = await this.resolveLocalModelDir();
+    if (hasGgufWeights(dir)) {
+      await sharedLlamaCppRuntime.warmup(dir);
+      return id;
+    }
     if (hasOnnxWeights(dir)) {
       const hw = await detectSystemHardware();
       const device = hw.accelerator === 'cuda' ? 'cuda' : hw.accelerator === 'directml' ? 'dml' : 'cpu';
