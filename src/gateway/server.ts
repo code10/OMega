@@ -643,6 +643,35 @@ export async function startGateway(options: Record<string, any> = {}) {
       return;
     }
 
+    // 6h-2. Workspace Maintenance: inspect & clear .om_snapshots and .om-worktrees
+    if (pathname === '/api/workspace/artifacts' && req.method === 'GET') {
+      const snapshotsCount = reqAgent.snapshots.listRuns().length;
+      const worktreesCount = typeof reqAgent.git?.listWorktreeDirs === 'function'
+        ? reqAgent.git.listWorktreeDirs().length
+        : 0;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ success: true, snapshotsCount, worktreesCount }, null, 2));
+      return;
+    }
+
+    if (pathname === '/api/workspace/cleanup' && req.method === 'POST') {
+      const data: Record<string, any> = (await readJsonBody(req, res)) || {};
+      const clearSnapshots = data.snapshots !== false;
+      const clearWorktrees = data.worktrees !== false;
+      const snapRes = clearSnapshots ? reqAgent.snapshots.clearAll() : { removedSnapshots: 0 };
+      const wtRes = clearWorktrees && typeof reqAgent.git?.clearWorktrees === 'function'
+        ? reqAgent.git.clearWorktrees()
+        : { removedWorktrees: 0, prunedBranches: 0 };
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({
+        success: true,
+        removedSnapshots: snapRes.removedSnapshots,
+        removedWorktrees: wtRes.removedWorktrees,
+        prunedBranches: wtRes.prunedBranches
+      }, null, 2));
+      return;
+    }
+
     // 6i. Daemon Schedules, Triggers, Runs & Webhook Triggers
     if (await handleDaemonRoutes({ req, res, pathname, url, daemon, agent: reqAgent, persistConfig })) {
       return;

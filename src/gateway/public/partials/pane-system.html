@@ -74,6 +74,38 @@
               </div>
             </details>
 
+            <!-- Workspace Maintenance (.om_snapshots & .om-worktrees) -->
+            <details class="specs-card specs-card-stack specs-collapsible" id="workspaceCleanupCard" open>
+              <summary class="specs-card-summary">
+                <div class="specs-summary-left">
+                  <svg class="specs-chevron" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                  <h4>Workspace Maintenance</h4>
+                </div>
+                <span class="status-chip-online" id="workspaceCleanupBadge">Snapshots &amp; Worktrees</span>
+              </summary>
+              <div class="specs-collapsible-body">
+                <div class="audit-toolbar-controls" style="justify-content: space-between; align-items: center; margin-bottom: 0.75rem;">
+                  <span id="workspaceCleanupStatus" style="font-size: 0.82rem; color: var(--text-muted);">Clean up leftover .om_snapshots and isolated .om-worktrees folders.</span>
+                  <div style="display: flex; gap: 0.5rem;">
+                    <button type="button" class="btn-xs ghost-xs" id="refreshWorkspaceArtifactsBtn" title="Refresh counts">Refresh</button>
+                    <button type="button" class="btn-xs danger-xs" id="clearWorkspaceArtifactsBtn" title="Delete .om_snapshots, .om-worktrees, and orphaned worktree branches">Clear Snapshots &amp; Worktrees</button>
+                  </div>
+                </div>
+                <div class="telemetry-grid" style="margin: 0.5rem 0 0;">
+                  <div class="stat-card">
+                    <span class="stat-label">.om_snapshots</span>
+                    <span class="stat-val" id="sysSnapshotsCount">0</span>
+                    <span class="stat-sub">Saved run rollback snapshots</span>
+                  </div>
+                  <div class="stat-card">
+                    <span class="stat-label">.om-worktrees</span>
+                    <span class="stat-val" id="sysWorktreesCount">0</span>
+                    <span class="stat-sub">Isolated task git worktrees</span>
+                  </div>
+                </div>
+              </div>
+            </details>
+
             <!-- Tamper-Evident Audit Ledger & Cost Telemetry -->
             <details class="specs-card specs-card-stack specs-collapsible" id="auditLedgerCard">
               <summary class="specs-card-summary">

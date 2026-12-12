@@ -293,9 +293,29 @@ function hasOnnxWeights(dirPath: string): boolean {
   return false;
 }
 
+function coerceXmlParamValue(raw: string): any {
+  const trimmed = raw.trim();
+  if (trimmed === 'true') return true;
+  if (trimmed === 'false') return false;
+  if (trimmed === 'null') return null;
+  if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+    const n = Number(trimmed);
+    if (Number.isFinite(n)) return n;
+  }
+  if ((trimmed.startsWith('{') && trimmed.endsWith('}')) || (trimmed.startsWith('[') && trimmed.endsWith(']'))) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      // keep as string
+    }
+  }
+  return trimmed;
+}
+
 /**
- * Parse lightweight `<tool_call>{"name":"...","args":{...}}</tool_call>` blocks
- * emitted by local `.safetensors` / ONNX models so local models can invoke OMega tools.
+ * Parse `<tool_call>` blocks emitted by local GGUF / `.safetensors` / ONNX models
+ * in either JSON (`{"name":"...","args":{...}}`) or XML (`<function=name><parameter=k>v</parameter></function>`)
+ * format so local models can invoke OMega tools cleanly without leaking raw markup.
  */
 export function parseLocalToolCalls(
   rawText: string
@@ -304,9 +324,12 @@ export function parseLocalToolCalls(
     return { content: rawText, toolCalls: [] };
   }
   const toolCalls: Array<{ id: string; name: string; args: Record<string, any> }> = [];
-  const cleaned = rawText.replace(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi, (_match, jsonBody: string) => {
+  const cleaned = rawText.replace(/<tool_call>\s*([\s\S]*?)\s*<\/tool_call>/gi, (_match, rawBody: string) => {
+    const body = rawBody.trim();
+
+    // 1. JSON format: {"name": "...", "args" | "arguments": {...}}
     try {
-      const parsed = JSON.parse(jsonBody.trim());
+      const parsed = JSON.parse(body);
       const name = typeof parsed?.name === 'string' ? parsed.name.trim() : '';
       if (name) {
         const rawArgs = parsed.args ?? parsed.arguments ?? {};
@@ -319,11 +342,38 @@ export function parseLocalToolCalls(
         return '';
       }
     } catch {
-      // keep malformed block as text so nothing is silently lost
+      // Not JSON; try XML formats below
     }
+
+    // 2. XML Qwen/LFM format: <function=tool_name><parameter=key>val</parameter>...</function>
+    const fnEqMatch = body.match(/<function\s*=\s*["']?([a-zA-Z0-9_.:-]+)["']?\s*>([\s\S]*?)<\/function>/i)
+      || body.match(/<invoke\s+name\s*=\s*["']([a-zA-Z0-9_.:-]+)["']\s*>([\s\S]*?)<\/invoke>/i);
+    if (fnEqMatch) {
+      const name = fnEqMatch[1].trim();
+      const inner = fnEqMatch[2] || '';
+      const args: Record<string, any> = {};
+      const paramRe = /<parameter(?:\s*=\s*["']?([a-zA-Z0-9_.:-]+)["']?|\s+name\s*=\s*["']([a-zA-Z0-9_.:-]+)["'])\s*>([\s\S]*?)<\/parameter>/gi;
+      let pm: RegExpExecArray | null;
+      while ((pm = paramRe.exec(inner)) !== null) {
+        const key = (pm[1] || pm[2] || '').trim();
+        if (key) {
+          args[key] = coerceXmlParamValue(pm[3] || '');
+        }
+      }
+      toolCalls.push({
+        id: `local_call_${Date.now().toString(36)}_${toolCalls.length + 1}`,
+        name,
+        args
+      });
+      return '';
+    }
+
     return _match;
   });
-  return { content: cleaned.trim(), toolCalls };
+  // Strip any unclosed/truncated <tool_call> block (e.g. when a model hits max_tokens mid-call)
+  // so raw XML markup never leaks into the chat UI.
+  const withoutTruncated = cleaned.replace(/<tool_call>[\s\S]*$/i, '');
+  return { content: withoutTruncated.trim(), toolCalls };
 }
 
 function buildLocalMessages(options: ProviderChatOptions): any[] {
@@ -343,7 +393,9 @@ function buildLocalMessages(options: ProviderChatOptions): any[] {
       .slice(0, 20);
     if (names.length > 0) {
       sysParts.push(
-        `To call a tool, output <tool_call>{"name":"tool_name","args":{...}}</tool_call>. Available: ${names.join(', ')}.`
+        `For general knowledge or conversation, answer directly in plain text without calling tools. ` +
+        `Only when the user asks to inspect files, run commands, or fetch external data, call a tool with ` +
+        `<tool_call>{"name":"tool_name","args":{...}}</tool_call>. Available: ${names.join(', ')}.`
       );
     }
   }
@@ -467,10 +519,36 @@ export class LocalDirectProvider extends BaseProvider {
   async chat(options: ProviderChatOptions): Promise<ProviderChatResult> {
     const { id, dir } = await this.resolveLocalModelDir();
     const messages = buildLocalMessages(options);
-    const onDelta = typeof options.onToken === 'function' ? options.onToken : undefined;
+    const rawOnDelta = typeof options.onToken === 'function' ? options.onToken : undefined;
     const onStatus = typeof options.onStatus === 'function' ? options.onStatus : undefined;
+    // Suppress raw <tool_call> markup from streaming into the chat bubble while a local model writes a tool call
+    let suppressedToolStream = false;
+    let streamPrefixBuf = '';
+    const onDelta = rawOnDelta
+      ? (chunk: string) => {
+          if (suppressedToolStream) return;
+          streamPrefixBuf += chunk;
+          const idx = streamPrefixBuf.indexOf('<tool_call');
+          if (idx !== -1) {
+            suppressedToolStream = true;
+            return;
+          }
+          // Hold only a tiny tail if chunk ends with a partial '<tool_call' prefix
+          const partial = streamPrefixBuf.match(/<t(?:o(?:o(?:l(?:_(?:c(?:a(?:l(?:l)?)?)?)?)?)?)?)?$/);
+          if (partial) {
+            const safe = streamPrefixBuf.slice(0, streamPrefixBuf.length - partial[0].length);
+            if (safe) rawOnDelta(safe);
+            streamPrefixBuf = partial[0];
+          } else {
+            rawOnDelta(streamPrefixBuf);
+            streamPrefixBuf = '';
+          }
+        }
+      : undefined;
     let res: ProviderChatResult;
     if (hasGgufWeights(dir)) {
+      // Release any previously loaded safetensors worker so VRAM/RAM is freed on model switch
+      sharedStdioWorker.shutdown();
       const normalizedMsgs = messages.map((m: any) => {
         const role = m.role === 'assistant' ? 'assistant' : m.role === 'system' ? 'system' : 'user';
         // Preserve multimodal content arrays (text + image_url) for vision mmproj models
@@ -509,9 +587,13 @@ export class LocalDirectProvider extends BaseProvider {
         onStatus
       });
     } else if (hasOnnxWeights(dir)) {
+      sharedLlamaCppRuntime.shutdown();
+      sharedStdioWorker.shutdown();
       res = await this.runOnnxInProcess(dir, { ...options, messages });
       if (res.content && onDelta) onDelta(res.content);
     } else {
+      // Release any previously running GGUF llama-server before loading safetensors
+      sharedLlamaCppRuntime.shutdown();
       res = await sharedStdioWorker.chat({
         modelDir: dir,
         modelId: id,
@@ -526,9 +608,13 @@ export class LocalDirectProvider extends BaseProvider {
         onStatus
       });
     }
+    if (!suppressedToolStream && streamPrefixBuf && rawOnDelta) {
+      rawOnDelta(streamPrefixBuf);
+      streamPrefixBuf = '';
+    }
     if (Array.isArray(options.tools) && options.tools.length > 0 && res.content) {
       const parsed = parseLocalToolCalls(res.content);
-      if (parsed.toolCalls.length > 0) {
+      if (parsed.toolCalls.length > 0 || parsed.content !== res.content) {
         return { ...res, content: parsed.content, toolCalls: parsed.toolCalls };
       }
     }

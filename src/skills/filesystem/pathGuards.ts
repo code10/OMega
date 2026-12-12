@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { PACKAGE_ROOT_DIR } from '../../config.js';
 import type { SkillContext } from '../../types.js';
@@ -25,12 +26,22 @@ function isWithinRoot(target: string, root: string): boolean {
   return !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
+function expandHomePrefix(filePath: string): string {
+  const trimmed = String(filePath || '');
+  if (trimmed === '~') return os.homedir();
+  if (trimmed.startsWith('~/') || trimmed.startsWith('~\\')) {
+    return path.join(os.homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
 export function resolveSafePath(filePath: string, baseDir = process.cwd(), context: SkillContext = {}): string {
   const security = context?.config?.security || {};
   const workspaceRoot = resolveRealOrAbs(baseDir || process.cwd());
-  const rawTarget = path.isAbsolute(filePath)
-    ? filePath
-    : path.resolve(workspaceRoot, filePath);
+  const expanded = expandHomePrefix(filePath);
+  const rawTarget = path.isAbsolute(expanded)
+    ? expanded
+    : path.resolve(workspaceRoot, expanded);
   const resolvedTarget = resolveRealOrAbs(rawTarget);
 
   if (security.allowExternalPaths === true) {

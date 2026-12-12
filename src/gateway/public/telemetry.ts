@@ -26,6 +26,11 @@ export function initTelemetry() {
   const auditTotalCalls = byId('auditTotalCalls');
   const auditTopModels = byId('auditTopModels');
   const auditLedgerList = byId('auditLedgerList');
+  const sysSnapshotsCount = byId('sysSnapshotsCount');
+  const sysWorktreesCount = byId('sysWorktreesCount');
+  const workspaceCleanupStatus = byId('workspaceCleanupStatus');
+  const refreshWorkspaceArtifactsBtn = byId<HTMLButtonElement>('refreshWorkspaceArtifactsBtn');
+  const clearWorkspaceArtifactsBtn = byId<HTMLButtonElement>('clearWorkspaceArtifactsBtn');
 
   const activityEntries: any[] = [];
 
@@ -289,6 +294,56 @@ export function initTelemetry() {
     } catch (_) {
       // Non-fatal UI refresh failure
     }
+    void loadWorkspaceArtifacts();
+  }
+
+  async function loadWorkspaceArtifacts() {
+    try {
+      const res = await fetch('/api/workspace/artifacts');
+      if (!res.ok) return;
+      const data = await res.json();
+      if (sysSnapshotsCount) sysSnapshotsCount.textContent = String(data.snapshotsCount ?? 0);
+      if (sysWorktreesCount) sysWorktreesCount.textContent = String(data.worktreesCount ?? 0);
+    } catch {
+      // Non-fatal UI refresh failure
+    }
+  }
+
+  if (refreshWorkspaceArtifactsBtn) {
+    refreshWorkspaceArtifactsBtn.addEventListener('click', () => {
+      void loadWorkspaceArtifacts();
+    });
+  }
+  if (clearWorkspaceArtifactsBtn) {
+    clearWorkspaceArtifactsBtn.addEventListener('click', () => {
+      openConfirmModal({
+        title: 'Clear snapshots & worktrees',
+        lead: 'Delete all .om_snapshots and leftover .om-worktrees?',
+        description: 'This permanently removes rollback snapshots, isolated task worktree folders, and orphaned om-wt-run_* branches. Your main branch is untouched.',
+        confirmLabel: 'Clear all',
+        pendingLabel: 'Cleaning...',
+        onConfirm: async () => {
+          clearWorkspaceArtifactsBtn.disabled = true;
+          try {
+            const res = await fetch('/api/workspace/cleanup', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ snapshots: true, worktrees: true })
+            });
+            if (!res.ok) {
+              return `Failed to clean workspace (${res.status})`;
+            }
+            const data = await res.json();
+            if (workspaceCleanupStatus) {
+              workspaceCleanupStatus.textContent = `Cleaned ${data.removedSnapshots ?? 0} snapshot(s), ${data.removedWorktrees ?? 0} worktree(s), and ${data.prunedBranches ?? 0} orphaned branch(es).`;
+            }
+            await loadWorkspaceArtifacts();
+          } finally {
+            clearWorkspaceArtifactsBtn.disabled = false;
+          }
+        }
+      });
+    });
   }
 
   if (refreshAuditBtn) {

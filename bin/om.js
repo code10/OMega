@@ -405,6 +405,7 @@ function printHelp() {
     ['/memory', 'Display contents of long-term MEMORY.md'],
     ['/journal', "Display today's activity journal log"],
     ['/clear', 'Clear screen and conversation clean as new (keeps session)'],
+    ['/cleanup', 'Clear .om_snapshots and leftover .om-worktrees (prunes orphaned branches)'],
     ['/new', 'Start a brand new conversation session'],
     ['/undo [runId]', 'Rollback write/patch/delete/move file changes from a run (excludes shell, terminal, and git changes)'],
     ['/fork <step>', 'Fork current session from a specific step into a new branch'],
@@ -888,6 +889,22 @@ Launcher & Provider Options:
   if (args[0] === 'gateway' || args.includes('--gateway')) {
     const { startGateway } = await loadGateway();
     await startGateway(cliOverrides);
+    return;
+  }
+
+  // Subcommand: cleanup / clean (clear .om_snapshots and .om-worktrees)
+  if (args[0] === 'cleanup' || args[0] === 'clean') {
+    const [{ WorkspaceSnapshotManager }, { OMGitManager }] = await Promise.all([
+      import('../dist/snapshot.js'),
+      import('../dist/git.js')
+    ]);
+    const wsDir = cliOverrides.workspaceDir || process.cwd();
+    const snapRes = new WorkspaceSnapshotManager(wsDir).clearAll();
+    const wtRes = new OMGitManager(wsDir).clearWorktrees();
+    console.log(
+      `${C.green}Workspace cleaned:${C.reset} removed ${snapRes.removedSnapshots} snapshot(s), ` +
+      `${wtRes.removedWorktrees} worktree(s), and pruned ${wtRes.prunedBranches} orphaned branch(es).`
+    );
     return;
   }
 
@@ -1529,6 +1546,20 @@ Launcher & Provider Options:
         agent.clearCurrentSession();
         printBanner(agent.config, agent.skills.list(), true, agent.sessionId);
         console.log(`${C.green}Page cleared.${C.reset}\n`);
+        continue;
+      }
+
+      if (trimmed === '/cleanup' || trimmed === '/clean') {
+        const snapRes = typeof agent.snapshots?.clearAll === 'function'
+          ? agent.snapshots.clearAll()
+          : { removedSnapshots: 0 };
+        const wtRes = typeof agent.git?.clearWorktrees === 'function'
+          ? agent.git.clearWorktrees()
+          : { removedWorktrees: 0, prunedBranches: 0 };
+        console.log(
+          `\n${C.green}Workspace cleaned:${C.reset} removed ${snapRes.removedSnapshots} snapshot(s), ` +
+          `${wtRes.removedWorktrees} worktree(s), and pruned ${wtRes.prunedBranches} orphaned branch(es).\n`
+        );
         continue;
       }
 

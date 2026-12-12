@@ -273,6 +273,8 @@ export class OMAgent extends EventEmitter {
 
     this.config.provider = pName;
     this.config.model = OMAgent.normalizeModel(modelOverride || defaultModels[pName] || this.config.model);
+    // Clear any sticky session pin so an explicit mid-session model switch is strictly honored
+    this.router?.clearSessionPin?.(this.sessionId);
     this.provider = createProvider({
       ...this.config,
       provider: pName,

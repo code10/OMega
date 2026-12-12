@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
 import path from 'node:path';
 import { defaultLocalExecutionBackend } from './execution/backend.js';
 import type { ExecutionBackend } from './types.js';
@@ -279,6 +280,89 @@ export class OMGitManager {
       }
     }
     return { discarded: true, branch: branchName || null };
+  }
+
+  /**
+   * List leftover isolated worktree directories inside `.om-worktrees`.
+   */
+  listWorktreeDirs(): string[] {
+    const wtRoot = path.join(this.workspaceDir, '.om-worktrees');
+    if (!fs.existsSync(wtRoot)) return [];
+    try {
+      return fs
+        .readdirSync(wtRoot, { withFileTypes: true })
+        .filter((d) => d.isDirectory())
+        .map((d) => path.join(wtRoot, d.name));
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Remove all leftover isolated worktrees under `.om-worktrees`, prune Git worktree metadata,
+   * and delete orphaned `om-wt-run_*` / `om-daemon-*` branches.
+   */
+  clearWorktrees(): { removedWorktrees: number; prunedBranches: number } {
+    const wtRoot = path.join(this.workspaceDir, '.om-worktrees');
+    const dirs = this.listWorktreeDirs();
+    let removedWorktrees = 0;
+    const isRepo = this.isGitRepo();
+
+    for (const dir of dirs) {
+      if (isRepo) {
+        try {
+          this._exec(['worktree', 'remove', '--force', dir]);
+        } catch {
+          // Fall back to direct fs removal below
+        }
+      }
+      if (fs.existsSync(dir)) {
+        try {
+          fs.rmSync(dir, { recursive: true, force: true });
+        } catch {
+          // Ignore locked files
+        }
+      }
+      if (!fs.existsSync(dir)) removedWorktrees++;
+    }
+
+    if (fs.existsSync(wtRoot)) {
+      try {
+        if (fs.readdirSync(wtRoot).length === 0) {
+          fs.rmSync(wtRoot, { recursive: true, force: true });
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    let prunedBranches = 0;
+    if (isRepo) {
+      try {
+        this._exec(['worktree', 'prune']);
+      } catch {
+        // Ignore
+      }
+      try {
+        const rawBranches = this._exec(['branch', '--list', 'om-wt-run_*', 'om-daemon-*']);
+        const names = rawBranches
+          .split(/\r?\n/)
+          .map((line) => line.replace(/^\*?\s+/, '').trim())
+          .filter(Boolean);
+        for (const name of names) {
+          try {
+            this._exec(['branch', '-D', name]);
+            prunedBranches++;
+          } catch {
+            // Ignore active or already-deleted branches
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    }
+
+    return { removedWorktrees, prunedBranches };
   }
 
   /**

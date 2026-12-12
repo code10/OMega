@@ -757,6 +757,9 @@ export class LlamaCppRuntimeManager {
           messages: msgs,
           temperature: params.temperature ?? 0.2,
           max_tokens: maxTokens,
+          repeat_penalty: 1.15,
+          repeat_last_n: 64,
+          presence_penalty: 0.1,
           stream: wantStream,
           ...(wantStream ? { stream_options: { include_usage: true } } : {})
         })

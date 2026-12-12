@@ -14,6 +14,7 @@ import {
   resolveDefaultCtxSize,
   trimMessagesToTokenBudget
 } from '../dist/providers/llamaCppRuntime.js';
+import { parseLocalToolCalls } from '../dist/providers/localDirect.js';
 
 test('selectLlamaCppAssetPlan picks dynamic CPU-dispatched + Vulkan/Metal binaries across platforms', () => {
   const winGpu = selectLlamaCppAssetPlan({ platform: 'win32', arch: 'x64', hasGpu: true, accelerator: 'cuda' });
@@ -110,4 +111,39 @@ test('resolveDefaultCtxSize scales with hardware and trimMessagesToTokenBudget p
   assert.equal(trimmed[0].role, 'system');
   assert.equal(trimmed[trimmed.length - 1].content, 'Latest short question?');
   assert.ok(trimmed.length < msgs.length);
+});
+
+test('parseLocalToolCalls parses both JSON and XML (<function=...><parameter=...>) tool calls', () => {
+  const xmlCall = `<tool_call>
+<function=search_files>
+<parameter=path>
+C:\\Users\\Saad Abbas\\Desktop\\OMega
+</parameter>
+<parameter=pattern>
+president|United States
+</parameter>
+<parameter=maxResults>
+10
+</parameter>
+</function>
+</tool_call>`;
+  const parsedXml = parseLocalToolCalls(xmlCall);
+  assert.equal(parsedXml.content, '');
+  assert.equal(parsedXml.toolCalls.length, 1);
+  assert.equal(parsedXml.toolCalls[0].name, 'search_files');
+  assert.equal(parsedXml.toolCalls[0].args.path, 'C:\\Users\\Saad Abbas\\Desktop\\OMega');
+  assert.equal(parsedXml.toolCalls[0].args.pattern, 'president|United States');
+  assert.equal(parsedXml.toolCalls[0].args.maxResults, 10);
+
+  const jsonCall = `Checking now.\n<tool_call>{"name":"read_file","args":{"path":"package.json"}}</tool_call>`;
+  const parsedJson = parseLocalToolCalls(jsonCall);
+  assert.equal(parsedJson.content, 'Checking now.');
+  assert.equal(parsedJson.toolCalls.length, 1);
+  assert.equal(parsedJson.toolCalls[0].name, 'read_file');
+  assert.equal(parsedJson.toolCalls[0].args.path, 'package.json');
+
+  const truncated = `Let me search.\n<tool_call>\n<function=search_files>\n<parameter=pattern>\n(root|root|root`;
+  const parsedTrunc = parseLocalToolCalls(truncated);
+  assert.equal(parsedTrunc.content, 'Let me search.');
+  assert.equal(parsedTrunc.toolCalls.length, 0);
 });

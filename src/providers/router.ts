@@ -229,6 +229,10 @@ export class ModelRouter {
     };
   }
 
+  clearSessionPin(sessionId?: string): void {
+    this.selector?.clearSessionPin(sessionId);
+  }
+
   async _getHardwareSnapshot(options: Record<string, any> = {}, ttlMs = 5000): Promise<DeviceSpecsSnapshot> {
     if (options.hardwareSpecs) return options.hardwareSpecs;
     const now = Date.now();

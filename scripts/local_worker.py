@@ -850,7 +850,11 @@ def _compact_dynamic_context(text: str, max_ctx_chars: int = 500) -> str:
     return f"{ctx_block[:max_ctx_chars].rstrip()}...\n\n{user_part}"
 
 
-def normalize_messages(raw_messages: List[Dict[str, Any]], compact_for_cpu: bool = False) -> List[Dict[str, str]]:
+def normalize_messages(
+    raw_messages: List[Dict[str, Any]],
+    compact_for_cpu: bool = False,
+    model_id: str = "",
+) -> List[Dict[str, str]]:
     sys_msg = None
     turns: List[Dict[str, str]] = []
     for m in raw_messages:
@@ -860,8 +864,8 @@ def normalize_messages(raw_messages: List[Dict[str, Any]], compact_for_cpu: bool
             continue
         if role == "system":
             if sys_msg is None:
-                if compact_for_cpu and len(text) > 320:
-                    text = text[:320].rstrip() + "..."
+                if compact_for_cpu and len(text) > 480:
+                    text = text[:480].rstrip() + "..."
                 sys_msg = {"role": "system", "content": text}
             continue
         if role not in ("user", "assistant"):
@@ -881,8 +885,9 @@ def normalize_messages(raw_messages: List[Dict[str, Any]], compact_for_cpu: bool
         turns = [{"role": "user", "content": "Hello"}]
     # Use date-only (stable across turns) so the prefix KV-cache hits on turn 2+
     now_str = datetime.datetime.now().strftime("%A, %B %d, %Y")
+    model_prefix = f"Active model: {model_id}. " if model_id else ""
     runtime_prefix = (
-        f"Current local date: {now_str}. "
+        f"{model_prefix}Current local date: {now_str}. "
         "Answer directly and concisely, then stop."
     )
     if not sys_msg:
@@ -918,7 +923,7 @@ def handle_chat(req: Dict[str, Any], cancel_event: Optional[threading.Event] = N
 
     load_model(model_dir, model_id, req_id)
     compact_for_cpu = bool(STATE.get("is_cpu", False))
-    messages = normalize_messages(req.get("messages") or [], compact_for_cpu=compact_for_cpu)
+    messages = normalize_messages(req.get("messages") or [], compact_for_cpu=compact_for_cpu, model_id=model_id)
 
     # Fast-path: native llama.cpp GGUF execution (5-15x faster on CPU than PyTorch)
     gguf_llm = STATE.get("gguf_llm")

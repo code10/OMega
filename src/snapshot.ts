@@ -216,5 +216,23 @@ export class WorkspaceSnapshotManager {
     }
     return { success: true, runId, restored, deleted };
   }
+
+  /**
+   * Remove all stored workspace snapshots under `.om_snapshots`.
+   */
+  clearAll(): { removedSnapshots: number } {
+    let removedSnapshots = 0;
+    try {
+      if (fs.existsSync(this.snapshotRoot)) {
+        const entries = fs.readdirSync(this.snapshotRoot, { withFileTypes: true });
+        removedSnapshots = entries.filter((e) => e.isDirectory()).length || (entries.length > 0 ? 1 : 0);
+        fs.rmSync(this.snapshotRoot, { recursive: true, force: true });
+      }
+    } catch {
+      // Ignore cleanup errors on already-removed paths
+    }
+    this.runs.clear();
+    return { removedSnapshots };
+  }
 }
 

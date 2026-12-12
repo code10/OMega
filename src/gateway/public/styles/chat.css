@@ -706,6 +706,8 @@ body.light-theme .message-row.user-msg .msg-bubble,
   color: var(--text-primary);
   font-size: 0.9rem;
   line-height: 1.65;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .final-markdown-response p {

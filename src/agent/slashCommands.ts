@@ -77,6 +77,27 @@ export function handleSlashControl(agent: any, trimmedPrompt: string) {
     return completion;
   }
 
+  if (trimmedPrompt === '/cleanup' || trimmedPrompt === '/clean') {
+    const snapRes = typeof agent.snapshots?.clearAll === 'function'
+      ? agent.snapshots.clearAll()
+      : { removedSnapshots: 0 };
+    const wtRes = typeof agent.git?.clearWorktrees === 'function'
+      ? agent.git.clearWorktrees()
+      : { removedWorktrees: 0, prunedBranches: 0 };
+    const msg = `Workspace cleaned: removed ${snapRes.removedSnapshots} snapshot(s), ${wtRes.removedWorktrees} worktree(s), and pruned ${wtRes.prunedBranches} orphaned branch(es).`;
+    const completion = {
+      content: msg,
+      answer: msg,
+      provider: agent.config.provider,
+      model: agent.config.model,
+      sessionId: agent.sessionId,
+      steps: [],
+      success: true
+    };
+    agent.emit('done', completion);
+    return completion;
+  }
+
   if (trimmedPrompt === '/new') {
     agent.reset();
     const msg = `Started new session: ${agent.sessionId}.`;
