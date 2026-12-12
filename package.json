@@ -37,6 +37,7 @@
     "dist/",
     "bin/",
     "scripts/local_worker.py",
+    "scripts/setup-local-python.mjs",
     "skills/",
     "om.config.json",
     "README.md"
@@ -47,6 +48,7 @@
     "prepare": "npm run build",
     "start": "node bin/om.js",
     "init": "node bin/om.js init",
+    "setup:local": "node scripts/setup-local-python.mjs",
     "gateway": "node bin/om.js gateway",
     "test": "npm run build && node scripts/run-tests.mjs",
     "test:coverage": "npm run build && node scripts/run-tests.mjs --coverage",

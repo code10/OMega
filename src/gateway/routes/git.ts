@@ -27,7 +27,11 @@ export async function handleGitRoutes(ctx: GitRouteContext): Promise<boolean> {
       sendJson(res, 200, { success: true, isGitRepo: false });
       return true;
     }
-    sendJson(res, 200, { success: true, isGitRepo: true, ...git.getStatus() });
+    try {
+      sendJson(res, 200, { success: true, isGitRepo: true, ...git.getStatus() });
+    } catch (err) {
+      sendJson(res, 500, { success: false, isGitRepo: true, error: getErrMsg(err) });
+    }
     return true;
   }
 
@@ -38,10 +42,14 @@ export async function handleGitRoutes(ctx: GitRouteContext): Promise<boolean> {
     }
     const baseRef = url.searchParams.get('base') || undefined;
     const file = url.searchParams.get('file') || undefined;
-    const diff = file
-      ? git._exec(['diff', ...(baseRef ? [baseRef] : []), '--', file])
-      : git.getDiff(baseRef);
-    sendJson(res, 200, { success: true, file: file || null, diff, empty: diff.length === 0 });
+    try {
+      const diff = file
+        ? git._exec(['diff', ...(baseRef ? [baseRef] : []), '--', file])
+        : git.getDiff(baseRef);
+      sendJson(res, 200, { success: true, file: file || null, diff, empty: diff.length === 0 });
+    } catch (err) {
+      sendJson(res, 500, { success: false, error: getErrMsg(err) });
+    }
     return true;
   }
 

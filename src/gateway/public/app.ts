@@ -716,8 +716,8 @@ document.addEventListener('DOMContentLoaded', () => {
       btn.title = locked ? lockTitle : defaultTitle;
     }
 
-    // 3. Temperature, Max Steps, and Machine Permissions sections
-    for (const sectionId of ['temperatureSection', 'maxStepsSection', 'machinePermissionsSection']) {
+    // 3. Temperature, Max Steps, Routing & Context, and Machine Permissions sections
+    for (const sectionId of ['temperatureSection', 'maxStepsSection', 'routingControlsSection', 'machinePermissionsSection']) {
       const section = document.getElementById(sectionId);
       if (!section) continue;
       section.classList.toggle('is-locked', locked);

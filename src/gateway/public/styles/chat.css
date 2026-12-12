@@ -3414,8 +3414,10 @@ body[data-run-state="error"] .chat-input-box {
 .md-code-block .tok-del { color: #ee6c59; background: rgba(238, 108, 89, 0.12); display: inline-block; width: 100%; }
 .md-code-block .tok-meta { color: #a584db; }
 
-/* Live Streaming Markdown Cursor */
-.streaming-markdown-live::after {
+/* Live Streaming Markdown Cursor (inline at end of last text block) */
+.streaming-markdown-live > :is(p, h1, h2, h3, h4, h5, h6, blockquote):last-child::after,
+.streaming-markdown-live > :is(ul, ol):last-child > li:last-child::after,
+.streaming-markdown-live > .md-code-block:last-child pre code::after {
   content: '';
   display: inline-block;
   width: 7px;

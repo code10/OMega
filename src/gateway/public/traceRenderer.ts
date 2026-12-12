@@ -237,6 +237,7 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
     }
 
     if (event === 'step_start') {
+      if (runningBadge) runningBadge.style.display = '';
       const badgeText = runningBadge ? runningBadge.querySelector('.running-status-text') : null;
       if (badgeText) {
         badgeText.textContent = data.step > 1 ? 'Reasoning...' : 'Thinking...';
@@ -245,12 +246,14 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
     }
 
     if (event === 'retry') {
+      if (runningBadge) runningBadge.style.display = '';
       const badgeText = runningBadge ? runningBadge.querySelector('.running-status-text') : null;
       if (badgeText) badgeText.textContent = `Retrying (${data.attempt}/${data.maxRetries})...`;
       return;
     }
 
     if (event === 'fallback') {
+      if (runningBadge) runningBadge.style.display = '';
       streamState.fallbacks.push(data);
       const badgeText = runningBadge ? runningBadge.querySelector('.running-status-text') : null;
       if (badgeText) badgeText.textContent = `Handed off to ${data.toProvider} (${data.toModel})...`;
@@ -264,6 +267,7 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
     }
 
     if (event === 'thought' && data.content) {
+      if (runningBadge) runningBadge.style.display = '';
       streamState.thoughts.push({ step: data.step, content: data.content });
       const badgeText = runningBadge ? runningBadge.querySelector('.running-status-text') : null;
       if (badgeText) badgeText.textContent = `Step ${data.step || 1} — Reasoning...`;
@@ -273,6 +277,7 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
     if (event === 'token') {
       const chunk = typeof data === 'string' ? data : String(data?.token ?? '');
       if (!chunk) return;
+      if (runningBadge) runningBadge.style.display = 'none';
       streamState.streamBuffer = (streamState.streamBuffer || '') + chunk;
       if (!streamState.streamEl) {
         const liveEl = document.createElement('div');
@@ -297,6 +302,7 @@ export function initTraceRenderer(deps: TraceRendererDeps) {
     }
 
     if (event === 'tool_start') {
+      if (runningBadge) runningBadge.style.display = '';
       if (streamState.streamRafId) {
         window.cancelAnimationFrame(streamState.streamRafId);
         streamState.streamRafId = null;

@@ -47,6 +47,40 @@ BATCH_QUEUE_LOCK = threading.Lock()
 BATCH_QUEUE: List[Tuple[Dict[str, Any], str, threading.Event]] = []
 
 
+_DLL_DIR_HANDLES: List[Any] = []
+
+
+def _register_windows_cuda_dll_dirs() -> None:
+    """Register pip-installed nvidia/*/bin DLL directories on Windows so ggml-cuda.dll finds cudart/cublas."""
+    if os.name != "nt" or _DLL_DIR_HANDLES:
+        return
+    try:
+        import site
+        roots = []
+        try:
+            roots.extend(site.getsitepackages())
+        except Exception:
+            pass
+        venv_sp = os.path.join(sys.prefix, "Lib", "site-packages")
+        if venv_sp not in roots:
+            roots.append(venv_sp)
+        for sp in roots:
+            nv_root = os.path.join(sp, "nvidia")
+            if not os.path.isdir(nv_root):
+                continue
+            for sub in os.listdir(nv_root):
+                bin_dir = os.path.join(nv_root, sub, "bin")
+                if os.path.isdir(bin_dir):
+                    try:
+                        _DLL_DIR_HANDLES.append(os.add_dll_directory(bin_dir))
+                    except Exception:
+                        pass
+                    if bin_dir not in os.environ.get("PATH", ""):
+                        os.environ["PATH"] = bin_dir + os.pathsep + os.environ.get("PATH", "")
+    except Exception:
+        pass
+
+
 def emit(payload: Dict[str, Any]) -> None:
     with EMIT_LOCK:
         sys.stdout.write(json.dumps(payload, ensure_ascii=False) + "\n")
@@ -118,9 +152,14 @@ def detect_runtime_hardware() -> Dict[str, Any]:
         "cpu_threads": physical_cores,
         "logical_cores": logical_cores,
     }
+    _register_windows_cuda_dll_dirs()
     try:
         import llama_cpp  # noqa: F401
         info["llama_cpp_available"] = True
+        try:
+            info["llama_cpp_gpu_offload"] = bool(llama_cpp.llama_supports_gpu_offload())
+        except Exception:
+            info["llama_cpp_gpu_offload"] = False
     except Exception:
         pass
     for mod_name, backend_name in (("optimum.quanto", "quanto"), ("hqq", "HQQ")):
@@ -139,10 +178,11 @@ def detect_runtime_hardware() -> Dict[str, Any]:
         )
         cc_major, cc_minor = getattr(props0, "major", 0), getattr(props0, "minor", 0)
         bf16_ok = False
-        try:
-            bf16_ok = bool(torch.cuda.is_bf16_supported())
-        except Exception:
-            bf16_ok = cc_major >= 8
+        if cc_major >= 8:
+            try:
+                bf16_ok = bool(torch.cuda.is_bf16_supported())
+            except Exception:
+                bf16_ok = True
         fa2_ok = False
         if cc_major >= 8:
             try:
@@ -372,12 +412,14 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
     gguf_path = find_gguf_file(abs_dir)
     if gguf_path is not None:
         try:
+            _register_windows_cuda_dll_dirs()
             from llama_cpp import Llama  # type: ignore
 
-            n_gpu_layers = -1 if (hw["cuda"] or hw["mps"]) else 0
+            gguf_has_gpu = bool(hw["cuda"] or hw["mps"] or hw.get("llama_cpp_gpu_offload"))
+            n_gpu_layers = -1 if gguf_has_gpu else 0
             n_threads = max(1, hw["cpu_threads"])
             accel_label = (
-                f"CUDA {hw['gpu_name']}" if hw["cuda"]
+                f"CUDA {hw['gpu_name'] or 'GPU'}" if (hw["cuda"] or hw.get("llama_cpp_gpu_offload"))
                 else ("Apple Metal" if hw["mps"] else f"CPU {n_threads} threads")
             )
             device_desc = f"llama.cpp GGUF ({accel_label})"
@@ -450,7 +492,8 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
 
     if hw["cuda"]:
         # Enable Tensor Core TF32 + reduced VRAM fragmentation on all CUDA GPUs
-        os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
+        if os.name != "nt":
+            os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
         try:
             torch.backends.cuda.matmul.allow_tf32 = True
             torch.backends.cudnn.allow_tf32 = True
@@ -478,18 +521,31 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
             if bnb_available and vram_gb >= 3.5:
                 from transformers import BitsAndBytesConfig
 
+                # Reserve VRAM headroom for display/CUDA context/KV-cache; keep CPU budget high enough to avoid disk/meta offload
+                gpu_budget_mib = max(1024, int((vram_gb - max(0.75, vram_gb * 0.15)) * 1024))
+                ram_budget_gib = max(12, int(max(hw.get("ram_available_gb") or 8.0, weight_gb * 1.35) + 1))
+                max_mem = {i: f"{gpu_budget_mib}MiB" for i in range(max(1, int(hw.get("gpu_count") or 1)))}
+                max_mem["cpu"] = f"{ram_budget_gib}GiB"
+
                 load_kwargs["quantization_config"] = BitsAndBytesConfig(
                     load_in_4bit=True,
                     bnb_4bit_quant_type="nf4",
                     bnb_4bit_compute_dtype=gpu_dtype,
                     bnb_4bit_use_double_quant=True,
+                    llm_int8_enable_fp32_cpu_offload=True,
                 )
                 load_kwargs["device_map"] = "auto"
+                load_kwargs["max_memory"] = max_mem
                 load_kwargs["offload_folder"] = offload_dir
                 device_desc = f"CUDA {hw['gpu_name']} ({vram_gb} GB VRAM, 4-bit NF4/{dtype_name}, {attn_tag})"
             elif vram_gb >= 3.5:
+                gpu_budget_mib = max(1024, int((vram_gb - max(0.75, vram_gb * 0.15)) * 1024))
+                ram_budget_gib = max(12, int(max(hw.get("ram_available_gb") or 8.0, weight_gb * 1.35) + 1))
+                max_mem = {i: f"{gpu_budget_mib}MiB" for i in range(max(1, int(hw.get("gpu_count") or 1)))}
+                max_mem["cpu"] = f"{ram_budget_gib}GiB"
                 load_kwargs["dtype"] = gpu_dtype
                 load_kwargs["device_map"] = "auto"
+                load_kwargs["max_memory"] = max_mem
                 load_kwargs["offload_folder"] = offload_dir
                 device_desc = f"CUDA {hw['gpu_name']} + RAM offload ({vram_gb} GB VRAM, {dtype_name}, {attn_tag})"
             else:
@@ -508,6 +564,10 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
         try:
             torch.set_num_interop_threads(1)
         except RuntimeError:
+            pass
+        try:
+            torch.set_flush_denormal(True)
+        except Exception:
             pass
         if getattr(torch.backends, "mkldnn", None) and torch.backends.mkldnn.is_available():
             torch.backends.mkldnn.enabled = True
@@ -588,8 +648,18 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
             ):
                 fallback_kwargs = dict(kwargs)
                 fallback_kwargs["attn_implementation"] = "eager"
+                loaded = cls.from_pretrained(path, **fallback_kwargs)
+                # Re-enable fused SDPA on the text decoder even when vision/audio submodules require eager
+                text_sub = getattr(loaded, "language_model", None) or getattr(getattr(loaded, "model", None), "language_model", None)
+                if text_sub is not None and hasattr(text_sub, "set_attn_implementation"):
+                    try:
+                        text_sub.set_attn_implementation("sdpa")
+                        device_desc = device_desc.replace(", FA2", ", SDPA")
+                        return loaded
+                    except Exception:
+                        pass
                 device_desc = device_desc.replace(", SDPA", ", eager").replace(", FA2", ", eager")
-                return cls.from_pretrained(path, **fallback_kwargs)
+                return loaded
             raise
 
     model = None
@@ -1052,48 +1122,41 @@ def handle_chat(req: Dict[str, Any], cancel_event: Optional[threading.Event] = N
             raise
 
     if stream:
-        streamer = TextIteratorStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
-        gen_kwargs["streamer"] = streamer
-        err_holder: List[str] = []
-        out_holder: List[Any] = []
+        from transformers import TextStreamer
 
-        def _run() -> None:
-            try:
-                with torch.inference_mode():
-                    out_holder.append(_generate_with_fallback())
-            except Exception as exc:
-                err_holder.append(str(exc))
-                streamer.end()
-
-        t = threading.Thread(target=_run, daemon=True)
-        t.start()
-        chunks = []
+        chunks: List[str] = []
         tail_buf = ""
-        for piece in streamer:
-            if cancel_event is not None and cancel_event.is_set():
-                local_stop.set()
-                break
-            if piece:
-                chunks.append(piece)
-                tail_buf = (tail_buf + piece)[-48:]
-                if any(s in tail_buf for s in stop_strings):
+
+        class _DirectEmitStreamer(TextStreamer):
+            def on_finalized_text(self, text: str, stream_end: bool = False) -> None:
+                nonlocal tail_buf
+                if cancel_event is not None and cancel_event.is_set():
                     local_stop.set()
-                    break
-                emit({"id": req_id, "type": "delta", "text": piece})
-        t.join()
+                    return
+                if text:
+                    chunks.append(text)
+                    tail_buf = (tail_buf + text)[-48:]
+                    if any(s in tail_buf for s in stop_strings):
+                        local_stop.set()
+                        return
+                    emit({"id": req_id, "type": "delta", "text": text})
+
+        gen_kwargs["streamer"] = _DirectEmitStreamer(tokenizer, skip_prompt=True, skip_special_tokens=True)
+        try:
+            with torch.inference_mode():
+                gen_out = _generate_with_fallback()
+        except Exception as exc:
+            emit({"id": req_id, "type": "error", "error": str(exc)})
+            return
         if cancel_event is not None and cancel_event.is_set():
             _clear_kv_cache(session_id)
             return
-        if err_holder:
-            emit({"id": req_id, "type": "error", "error": err_holder[0]})
-            return
-        if out_holder:
-            _save_kv_from_output(out_holder[0])
+        _save_kv_from_output(gen_out)
         reply = _trim_stop_strings("".join(chunks))
         exact_comp = None
-        if out_holder and hasattr(out_holder[0], "sequences"):
+        if gen_out is not None and hasattr(gen_out, "sequences"):
             try:
-                exact_comp = max(1, int(out_holder[0].sequences.shape[-1]) - prompt_tokens)
+                exact_comp = max(1, int(gen_out.sequences.shape[-1]) - prompt_tokens)
             except Exception:
                 exact_comp = None
         completion_tokens = exact_comp if exact_comp is not None else max(1, len(reply) // 4)
@@ -1253,109 +1316,126 @@ def main() -> None:
         emit({"id": "init", "type": "error", "error": f"Missing Python ML dependencies ({exc}). Install torch & transformers."})
         return
 
-    chat_lock = threading.Lock()
+    # Keep all PyTorch/CUDA work strictly on the main thread (avoids Windows Python 3.15 + CUDA TLS crashes)
+    # while a lightweight daemon thread reads JSON-line commands and handles instant ping/abort/shutdown.
     batch_size = max(1, int(os.environ.get("OM_LOCAL_BATCH_SIZE", "4")))
     batch_window_s = max(0.0, float(os.environ.get("OM_LOCAL_BATCH_WINDOW_MS", "15")) / 1000.0)
-    batch_wake = threading.Event()
+    work_lock = threading.Lock()
+    work_queue: List[Tuple[str, Dict[str, Any], str, Optional[threading.Event]]] = []
+    work_wake = threading.Event()
     shutdown_flag = threading.Event()
 
-    def _run_chat_job(req_obj: Dict[str, Any], rid: str, ev: threading.Event) -> None:
-        try:
-            with chat_lock:
-                if ev.is_set():
-                    return
-                handle_chat(req_obj, cancel_event=ev)
-        except Exception as exc:
-            emit({"id": rid, "type": "error", "error": str(exc)})
-        finally:
-            with CANCEL_LOCK:
-                CANCEL_EVENTS.pop(rid, None)
-
-    def _batch_scheduler_loop() -> None:
-        while not shutdown_flag.is_set():
-            batch_wake.wait(timeout=0.5)
-            batch_wake.clear()
-            while True:
-                with BATCH_QUEUE_LOCK:
-                    if not BATCH_QUEUE:
-                        break
-                    # Coalesce concurrent non-streaming requests within the micro-batch window
-                    if len(BATCH_QUEUE) < batch_size and batch_window_s > 0:
-                        need_wait = True
-                    else:
-                        need_wait = False
-                if need_wait:
-                    time.sleep(batch_window_s)
-                with BATCH_QUEUE_LOCK:
-                    if not BATCH_QUEUE:
-                        break
-                    first_model = str(BATCH_QUEUE[0][0].get("model_dir", ""))
-                    group: List[Tuple[Dict[str, Any], str, threading.Event]] = []
-                    remaining: List[Tuple[Dict[str, Any], str, threading.Event]] = []
-                    for item in BATCH_QUEUE:
-                        if len(group) < batch_size and str(item[0].get("model_dir", "")) == first_model:
-                            group.append(item)
-                        else:
-                            remaining.append(item)
-                    BATCH_QUEUE[:] = remaining
-                try:
-                    with chat_lock:
-                        handle_chat_batch(group)
-                except Exception as exc:
-                    for _r, rid, _ev in group:
-                        emit({"id": rid, "type": "error", "error": str(exc)})
-                finally:
+    def _stdin_reader_loop() -> None:
+        for raw_line in sys.stdin:
+            line = raw_line.strip()
+            if not line:
+                continue
+            req_id = ""
+            try:
+                req = json.loads(line)
+                req_id = str(req.get("id", ""))
+                cmd = req.get("cmd")
+                if cmd == "ping":
+                    emit({"id": req_id, "type": "pong", "model": STATE["model_id"], "device": STATE["device_desc"]})
+                elif cmd == "abort":
+                    target_id = str(req.get("target_id", ""))
                     with CANCEL_LOCK:
-                        for _r, rid, _ev in group:
-                            CANCEL_EVENTS.pop(rid, None)
-
-    threading.Thread(target=_batch_scheduler_loop, daemon=True).start()
-
-    for raw_line in sys.stdin:
-        line = raw_line.strip()
-        if not line:
-            continue
-        req_id = ""
-        try:
-            req = json.loads(line)
-            req_id = str(req.get("id", ""))
-            cmd = req.get("cmd")
-            if cmd == "ping":
-                emit({"id": req_id, "type": "pong", "model": STATE["model_id"], "device": STATE["device_desc"]})
-            elif cmd == "abort":
-                target_id = str(req.get("target_id", ""))
-                with CANCEL_LOCK:
-                    ev = CANCEL_EVENTS.get(target_id)
-                    if ev is not None:
-                        ev.set()
-            elif cmd == "shutdown":
-                shutdown_flag.set()
-                batch_wake.set()
-                with CANCEL_LOCK:
-                    for ev in CANCEL_EVENTS.values():
-                        ev.set()
-                emit({"id": req_id, "type": "bye"})
-                break
-            elif cmd == "warmup":
-                model_dir = str(req.get("model_dir", ""))
-                model_id = str(req.get("model_id", "local"))
-                with chat_lock:
-                    load_model(model_dir, model_id, req_id)
-                emit({"id": req_id, "type": "done", "content": "warmed", "model": model_id, "device": STATE["device_desc"]})
-            elif cmd == "chat":
-                ev = threading.Event()
-                with CANCEL_LOCK:
-                    CANCEL_EVENTS[req_id] = ev
-                if not bool(req.get("stream", False)) and batch_size > 1:
-                    with BATCH_QUEUE_LOCK:
-                        BATCH_QUEUE.append((req, req_id, ev))
-                    batch_wake.set()
+                        ev = CANCEL_EVENTS.get(target_id)
+                        if ev is not None:
+                            ev.set()
+                elif cmd == "shutdown":
+                    shutdown_flag.set()
+                    with CANCEL_LOCK:
+                        for ev in CANCEL_EVENTS.values():
+                            ev.set()
+                    work_wake.set()
+                    emit({"id": req_id, "type": "bye"})
+                    return
+                elif cmd == "warmup":
+                    with work_lock:
+                        work_queue.append(("warmup", req, req_id, None))
+                    work_wake.set()
+                elif cmd == "chat":
+                    ev = threading.Event()
+                    with CANCEL_LOCK:
+                        CANCEL_EVENTS[req_id] = ev
+                    if not bool(req.get("stream", False)) and batch_size > 1:
+                        with BATCH_QUEUE_LOCK:
+                            BATCH_QUEUE.append((req, req_id, ev))
+                    else:
+                        with work_lock:
+                            work_queue.append(("chat", req, req_id, ev))
+                    work_wake.set()
                 else:
-                    threading.Thread(target=_run_chat_job, args=(req, req_id, ev), daemon=True).start()
-            else:
-                emit({"id": req_id, "type": "error", "error": f"Unknown command: {cmd}"})
-        except Exception as exc:
-            emit({"id": req_id, "type": "error", "error": str(exc)})
+                    emit({"id": req_id, "type": "error", "error": f"Unknown command: {cmd}"})
+            except Exception as exc:
+                emit({"id": req_id, "type": "error", "error": str(exc)})
+        # EOF on stdin -> exit main loop cleanly
+        shutdown_flag.set()
+        work_wake.set()
+
+    threading.Thread(target=_stdin_reader_loop, daemon=True).start()
+
+    while not shutdown_flag.is_set():
+        work_wake.wait(timeout=0.5)
+        work_wake.clear()
+
+        while not shutdown_flag.is_set():
+            # 1. Drain prioritized warmup & streaming chat jobs on the main thread
+            job = None
+            with work_lock:
+                if work_queue:
+                    job = work_queue.pop(0)
+            if job is not None:
+                kind, req_obj, rid, ev = job
+                if kind == "warmup":
+                    try:
+                        model_dir = str(req_obj.get("model_dir", ""))
+                        model_id = str(req_obj.get("model_id", "local"))
+                        load_model(model_dir, model_id, rid)
+                        emit({"id": rid, "type": "done", "content": "warmed", "model": model_id, "device": STATE["device_desc"]})
+                    except Exception as exc:
+                        emit({"id": rid, "type": "error", "error": str(exc)})
+                elif kind == "chat":
+                    try:
+                        if ev is None or not ev.is_set():
+                            handle_chat(req_obj, cancel_event=ev)
+                    except Exception as exc:
+                        emit({"id": rid, "type": "error", "error": str(exc)})
+                    finally:
+                        with CANCEL_LOCK:
+                            CANCEL_EVENTS.pop(rid, None)
+                continue
+
+            # 2. Drain micro-batched non-streaming chat jobs on the main thread
+            with BATCH_QUEUE_LOCK:
+                has_batch = bool(BATCH_QUEUE)
+                need_wait = has_batch and len(BATCH_QUEUE) < batch_size and batch_window_s > 0
+            if not has_batch:
+                break
+            if need_wait:
+                time.sleep(batch_window_s)
+            with BATCH_QUEUE_LOCK:
+                if not BATCH_QUEUE:
+                    break
+                first_model = str(BATCH_QUEUE[0][0].get("model_dir", ""))
+                group: List[Tuple[Dict[str, Any], str, threading.Event]] = []
+                remaining: List[Tuple[Dict[str, Any], str, threading.Event]] = []
+                for item in BATCH_QUEUE:
+                    if len(group) < batch_size and str(item[0].get("model_dir", "")) == first_model:
+                        group.append(item)
+                    else:
+                        remaining.append(item)
+                BATCH_QUEUE[:] = remaining
+            try:
+                handle_chat_batch(group)
+            except Exception as exc:
+                for _r, rid, _ev in group:
+                    emit({"id": rid, "type": "error", "error": str(exc)})
+            finally:
+                with CANCEL_LOCK:
+                    for _r, rid, _ev in group:
+                        CANCEL_EVENTS.pop(rid, None)
 
 
 if __name__ == "__main__":

@@ -186,7 +186,18 @@ export async function startGateway(options: Record<string, any> = {}) {
     broadcastSSE('config_updated', payloadObj);
   });
 
-  const server = http.createServer(async (req, res) => {
+  const server = http.createServer((req, res) => {
+    void handleRequest(req, res).catch((err: any) => {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ success: false, error: err?.message || 'Internal Server Error' }));
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    });
+  });
+
+  const handleRequest = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const reqOrigin = req.headers.origin;
     const allowedOrigins = getAllowedOrigins();
     const isOriginAllowed = !reqOrigin || allowedOrigins.includes('*') || allowedOrigins.includes(reqOrigin);
@@ -887,7 +898,7 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
     // Default 404
     res.writeHead(404, { 'Content-Type': 'text/plain' });
     res.end('Not Found');
-  });
+  };
 
   server.on('close', () => {
     agentManager.dispose();
