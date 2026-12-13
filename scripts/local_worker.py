@@ -573,6 +573,31 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
     offload_dir = os.path.join(os.getcwd(), "offload_cache")
     os.makedirs(offload_dir, exist_ok=True)
 
+    # Detect pre-quantized safetensors checkpoints (NVFP4, MXFP4, FP8, AWQ, GPTQ, compressed-tensors, modelopt)
+    prequant_tag: Optional[str] = None
+    cfg_json_path = os.path.join(abs_dir, "config.json")
+    if os.path.isfile(cfg_json_path):
+        try:
+            with open(cfg_json_path, "r", encoding="utf-8") as cf:
+                raw_cfg = json.load(cf)
+            qcfg = raw_cfg.get("quantization_config")
+            qstr = json.dumps(qcfg).lower() if isinstance(qcfg, dict) else ""
+            folder_low = os.path.basename(abs_dir).lower()
+            if "nvfp4" in qstr or ("modelopt" in qstr and "fp4" in qstr) or "nvfp4" in folder_low:
+                prequant_tag = "NVFP4"
+            elif "mxfp4" in qstr or "mxfp4" in folder_low:
+                prequant_tag = "MXFP4"
+            elif "fp8" in qstr or "float8" in qstr:
+                prequant_tag = "FP8"
+            elif '"awq"' in qstr:
+                prequant_tag = "AWQ"
+            elif '"gptq"' in qstr:
+                prequant_tag = "GPTQ"
+            elif isinstance(qcfg, dict) and qcfg:
+                prequant_tag = str(qcfg.get("quant_method") or "prequant").upper()
+        except Exception:
+            prequant_tag = None
+
     attn_impl = "flash_attention_2" if (hw["cuda"] and hw.get("flash_attn")) else "sdpa"
     load_kwargs: Dict[str, Any] = {
         "low_cpu_mem_usage": True,
@@ -599,7 +624,12 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
         dtype_name = "bf16" if gpu_dtype == torch.bfloat16 else "fp16"
         attn_tag = "FA2" if attn_impl == "flash_attention_2" else "SDPA"
 
-        if weight_gb > 0 and vram_gb >= weight_gb * 1.25:
+        if prequant_tag:
+            # Never double-quantize pre-quantized safetensors (NVFP4/MXFP4/FP8/AWQ/GPTQ) with BitsAndBytes
+            load_kwargs["dtype"] = "auto"
+            load_kwargs["device_map"] = "auto"
+            device_desc = f"CUDA {hw['gpu_name']} ({vram_gb} GB VRAM, {prequant_tag}, {attn_tag})"
+        elif weight_gb > 0 and vram_gb >= weight_gb * 1.25:
             load_kwargs["dtype"] = gpu_dtype
             load_kwargs["device_map"] = "auto"
             device_desc = f"CUDA {hw['gpu_name']} ({vram_gb} GB VRAM, {dtype_name}, {attn_tag})"
@@ -753,6 +783,12 @@ def load_model(model_dir: str, model_id: str, req_id: str) -> None:
                         pass
                 device_desc = device_desc.replace(", SDPA", ", eager").replace(", FA2", ", eager")
                 return loaded
+            if prequant_tag == "NVFP4":
+                raise RuntimeError(
+                    f"Failed to load NVFP4 checkpoint '{model_id}': {exc}. "
+                    "Native NVFP4 execution requires an NVIDIA Blackwell (SM100+) GPU with "
+                    "`compressed-tensors` / `nvidia-modelopt` installed, or serve it via vLLM (`--provider vllm`)."
+                ) from exc
             raise
 
     model = None

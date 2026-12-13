@@ -31,6 +31,7 @@ export interface ModelCatalogEntry {
   target: 'cloud' | 'local';
   localPath?: string;
   format?: string;
+  quantization?: string;
   capabilities?: string[];
   hardwareFit?: ModelHardwareFit;
   recommended?: boolean;
@@ -489,6 +490,32 @@ function pickPreferredGgufFile(dirPath: string, ggufFiles: string[]): string {
   })[0];
 }
 
+function detectSafetensorsQuantization(cfg: Record<string, any>, folderName: string): string | undefined {
+  const qcfg = cfg?.quantization_config;
+  const qStr = qcfg && typeof qcfg === 'object' ? JSON.stringify(qcfg).toLowerCase() : '';
+  const nameLower = String(folderName || '').toLowerCase();
+
+  if (qStr.includes('nvfp4') || (qStr.includes('modelopt') && qStr.includes('fp4')) || nameLower.includes('nvfp4')) {
+    return 'NVFP4';
+  }
+  if (qStr.includes('mxfp4') || nameLower.includes('mxfp4')) {
+    return 'MXFP4';
+  }
+  if (qStr.includes('fp8') || qStr.includes('fbgemm_fp8') || qStr.includes('float8') || /(?:^|[-_])fp8(?:$|[-_])/.test(nameLower)) {
+    return 'FP8';
+  }
+  if (qStr.includes('"awq"') || /(?:^|[-_])awq(?:$|[-_])/.test(nameLower)) {
+    return 'AWQ';
+  }
+  if (qStr.includes('"gptq"') || /(?:^|[-_])gptq(?:$|[-_])/.test(nameLower)) {
+    return 'GPTQ';
+  }
+  if (qStr.includes('bitsandbytes')) {
+    return 'BNB4';
+  }
+  return undefined;
+}
+
 function inspectSafetensorsDir(dirPath: string): ModelCatalogEntry | null {
   if (!dirPath || !fs.existsSync(dirPath)) return null;
   try {
@@ -564,11 +591,12 @@ function inspectSafetensorsDir(dirPath: string): ModelCatalogEntry | null {
     const maxPos = cfg.text_config?.max_position_embeddings || cfg.max_position_embeddings || (isGguf && shardCount === 0 ? 32768 : 131072);
     const weightGb = totalWeightBytes > 0 ? Math.round((totalWeightBytes / (1024 ** 3)) * 10) / 10 : 0;
     const sizeNote = weightGb > 0 ? `, ${weightGb} GB on disk` : '';
+    const quantTag = !isGguf && !isOnnx ? detectSafetensorsQuantization(cfg, folderName) : undefined;
     const formatNote = isGguf && shardCount === 0 && !isOnnx
       ? `GGUF llama.cpp${ggufFiles.length > 1 ? ` (${ggufFiles.length} quants, auto-selected)` : ''}`
       : isOnnx
         ? 'ONNX in-process'
-        : `${shardCount} safetensors shard${shardCount === 1 ? '' : 's'}`;
+        : `${shardCount} safetensors shard${shardCount === 1 ? '' : 's'}${quantTag ? `, ${quantTag}` : ''}`;
 
     const isMlx =
       !isOnnx &&
@@ -582,12 +610,21 @@ function inspectSafetensorsDir(dirPath: string): ModelCatalogEntry | null {
           ? 'onnx'
           : isMlx
             ? 'mlx'
-            : 'safetensors';
+            : quantTag === 'NVFP4'
+              ? 'nvfp4'
+              : 'safetensors';
+
+    const localBadge =
+      isGguf && shardCount === 0 && !isOnnx
+        ? ' GGUF'
+        : quantTag
+          ? ` ${quantTag}`
+          : '';
 
     return {
       id,
       name: id,
-      displayName: `${cleanName} (Local${isGguf && shardCount === 0 && !isOnnx ? ' GGUF' : ''})`,
+      displayName: `${cleanName} (Local${localBadge})`,
       description: `Installed local model (${formatNote}${sizeNote}, ${arch}) — direct zero-port execution at ${dirPath}`,
       supportedGenerationMethods: ['generateContent'],
       canGenerate: true,
@@ -597,6 +634,7 @@ function inspectSafetensorsDir(dirPath: string): ModelCatalogEntry | null {
       target: 'local',
       localPath: dirPath,
       format: localFormat,
+      ...(quantTag ? { quantization: quantTag } : {}),
       installed: true
     };
   } catch {
