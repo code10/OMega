@@ -1,12 +1,35 @@
+# Default line endings: LF across all platforms
 * text=auto eol=lf
+
+# Windows scripts require CRLF
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+
+# Vector & web text assets
+*.svg text eol=lf
+*.html text eol=lf
+*.css text eol=lf
+*.ts text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+
+# Binary assets, models & databases
 *.png binary
 *.jpg binary
+*.jpeg binary
 *.webp binary
 *.ico binary
+*.woff2 binary
 *.pdf binary
 *.exe binary
 *.blob binary
-*.svg text eol=lf
+*.gguf binary
+*.safetensors binary
+*.onnx binary
+*.sqlite binary
+*.db binary
+*.zip binary
+*.gz binary

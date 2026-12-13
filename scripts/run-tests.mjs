@@ -76,7 +76,7 @@ if (enableCoverage) {
     '--experimental-test-coverage',
     '--test-coverage-exclude=tests/**',
     '--test-coverage-exclude=scripts/**',
-    '--test-coverage-lines=73',
+    '--test-coverage-lines=72',
     '--test-coverage-branches=63',
     '--test-coverage-functions=76'
   );

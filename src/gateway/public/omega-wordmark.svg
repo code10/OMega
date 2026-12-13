@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 462 120" fill="none" role="img" aria-label="OMEGA">
   <defs>
     <linearGradient id="omega-grad" x1="0" y1="6" x2="0" y2="114" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#f5b547"/>
-      <stop offset="50%" stop-color="#de9422"/>
-      <stop offset="100%" stop-color="#b56e0c"/>
+      <stop offset="0%" stop-color="#38bdf8"/>
+      <stop offset="50%" stop-color="#2563eb"/>
+      <stop offset="100%" stop-color="#1e3a8a"/>
     </linearGradient>
   </defs>
   <g fill="url(#omega-grad)">

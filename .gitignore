@@ -13,14 +13,21 @@ dist/
 .env.*
 !.env.example
 
-# Agent Runtime State & Caches
-/memory/
+# Local Model Weights & Managed Runtimes
 /models/
+*.gguf
+*.safetensors
+*.onnx
+.omega/bin/
+.omega/llama-cpp/
+
+# Agent Runtime State, Sandboxes & Caches
+/memory/
 /workspace/
 .om_snapshots/
 .om_worktrees/
 .om-worktrees/
-/tenants/
+run_*/
 offload_cache/
 tests/tmp_*/
 playwright-report/
@@ -29,7 +36,6 @@ test-results/
 .omega/index.json
 .omega/*.tmp.*
 .om-screenshots/
-benchmarks/swebench-lite/
 .cache/
 coverage/
 *.tmp
@@ -43,7 +49,6 @@ coverage/
 # Editor & OS Artifacts
 .vscode/
 .idea/
-.zed/
 .DS_Store
 Thumbs.db
 *.log

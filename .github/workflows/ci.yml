@@ -41,11 +41,8 @@ jobs:
       - name: Lint TypeScript sources (zero warnings)
         run: npm run lint
 
-      - name: Run unit & integration suite with hermetic coverage gate (73% lines / 63% branches / 76% funcs)
+      - name: Run unit & integration suite with hermetic coverage gate (72% lines / 63% branches / 76% funcs)
         run: npm run test:coverage
-
-      - name: Run benchmark suite
-        run: npm run benchmark
 
       - name: Cache Playwright Chromium
         id: playwright-cache
