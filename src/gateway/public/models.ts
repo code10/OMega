@@ -182,6 +182,7 @@ export function initModels(deps: ModelsDeps) {
         const fmt =
           rawFmt ||
           (descLow.includes('gguf') ? 'gguf'
+            : descLow.includes('nvfp4') ? 'nvfp4'
             : descLow.includes('onnx') ? 'onnx'
             : descLow.includes('mlx') ? 'mlx'
             : descLow.includes('safetensors') ? 'safetensors'

@@ -433,6 +433,49 @@
   border-radius: var(--radius-sm);
 }
 
+/* Live Activity telemetry feed in Right Inspector */
+.live-activity-feed {
+  background: rgba(6, 8, 11, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 6px;
+  gap: 5px;
+}
+
+.activity-item {
+  padding: 6px 8px;
+  background: rgba(13, 18, 26, 0.86);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid rgba(34, 211, 238, 0.35);
+  border-radius: var(--radius-xs);
+  gap: 3px;
+}
+
+.act-badge {
+  font-family: var(--font-mono);
+  font-size: 0.58rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  padding: 1px 5px;
+  border-radius: var(--radius-xs);
+  background: rgba(34, 211, 238, 0.1);
+  color: var(--accent-brand);
+}
+
+.activity-time {
+  font-family: var(--font-mono);
+  font-size: 0.6rem;
+  color: var(--text-dim);
+}
+
+.activity-summary {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
 /* 8. MODELS / SKILLS / DEVICE TELEMETRY CARDS */
 .model-card-lm,
 .skill-card,
@@ -507,6 +550,12 @@
   color: var(--accent-brand);
   background: var(--tint-brand);
   border-color: rgba(34, 211, 238, 0.32);
+}
+
+.dropdown-format-badge.fmt-nvfp4 {
+  color: #84cc16;
+  background: rgba(132, 204, 22, 0.14);
+  border-color: rgba(132, 204, 22, 0.36);
 }
 
 .dropdown-format-badge.fmt-safetensors {

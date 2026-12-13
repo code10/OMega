@@ -11,7 +11,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](README.md)
 
-**OMega** is a lightweight, local-first AI model harness for running **local** (`GGUF`, `Safetensors`, `MLX`, `ONNX`) and **cloud** models from one CLI and 4-tab Web UI (`Chat`, `Models`, `Skills`, `Device`).
+**OMega** is a lightweight, local-first AI model harness for running **local** (`GGUF`, `NVFP4`, `Safetensors`, `MLX`, `ONNX`) and **cloud** models from one CLI and 4-tab Web UI (`Chat`, `Models`, `Skills`, `Device`).
 
 ---
 
@@ -48,7 +48,7 @@ OPENROUTER_API_KEY=sk-or-... npx omega-harness --provider openrouter --model ope
 
 ## What's Included
 
-- **Local & Cloud Models** — Managed `llama.cpp` GGUF runtime (SHA-256 verified, dynamic CPU/GPU dispatch, `--mmproj` vision), local Safetensors/MLX/ONNX with format badges & VRAM fit advisor, plus Ollama, OpenAI, Anthropic, Gemini, OpenRouter, Hugging Face, DeepSeek, Kimi, Qwen, GLM, LM Studio, and vLLM.
+- **Local & Cloud Models** — Managed `llama.cpp` GGUF runtime (SHA-256 verified, dynamic CPU/GPU dispatch, `--mmproj` vision), local `NVFP4`/pre-quantized Safetensors (`FP8`/`AWQ`/`GPTQ`/`MXFP4`), `MLX`, and `ONNX` with format badges & VRAM fit advisor, plus Ollama, OpenAI, Anthropic, Gemini, OpenRouter, Hugging Face, DeepSeek, Kimi, Qwen, GLM, LM Studio, and vLLM.
 - **Smart Routing** — Phase routing, TTFT hedging, EWMA latency tracking, circuit breakers, tool compression, and mid-session model switching.
 - **Focused Web UI** — 4 tabs: **Chat**, **Models**, **Skills**, and **Device** (hardware specs, model advisor, and workspace cleanup).
 - **Tools & Safety** — OS sandboxing (`bwrap`, `sandbox-exec`, Windows Job Objects), HITL approvals, Git worktrees, LSP code intel, MCP `2025-03-26`, SQLite vector recall, and SHA-256 hash-chained audit logs.
