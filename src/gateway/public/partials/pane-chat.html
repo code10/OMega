@@ -40,6 +40,21 @@
 
     <!-- CENTER: Messages Feed & Bottom Floating Input -->
     <div class="chat-main-area">
+      <!-- Chat-Only Side Edge Sidebar Toggles -->
+      <button class="chat-edge-toggle chat-edge-toggle-left active" id="toggleSessionsBtn"
+        title="Toggle Sessions Sidebar" type="button" aria-label="Toggle Sessions Sidebar">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"
+          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="15 18 9 12 15 6"></polyline>
+        </svg>
+      </button>
+      <button class="chat-edge-toggle chat-edge-toggle-right active" id="toggleParamsBtn"
+        title="Toggle Parameters Sidebar" type="button" aria-label="Toggle Parameters Sidebar">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.4"
+          stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <polyline points="9 18 15 12 9 6"></polyline>
+        </svg>
+      </button>
       <div class="om-hitl-slot" id="omApprovalContainer" aria-live="assertive"></div>
       <div class="messages-scroll" id="messagesContainer">
         <!-- Welcome Hero Card -->
@@ -196,10 +211,11 @@
                 <div class="model-dropdown-menu" id="modelDropdownMenu">
                   <div class="model-dropdown-header">
                     <div class="model-dropdown-title-wrap">
-                      <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor"
-                        stroke-width="2">
-                        <rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect>
-                        <path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>
+                      <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor"
+                        stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"></path>
+                        <path d="m3.3 7 8.7 5 8.7-5"></path>
+                        <path d="M12 22V12"></path>
                       </svg>
                       <span>Select Model</span>
                     </div>
@@ -515,6 +531,14 @@
                 <option value="context_optimized">Context Optimized</option>
                 <option value="quota_weighted">Quota Weighted</option>
                 <option value="lkgp">LKGP (Sticky)</option>
+              </select>
+            </div>
+            <div class="perm-toggle-row perm-select-row" title="Privacy &amp; Escalation: Local Only keeps 100% of data offline; Cloud Cost-Saver offloads cheap cloud steps locally; Hybrid Opt-In escalates hard local steps to cloud with secret redaction">
+              <span>Privacy Mode</span>
+              <select id="paramPrivacyMode" class="param-select" aria-label="Privacy and escalation mode">
+                <option value="local_only">Local Only</option>
+                <option value="cloud_cost_saver">Cloud Cost-Saver</option>
+                <option value="hybrid_opt_in">Hybrid (Redacted)</option>
               </select>
             </div>
             <div class="perm-toggle-row perm-select-row" title="Response conciseness preset injected into system prompt">

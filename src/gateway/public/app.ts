@@ -412,6 +412,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Toggle Parameters Panel from Topbar
   if (toggleParamsBtn && paramsSidebar) {
+    toggleParamsBtn.classList.toggle('active', !paramsSidebar.classList.contains('hidden'));
     toggleParamsBtn.addEventListener('click', () => {
       paramsSidebar.classList.toggle('hidden');
       toggleParamsBtn.classList.toggle('active', !paramsSidebar.classList.contains('hidden'));

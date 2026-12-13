@@ -579,6 +579,7 @@ export class LocalDirectProvider extends BaseProvider {
         modelPath: dir,
         modelId: id,
         messages: normalizedMsgs,
+        tools: options.tools,
         temperature: options.temperature,
         maxTokens: options.maxTokens,
         stream: Boolean(onDelta),
@@ -612,7 +613,7 @@ export class LocalDirectProvider extends BaseProvider {
       rawOnDelta(streamPrefixBuf);
       streamPrefixBuf = '';
     }
-    if (Array.isArray(options.tools) && options.tools.length > 0 && res.content) {
+    if (Array.isArray(options.tools) && options.tools.length > 0 && (!res.toolCalls || res.toolCalls.length === 0) && res.content) {
       const parsed = parseLocalToolCalls(res.content);
       if (parsed.toolCalls.length > 0 || parsed.content !== res.content) {
         return { ...res, content: parsed.content, toolCalls: parsed.toolCalls };

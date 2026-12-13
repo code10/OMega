@@ -132,6 +132,59 @@
   background-attachment: local;
 }
 
+.chat-main-area {
+  position: relative;
+}
+
+/* Chat-only side-edge sidebar toggle handles */
+.chat-edge-toggle {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 25;
+  width: 18px;
+  height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-rail);
+  border: 1px solid var(--border-default);
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard),
+              width var(--dur-fast) var(--ease-standard);
+}
+
+.chat-edge-toggle-left {
+  left: 0;
+  border-left: none;
+  border-radius: 0 var(--radius-md) var(--radius-md) 0;
+}
+
+.chat-edge-toggle-right {
+  right: 0;
+  border-right: none;
+  border-radius: var(--radius-md) 0 0 var(--radius-md);
+}
+
+.chat-edge-toggle svg {
+  transition: transform var(--dur-base) var(--ease-standard);
+}
+
+.chat-edge-toggle:not(.active) svg {
+  transform: rotate(180deg);
+}
+
+.chat-edge-toggle:hover {
+  width: 22px;
+  background: rgba(34, 211, 238, 0.12);
+  border-color: rgba(34, 211, 238, 0.45);
+  color: var(--accent-brand);
+}
+
 /* 4. LEFT SESSIONS SIDEBAR */
 .chat-sessions-sidebar,
 .sessions-sidebar {

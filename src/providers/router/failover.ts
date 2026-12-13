@@ -1,6 +1,8 @@
 import type { LatencyMetricMode, ProviderHealthTracker } from './healthTracker.js';
 import type { CandidateSelector } from './candidateSelector.js';
 import type { RouterResolvedConfig, RouterStats } from '../router.js';
+import { isLocalProvider } from './classifiers.js';
+import { redactChatParamsForCloudEscalation } from './preRoutes.js';
 
 export interface FailoverHost {
   config: Record<string, any>;
@@ -146,6 +148,11 @@ export async function executeFailoverChain(
         adaptedTools = options.getToolsForProvider(candidate.provider);
       }
 
+      const crossingLocalToCloud = isLocalProvider(primaryName) && !isLocalProvider(candidate.provider);
+      const effectiveParams = crossingLocalToCloud
+        ? redactChatParamsForCloudEscalation({ ...chatParams, tools: adaptedTools })
+        : { ...chatParams, tools: adaptedTools };
+
       const fallbackEvent = {
         fromProvider: primaryName,
         fromModel: primaryModel,
@@ -153,6 +160,7 @@ export async function executeFailoverChain(
         toModel: candidate.model,
         reasonType,
         reason: primaryError.message,
+        ...(crossingLocalToCloud ? { redacted: true, privacyMode: host.routingConfig.privacyMode || 'hybrid_opt_in' } : {}),
         timestamp: new Date().toISOString()
       };
 
@@ -172,10 +180,7 @@ export async function executeFailoverChain(
         targetProvider,
         candidate.provider,
         targetProvider.model || candidate.model,
-        {
-          ...chatParams,
-          tools: adaptedTools
-        }
+        effectiveParams
       );
       host.recordSuccess(candidate.provider, candidate.model);
       if (candKeyId) host.health.recordKeySuccess(candidate.provider, candKeyId);

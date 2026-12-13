@@ -451,6 +451,7 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
     sendJson(res, 200, {
       success: true,
       enabled: routingCfg.enabled !== false,
+      privacyMode: routingCfg.privacyMode || 'local_only',
       strategy: routingCfg.strategy || 'priority',
       sessionStickiness: Boolean(routingCfg.sessionStickiness),
       outputStyle: agent.config.outputStyle || 'default',
@@ -479,6 +480,7 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
       'context_optimized', 'context-optimized', 'quota_weighted', 'quota-weighted', 'lkgp'
     ]);
     const VALID_STYLES = new Set(['default', 'terse', 'less-code', 'action-first']);
+    const VALID_PRIVACY_MODES = new Set(['local_only', 'cloud_cost_saver', 'hybrid_opt_in']);
 
     const currentRouting = { ...agent.config.routing };
     const configPatch: Record<string, any> = {};
@@ -486,6 +488,15 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
     if (typeof data.enabled === 'boolean') {
       currentRouting.enabled = data.enabled;
       if (agent.router?.routingConfig) agent.router.routingConfig.enabled = data.enabled;
+    }
+    if (typeof data.privacyMode === 'string') {
+      const canonical = data.privacyMode.trim().toLowerCase().replace(/-/g, '_');
+      if (!VALID_PRIVACY_MODES.has(canonical)) {
+        sendJson(res, 400, { success: false, error: `Invalid privacyMode '${data.privacyMode}'. Use: local_only, cloud_cost_saver, hybrid_opt_in` });
+        return true;
+      }
+      currentRouting.privacyMode = canonical;
+      if (agent.router?.routingConfig) agent.router.routingConfig.privacyMode = canonical;
     }
     if (typeof data.strategy === 'string') {
       const normalized = data.strategy.trim().toLowerCase();
@@ -556,6 +567,7 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
     sendJson(res, 200, {
       success: true,
       enabled: currentRouting.enabled !== false,
+      privacyMode: currentRouting.privacyMode || 'local_only',
       strategy: currentRouting.strategy || 'priority',
       sessionStickiness: Boolean(currentRouting.sessionStickiness),
       outputStyle: agent.config.outputStyle || 'default',

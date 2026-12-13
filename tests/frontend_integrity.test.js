@@ -46,6 +46,7 @@ test('Frontend HTML partials, CSS modules, and DOM IDs integrity', async () => {
       'skillCreatorModal',
       'routingConfigModal',
       'paramRoutingStrategy',
+      'paramPrivacyMode',
       'paramOutputStyle',
       'paramSessionStickiness',
       'paramToolCompression',

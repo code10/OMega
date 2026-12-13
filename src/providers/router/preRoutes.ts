@@ -3,6 +3,42 @@ import type { OMSystemOne } from '../../systemOne.js';
 import type { SessionBudgetLedger } from './budgetLedger.js';
 import type { ExecutionPhase, RouterProviderLike, RouterResolvedConfig, RouterStats } from '../router.js';
 import { classifyComplexity, isLocalProvider } from './classifiers.js';
+import { redactSecrets } from '../../utils/redact.js';
+
+/**
+ * Redact secrets/tokens/credentials from systemPrompt and message contents before
+ * escalating a local session turn to a cloud provider under `hybrid_opt_in`.
+ */
+export function redactChatParamsForCloudEscalation(chatParams: Record<string, any>): Record<string, any> {
+  const redactedSystem = typeof chatParams.systemPrompt === 'string'
+    ? redactSecrets(chatParams.systemPrompt)
+    : chatParams.systemPrompt;
+  const redactedMessages = Array.isArray(chatParams.messages)
+    ? chatParams.messages.map((m: any) => {
+        if (!m || typeof m !== 'object') return m;
+        if (typeof m.content === 'string') {
+          return { ...m, content: redactSecrets(m.content) };
+        }
+        if (Array.isArray(m.content)) {
+          return {
+            ...m,
+            content: m.content.map((part: any) => {
+              if (part?.type === 'text' && typeof part.text === 'string') {
+                return { ...part, text: redactSecrets(part.text) };
+              }
+              return part;
+            })
+          };
+        }
+        return m;
+      })
+    : chatParams.messages;
+  return {
+    ...chatParams,
+    systemPrompt: redactedSystem,
+    messages: redactedMessages
+  };
+}
 
 export interface PreRouteHost {
   config: Record<string, any>;
@@ -66,6 +102,88 @@ export async function tryPrePrimaryRoutes(
   options: Record<string, any>
 ): Promise<Record<string, any> | null> {
   const isLocal = isLocalProvider(primaryName);
+  const privacyMode = options.privacyMode || host.routingConfig.privacyMode || 'local_only';
+
+  // 0a. Explicit Privacy & Escalation Modes:
+  //   - cloud_cost_saver: when active primary is Cloud, offload cheap/explore/verify turns to a local model
+  //   - hybrid_opt_in: when active primary is Local, allow opt-in escalation to Cloud with secret redaction
+  if (privacyMode === 'cloud_cost_saver' && !isLocal) {
+    const phase = options.phase as ExecutionPhase | undefined;
+    const isCheapPhase = phase === 'explore' || phase === 'verify';
+    const isSimpleTurn = !phase && classifyComplexity(chatParams) === 'simple';
+    if (isCheapPhase || isSimpleTurn) {
+      const localTarget =
+        options.localOffloadTarget ||
+        host.routingConfig.complexityRouting?.localTarget ||
+        (host.routingConfig.fallbackChain || [])
+          .map((item) => (typeof item === 'string' ? { provider: item } : item))
+          .find((cand) => isLocalProvider(cand.provider) && (cand.allowLocalFallback || cand.providerInstance));
+      if (localTarget) {
+        const localProv = localTarget.providerInstance || host.getOrCreateProvider(localTarget);
+        const localModel = localTarget.model || resolveDefaultModelForProvider(host.config, localTarget.provider);
+        host.stats.complexityRoutes++;
+        host.onEvent('route_decision', {
+          reason: 'cloud_cost_saver_local_offload',
+          privacyMode,
+          phase: phase || 'simple',
+          fromProvider: primaryName,
+          fromModel: primaryModel,
+          toProvider: localTarget.provider,
+          toModel: localModel
+        });
+        const res = await localProv.chat(chatParams);
+        return {
+          ...res,
+          routedProvider: localTarget.provider,
+          routedModel: localModel,
+          routedProviderInstance: localProv,
+          fallbackUsed: false,
+          complexityRouted: true,
+          privacyMode
+        };
+      }
+    }
+  }
+
+  if (privacyMode === 'hybrid_opt_in' && isLocal) {
+    const explicitEscalate = Boolean(options.escalateToCloud);
+    const complexity = explicitEscalate ? 'complex' : classifyComplexity(chatParams);
+    if (explicitEscalate || complexity === 'complex') {
+      const cloudTarget =
+        options.cloudEscalationTarget ||
+        host.routingConfig.complexityRouting?.cloudTarget ||
+        host.findUsableCloudFallback();
+      if (cloudTarget && !isLocalProvider(cloudTarget.provider) && (cloudTarget.providerInstance || host.canUseCandidate(cloudTarget))) {
+        const cloudProv = cloudTarget.providerInstance || host.getOrCreateProvider(cloudTarget);
+        const cloudModel = cloudTarget.model || resolveDefaultModelForProvider(host.config, cloudTarget.provider);
+        let adaptedTools = chatParams.tools;
+        if (options.getToolsForProvider) adaptedTools = options.getToolsForProvider(cloudTarget.provider);
+        const redactedParams = redactChatParamsForCloudEscalation({ ...chatParams, tools: adaptedTools });
+        host.stats.complexityRoutes++;
+        host.onEvent('route_decision', {
+          reason: explicitEscalate ? 'hybrid_opt_in_explicit_escalation' : 'hybrid_opt_in_complex_escalation',
+          privacyMode,
+          redacted: true,
+          fromProvider: primaryName,
+          fromModel: primaryModel,
+          toProvider: cloudTarget.provider,
+          toModel: cloudModel
+        });
+        const res = await cloudProv.chat(redactedParams);
+        host.recordUsage(options.sessionId, cloudTarget.provider, cloudModel, res.usage);
+        return {
+          ...res,
+          routedProvider: cloudTarget.provider,
+          routedModel: cloudModel,
+          routedProviderInstance: cloudProv,
+          fallbackUsed: false,
+          complexityRouted: true,
+          redactedForCloud: true,
+          privacyMode
+        };
+      }
+    }
+  }
 
   // 0. Per-session budget guardrails (token & cost ceiling)
   const budget = options.budget || host.routingConfig.budget;
@@ -119,9 +237,10 @@ export async function tryPrePrimaryRoutes(
       const cloudProv = host.providerFactory({ ...host.config, ...target });
       let adaptedTools = chatParams.tools;
       if (options.getToolsForProvider) adaptedTools = options.getToolsForProvider(target.provider);
+      const redactedParams = redactChatParamsForCloudEscalation({ ...chatParams, tools: adaptedTools });
       host.stats.complexityRoutes++;
-      host.onEvent('route_decision', { complexity, fromProvider: primaryName, toProvider: target.provider, toModel: target.model });
-      const res = await cloudProv.chat({ ...chatParams, tools: adaptedTools });
+      host.onEvent('route_decision', { complexity, redacted: true, fromProvider: primaryName, toProvider: target.provider, toModel: target.model });
+      const res = await cloudProv.chat(redactedParams);
       host.recordUsage(options.sessionId, target.provider, target.model, res.usage);
       return { ...res, routedProvider: target.provider, routedModel: target.model, routedProviderInstance: cloudProv, fallbackUsed: false, complexityRouted: true };
     }

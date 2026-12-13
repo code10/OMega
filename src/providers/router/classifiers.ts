@@ -14,7 +14,7 @@ export interface PhaseClassificationContext {
 
 export function isLocalProvider(providerName?: string): boolean {
   const p = (providerName || '').toLowerCase();
-  return ['local', 'lmstudio', 'vllm', 'mock'].includes(p);
+  return ['local', 'ollama', 'lmstudio', 'vllm', 'mock'].includes(p);
 }
 
 export function isTerminalKeyError(err: any): boolean {

@@ -493,11 +493,85 @@ function extractArchive(archivePath: string, destDir: string, archiveType: 'zip'
  * `~/.cache/omega/runtime/llama-cpp/`, forwards vision `mmproj` projectors when present, emits live
  * download/load status progress, and cleans up automatically on process exit.
  */
+/**
+ * Normalize OMega tool definitions into OpenAI-compatible function tool schemas
+ * for llama-server's `--jinja` GBNF grammar-constrained tool calling.
+ */
+export function formatOpenAIToolsForLlamaServer(tools?: any[]): Array<Record<string, any>> {
+  if (!Array.isArray(tools) || tools.length === 0) return [];
+  const formatted: Array<Record<string, any>> = [];
+  for (const t of tools) {
+    if (!t || typeof t !== 'object') continue;
+    if (t.type === 'function' && t.function?.name) {
+      formatted.push({
+        type: 'function',
+        function: {
+          name: String(t.function.name),
+          description: String(t.function.description || ''),
+          parameters: t.function.parameters && typeof t.function.parameters === 'object'
+            ? t.function.parameters
+            : { type: 'object', properties: {} }
+        }
+      });
+    } else if (t.name) {
+      formatted.push({
+        type: 'function',
+        function: {
+          name: String(t.name),
+          description: String(t.description || ''),
+          parameters: t.parameters && typeof t.parameters === 'object'
+            ? t.parameters
+            : { type: 'object', properties: {} }
+        }
+      });
+    }
+  }
+  return formatted;
+}
+
+/**
+ * Parse OpenAI-format `tool_calls` returned by llama-server's `--jinja` grammar-constrained
+ * endpoint (either non-streaming `message.tool_calls` or accumulated streaming deltas).
+ */
+export function parseLlamaServerToolCalls(
+  rawToolCalls: any
+): Array<{ id: string; name: string; args: Record<string, any> }> {
+  if (!Array.isArray(rawToolCalls) || rawToolCalls.length === 0) return [];
+  const out: Array<{ id: string; name: string; args: Record<string, any> }> = [];
+  for (let i = 0; i < rawToolCalls.length; i++) {
+    const tc = rawToolCalls[i];
+    const fn = tc?.function;
+    const name = String(fn?.name || tc?.name || '').trim();
+    if (!name) continue;
+    let args: Record<string, any> = {};
+    const rawArgs = fn?.arguments ?? tc?.arguments;
+    if (typeof rawArgs === 'string' && rawArgs.trim()) {
+      try {
+        const parsed = JSON.parse(rawArgs);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          args = parsed;
+        }
+      } catch {
+        args = {};
+      }
+    } else if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+      args = rawArgs;
+    }
+    out.push({
+      id: String(tc?.id || `llama_tc_${Date.now()}_${i}`),
+      name,
+      args
+    });
+  }
+  return out;
+}
+
 export class LlamaCppRuntimeManager {
   private proc: ChildProcess | null = null;
   private activeGgufPath = '';
   private activeMmprojPath: string | null = null;
   private activePort = 0;
+  private jinjaEnabled = false;
   private startPromise: Promise<number> | null = null;
   private installPromise: Promise<string> | null = null;
   private lastStderr = '';
@@ -620,7 +694,8 @@ export class LlamaCppRuntimeManager {
     mmprojPath: string | null,
     hw: HardwareProfile,
     plan: LlamaCppAssetPlan,
-    onStatus?: RuntimeStatusCallback
+    onStatus?: RuntimeStatusCallback,
+    enableJinja = true
   ): Promise<number> {
     const port = await findFreeLoopbackPort();
     const ctxSize = resolveDefaultCtxSize(hw);
@@ -637,6 +712,7 @@ export class LlamaCppRuntimeManager {
       '--threads', String(threads),
       '--n-gpu-layers', gpuLayers,
       '--flash-attn', 'auto',
+      ...(enableJinja ? ['--jinja'] : []),
       ...(mmprojPath ? ['--mmproj', mmprojPath] : [])
     ];
 
@@ -653,6 +729,7 @@ export class LlamaCppRuntimeManager {
     this.activeGgufPath = ggufPath;
     this.activeMmprojPath = mmprojPath;
     this.activePort = port;
+    this.jinjaEnabled = enableJinja;
 
     proc.stderr?.on('data', (chunk: Buffer) => {
       this.lastStderr += chunk.toString('utf8');
@@ -709,14 +786,22 @@ export class LlamaCppRuntimeManager {
 
     this.startPromise = (async () => {
       try {
-        return await this.spawnAndWait(binPath, ggufPath, mmprojPath, hw, plan, onStatus);
+        return await this.spawnAndWait(binPath, ggufPath, mmprojPath, hw, plan, onStatus, true);
       } catch (err) {
-        // If loading with --mmproj fails (e.g. unsupported/corrupt projector or tight VRAM),
-        // retry cleanly in text-only mode so chat still works.
+        // Retry without --mmproj if vision projector failed, or without --jinja if binary/template rejected it
         if (mmprojPath) {
           this.shutdown();
           onStatus?.(`Retrying ${path.basename(ggufPath)} without vision projector...`);
-          return await this.spawnAndWait(binPath, ggufPath, null, hw, plan, onStatus);
+          try {
+            return await this.spawnAndWait(binPath, ggufPath, null, hw, plan, onStatus, true);
+          } catch {
+            this.shutdown();
+            return await this.spawnAndWait(binPath, ggufPath, null, hw, plan, onStatus, false);
+          }
+        }
+        if (/jinja|chat template|unknown argument/i.test(String((err as Error)?.message || ''))) {
+          this.shutdown();
+          return await this.spawnAndWait(binPath, ggufPath, null, hw, plan, onStatus, false);
         }
         throw err;
       }
@@ -729,6 +814,7 @@ export class LlamaCppRuntimeManager {
     modelPath: string;
     modelId: string;
     messages: Array<{ role: string; content: string | Array<Record<string, any>> }>;
+    tools?: any[];
     temperature?: number;
     maxTokens?: number;
     stream?: boolean;
@@ -746,8 +832,12 @@ export class LlamaCppRuntimeManager {
     const port = await this.ensureServerRunning(ggufPath, mmprojPath, hw, params.onStatus);
     const wantStream = Boolean(params.stream && params.onDelta);
     const maxTokens = params.maxTokens ?? 2048;
+    const formattedTools = this.jinjaEnabled ? formatOpenAIToolsForLlamaServer(params.tools) : [];
 
-    const sendRequest = (msgs: Array<{ role: string; content: string | Array<Record<string, any>> }>) =>
+    const sendRequest = (
+      msgs: Array<{ role: string; content: string | Array<Record<string, any>> }>,
+      includeTools = formattedTools.length > 0
+    ) =>
       fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -755,6 +845,7 @@ export class LlamaCppRuntimeManager {
         body: JSON.stringify({
           model: params.modelId,
           messages: msgs,
+          ...(includeTools && formattedTools.length > 0 ? { tools: formattedTools, tool_choice: 'auto' } : {}),
           temperature: params.temperature ?? 0.2,
           max_tokens: maxTokens,
           repeat_penalty: 1.15,
@@ -765,12 +856,17 @@ export class LlamaCppRuntimeManager {
         })
       });
 
-    let res = await sendRequest(params.messages);
+    let activeMessages = params.messages;
+    let useGrammarTools = formattedTools.length > 0;
+    let res = await sendRequest(activeMessages, useGrammarTools);
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      // Auto-recover from exceed_context_size_error by trimming oldest history turns and retrying once
-      if (res.status === 400 && errText.includes('exceed_context_size_error') && params.messages.length > 2) {
+      // If the model's GGUF template does not support Jinja grammar tool calling, fall back cleanly to prompt-based tools
+      if (useGrammarTools && (res.status === 400 || res.status === 500) && !errText.includes('exceed_context_size_error')) {
+        useGrammarTools = false;
+        res = await sendRequest(activeMessages, false);
+      } else if (res.status === 400 && errText.includes('exceed_context_size_error') && activeMessages.length > 2) {
         let nCtx = resolveDefaultCtxSize(hw);
         try {
           const parsedErr = JSON.parse(errText);
@@ -779,9 +875,9 @@ export class LlamaCppRuntimeManager {
           }
         } catch {}
         const safeBudget = Math.max(512, Math.floor(nCtx * 0.7));
-        const trimmed = trimMessagesToTokenBudget(params.messages, safeBudget);
+        activeMessages = trimMessagesToTokenBudget(activeMessages, safeBudget);
         params.onStatus?.('Compacting conversation context to fit local window...');
-        res = await sendRequest(trimmed);
+        res = await sendRequest(activeMessages, useGrammarTools);
         if (!res.ok) {
           const retryErr = await res.text().catch(() => '');
           throw new Error(`llama-server request failed (HTTP ${res.status}): ${retryErr.slice(0, 300)}`);
@@ -789,14 +885,20 @@ export class LlamaCppRuntimeManager {
       } else {
         throw new Error(`llama-server request failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
       }
+      if (!res.ok) {
+        const retryErr = await res.text().catch(() => '');
+        throw new Error(`llama-server request failed (HTTP ${res.status}): ${retryErr.slice(0, 300)}`);
+      }
     }
 
     if (!wantStream || !res.body) {
       const data: any = await res.json();
-      const content = String(data?.choices?.[0]?.message?.content || '').trim();
+      const msg = data?.choices?.[0]?.message;
+      const content = String(msg?.content || '').trim();
+      const toolCalls = parseLlamaServerToolCalls(msg?.tool_calls);
       return {
         content,
-        toolCalls: [],
+        toolCalls,
         usage: normalizeProviderUsage(data?.usage)
       };
     }
@@ -805,6 +907,7 @@ export class LlamaCppRuntimeManager {
     const decoder = new TextDecoder();
     let buffer = '';
     const chunks: string[] = [];
+    const streamedToolCalls = new Map<number, { id: string; function: { name: string; arguments: string } }>();
     let usage: any = undefined;
 
     while (true) {
@@ -820,10 +923,24 @@ export class LlamaCppRuntimeManager {
         if (!payload || payload === '[DONE]') continue;
         try {
           const parsed = JSON.parse(payload);
-          const delta = parsed?.choices?.[0]?.delta?.content;
+          const deltaObj = parsed?.choices?.[0]?.delta;
+          const delta = deltaObj?.content;
           if (typeof delta === 'string' && delta.length > 0) {
             chunks.push(delta);
             params.onDelta?.(delta);
+          }
+          if (Array.isArray(deltaObj?.tool_calls)) {
+            for (const tcDelta of deltaObj.tool_calls) {
+              const idx = typeof tcDelta?.index === 'number' ? tcDelta.index : 0;
+              const entry = streamedToolCalls.get(idx) || {
+                id: String(tcDelta?.id || `llama_tc_${Date.now()}_${idx}`),
+                function: { name: '', arguments: '' }
+              };
+              if (tcDelta?.id) entry.id = String(tcDelta.id);
+              if (tcDelta?.function?.name) entry.function.name += String(tcDelta.function.name);
+              if (tcDelta?.function?.arguments) entry.function.arguments += String(tcDelta.function.arguments);
+              streamedToolCalls.set(idx, entry);
+            }
           }
           if (parsed?.usage) {
             usage = parsed.usage;
@@ -832,9 +949,15 @@ export class LlamaCppRuntimeManager {
       }
     }
 
+    const toolCalls = parseLlamaServerToolCalls(
+      Array.from(streamedToolCalls.entries())
+        .sort((a, b) => a[0] - b[0])
+        .map(([, entry]) => entry)
+    );
+
     return {
       content: chunks.join('').trim(),
-      toolCalls: [],
+      toolCalls,
       usage: normalizeProviderUsage(usage)
     };
   }

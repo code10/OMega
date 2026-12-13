@@ -400,6 +400,7 @@ function printHelp() {
     ['/models [provider]', 'List available models (e.g. local, all, gemini, gpt)'],
     ['/model <name>', 'Switch the active model for the current provider'],
     ['/strategy [name]', 'View or switch routing strategy (priority, latency, round_robin, fill_first, cost_optimized, context_optimized, quota_weighted, lkgp)'],
+    ['/privacy [mode]', 'View or switch privacy mode (local_only, cloud_cost_saver, hybrid_opt_in)'],
     ['/style [preset]', 'View or switch output style (default, terse, less-code, action-first)'],
     ['/sticky [on|off]', 'View or toggle session stickiness (preserves prompt cache hits)'],
     ['/compression [on|off]', 'View or toggle tool-output compression & cross-turn dedup'],
@@ -1366,6 +1367,22 @@ Launcher & Provider Options:
           agent.config.routing = { ...agent.config.routing, strategy: arg };
           if (agent.router?.routingConfig) agent.router.routingConfig.strategy = arg;
           console.log(`\n${C.green}+ Routing strategy set to:${C.reset} ${C.skyBlue}${arg}${C.reset}\n`);
+        }
+        continue;
+      }
+
+      if (trimmed.startsWith('/privacy')) {
+        const VALID_PRIVACY = ['local_only', 'cloud_cost_saver', 'hybrid_opt_in'];
+        const arg = trimmed.split(/\s+/)[1]?.toLowerCase().replace(/-/g, '_');
+        if (!arg) {
+          console.log(`\n${C.bold}Privacy & Escalation Mode:${C.reset} ${C.skyBlue}${agent.config.routing?.privacyMode || 'local_only'}${C.reset}`);
+          console.log(`${C.dim}Available: local_only (default, 100% private), cloud_cost_saver, hybrid_opt_in (redacted cloud escalation)${C.reset}\n`);
+        } else if (!VALID_PRIVACY.includes(arg)) {
+          console.log(`\n${C.red}x Unknown privacy mode '${arg}'. Valid: ${VALID_PRIVACY.join(', ')}${C.reset}\n`);
+        } else {
+          agent.config.routing = { ...agent.config.routing, privacyMode: arg };
+          if (agent.router?.routingConfig) agent.router.routingConfig.privacyMode = arg;
+          console.log(`${C.skyBlue}+ Privacy mode set to:${C.reset} ${C.bold}${arg}${C.reset}\n`);
         }
         continue;
       }

@@ -9,6 +9,7 @@ export interface RoutingControlsHandle {
 
 export function initRoutingControls(): RoutingControlsHandle {
   const strategyEl = document.getElementById('paramRoutingStrategy') as HTMLSelectElement | null;
+  const privacyEl = document.getElementById('paramPrivacyMode') as HTMLSelectElement | null;
   const styleEl = document.getElementById('paramOutputStyle') as HTMLSelectElement | null;
   const stickyEl = document.getElementById('paramSessionStickiness') as HTMLInputElement | null;
   const compressionEl = document.getElementById('paramToolCompression') as HTMLInputElement | null;
@@ -16,6 +17,9 @@ export function initRoutingControls(): RoutingControlsHandle {
   function applyState(data: Record<string, unknown>) {
     if (strategyEl && typeof data.strategy === 'string') {
       strategyEl.value = data.strategy.replace(/-/g, '_');
+    }
+    if (privacyEl && typeof data.privacyMode === 'string') {
+      privacyEl.value = data.privacyMode.replace(/-/g, '_');
     }
     if (styleEl && typeof data.outputStyle === 'string') {
       styleEl.value = data.outputStyle;
@@ -47,6 +51,11 @@ export function initRoutingControls(): RoutingControlsHandle {
   if (strategyEl) {
     strategyEl.addEventListener('change', () => {
       savePatch({ strategy: strategyEl.value });
+    });
+  }
+  if (privacyEl) {
+    privacyEl.addEventListener('change', () => {
+      savePatch({ privacyMode: privacyEl.value });
     });
   }
   if (styleEl) {

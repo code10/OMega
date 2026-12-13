@@ -12,9 +12,12 @@ import {
   parseExpectedSha256,
   verifyFileSha256,
   resolveDefaultCtxSize,
-  trimMessagesToTokenBudget
+  trimMessagesToTokenBudget,
+  formatOpenAIToolsForLlamaServer,
+  parseLlamaServerToolCalls
 } from '../dist/providers/llamaCppRuntime.js';
 import { parseLocalToolCalls } from '../dist/providers/localDirect.js';
+import { ModelRouter } from '../dist/providers/router.js';
 
 test('selectLlamaCppAssetPlan picks dynamic CPU-dispatched + Vulkan/Metal binaries across platforms', () => {
   const winGpu = selectLlamaCppAssetPlan({ platform: 'win32', arch: 'x64', hasGpu: true, accelerator: 'cuda' });
@@ -146,4 +149,139 @@ president|United States
   const parsedTrunc = parseLocalToolCalls(truncated);
   assert.equal(parsedTrunc.content, 'Let me search.');
   assert.equal(parsedTrunc.toolCalls.length, 0);
+});
+
+test('formatOpenAIToolsForLlamaServer & parseLlamaServerToolCalls handle native grammar-constrained tool calls', () => {
+  const formatted = formatOpenAIToolsForLlamaServer([
+    { name: 'read_file', description: 'Read a file', parameters: { type: 'object', properties: { path: { type: 'string' } } } },
+    { type: 'function', function: { name: 'list_dir', description: 'List directory' } }
+  ]);
+  assert.equal(formatted.length, 2);
+  assert.equal(formatted[0].type, 'function');
+  assert.equal(formatted[0].function.name, 'read_file');
+  assert.equal(formatted[1].function.name, 'list_dir');
+  assert.deepEqual(formatted[1].function.parameters, { type: 'object', properties: {} });
+
+  const parsed = parseLlamaServerToolCalls([
+    { id: 'call_1', function: { name: 'read_file', arguments: '{"path":"README.md"}' } },
+    { id: 'call_2', function: { name: 'list_dir', arguments: 'not-valid-json' } }
+  ]);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].id, 'call_1');
+  assert.equal(parsed[0].name, 'read_file');
+  assert.deepEqual(parsed[0].args, { path: 'README.md' });
+  assert.deepEqual(parsed[1].args, {});
+});
+
+test('ModelRouter enforces explicit privacy modes: local_only, cloud_cost_saver, and redacted hybrid_opt_in', async () => {
+  // 1. local_only (default): local primary NEVER escalates to cloud; falls back only to another local model
+  let cloudCalledInLocalOnly = false;
+  let largeLocalCalled = false;
+  const smallLocalFail = {
+    name: 'local',
+    model: 'qwen-2b-gguf',
+    async chat() {
+      const err = new Error('Small local model overloaded (503)');
+      err.status = 503;
+      throw err;
+    }
+  };
+  const largeLocalOk = {
+    name: 'ollama',
+    model: 'qwen3:14b',
+    async chat() {
+      largeLocalCalled = true;
+      return { content: 'Handled privately by Local Large', toolCalls: [] };
+    }
+  };
+  const cloudProvider = {
+    name: 'anthropic',
+    model: 'claude-sonnet',
+    async chat(params) {
+      cloudCalledInLocalOnly = true;
+      return { content: `Cloud received: ${params.messages[0]?.content}`, toolCalls: [] };
+    }
+  };
+
+  const localOnlyRouter = new ModelRouter({
+    routing: {
+      privacyMode: 'local_only',
+      maxRetries: 0,
+      fallbackChain: [
+        { provider: 'anthropic', model: 'claude-sonnet', providerInstance: cloudProvider },
+        { provider: 'ollama', model: 'qwen3:14b', allowLocalFallback: true, providerInstance: largeLocalOk }
+      ]
+    }
+  });
+  const localRes = await localOnlyRouter.chat(smallLocalFail, {
+    messages: [{ role: 'user', content: 'Private code check' }]
+  });
+  assert.equal(cloudCalledInLocalOnly, false);
+  assert.equal(largeLocalCalled, true);
+  assert.equal(localRes.routedProvider, 'ollama');
+
+  // 2. cloud_cost_saver: cloud primary offloads cheap explore/verify turns to local model
+  let cloudCalledOnExplore = false;
+  let localOffloadCalled = false;
+  const cloudPrimary = {
+    name: 'openai',
+    model: 'gpt-5',
+    async chat() {
+      cloudCalledOnExplore = true;
+      return { content: 'From cloud', toolCalls: [] };
+    }
+  };
+  const localOffload = {
+    name: 'local',
+    model: 'lfm3-2b',
+    async chat() {
+      localOffloadCalled = true;
+      return { content: 'Offloaded locally for $0', toolCalls: [] };
+    }
+  };
+  const costSaverRouter = new ModelRouter({
+    routing: {
+      privacyMode: 'cloud_cost_saver',
+      fallbackChain: [
+        { provider: 'local', model: 'lfm3-2b', allowLocalFallback: true, providerInstance: localOffload }
+      ]
+    }
+  });
+  const offloadRes = await costSaverRouter.chat(
+    cloudPrimary,
+    { messages: [{ role: 'user', content: 'List files in src' }] },
+    { phase: 'explore' }
+  );
+  assert.equal(cloudCalledOnExplore, false);
+  assert.equal(localOffloadCalled, true);
+  assert.equal(offloadRes.routedProvider, 'local');
+
+  // 3. hybrid_opt_in: local primary escalates to cloud when explicitly opted in AND redacts secrets
+  let receivedCloudPayload = '';
+  const inspectingCloud = {
+    name: 'anthropic',
+    model: 'claude-sonnet',
+    async chat(params) {
+      receivedCloudPayload = String(params.messages?.[0]?.content || '');
+      return { content: 'Escalated safely', toolCalls: [] };
+    }
+  };
+  const hybridRouter = new ModelRouter({
+    routing: {
+      privacyMode: 'hybrid_opt_in',
+      maxRetries: 0,
+      fallbackChain: [
+        { provider: 'anthropic', model: 'claude-sonnet', providerInstance: inspectingCloud }
+      ]
+    }
+  });
+  const escRes = await hybridRouter.chat(
+    smallLocalFail,
+    { messages: [{ role: 'user', content: 'Debug key sk-ant-api03-secretvalue1234567890abcdef' }] },
+    { escalateToCloud: true, cloudEscalationTarget: { provider: 'anthropic', model: 'claude-sonnet', providerInstance: inspectingCloud } }
+  );
+  assert.equal(escRes.routedProvider, 'anthropic');
+  assert.equal(escRes.redactedForCloud, true);
+  assert.ok(!receivedCloudPayload.includes('sk-ant-api03-secretvalue1234567890abcdef'), 'API key must be redacted before cloud escalation');
+  assert.ok(receivedCloudPayload.includes('[REDACTED]'));
 });

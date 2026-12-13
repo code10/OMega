@@ -47,6 +47,7 @@ export interface RouterFallbackCandidate {
   model?: string;
   reason?: string;
   providerInstance?: RouterProviderLike | null;
+  allowLocalFallback?: boolean;
   costPer1MInput?: number;
   free?: boolean;
   apiKey?: string;
@@ -54,6 +55,14 @@ export interface RouterFallbackCandidate {
 }
 
 export type ExecutionPhase = 'explore' | 'plan' | 'edit' | 'verify' | 'synthesize';
+
+export type RoutingPrivacyMode = 'local_only' | 'cloud_cost_saver' | 'hybrid_opt_in';
+
+export function normalizePrivacyMode(raw?: string): RoutingPrivacyMode {
+  const v = String(raw || '').trim().toLowerCase().replace(/-/g, '_');
+  if (v === 'cloud_cost_saver' || v === 'hybrid_opt_in' || v === 'local_only') return v;
+  return 'local_only';
+}
 
 export interface PhaseRouteTarget {
   provider: string;
@@ -64,6 +73,7 @@ export interface PhaseRouteTarget {
 
 export interface RouterResolvedConfig {
   enabled: boolean;
+  privacyMode: RoutingPrivacyMode;
   strategy: 'priority' | 'latency' | 'round_robin' | 'fill_first' | 'cost_optimized' | 'context_optimized' | 'quota_weighted' | 'lkgp' | string;
   balancePrimary: boolean;
   sessionStickiness?: boolean;
@@ -151,6 +161,7 @@ export class ModelRouter {
     const defaultRpmGuard = { enabled: false, softRpmPerModel: 25, maxInFlightPerModel: 4 };
     this.routingConfig = {
       enabled: true,
+      privacyMode: normalizePrivacyMode(options.routing?.privacyMode ?? this.config.routing?.privacyMode),
       strategy: 'priority',
       balancePrimary: false,
       adaptiveEffort: false,

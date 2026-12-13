@@ -211,14 +211,22 @@ export class CandidateSelector {
     const mode: LatencyMetricMode = opts.mode || 'non_streaming';
     const now = opts.now ?? Date.now();
 
+    const privacyMode = cfg.privacyMode || 'local_only';
+    const allowLocalToCloud = primaryIsLocal && privacyMode === 'hybrid_opt_in';
+
     for (const item of chain) {
       const cand = typeof item === 'string' ? { provider: item } : { ...item };
       const candProv = (cand.provider || '').toLowerCase();
       const candModel = cand.model || this._deps.getDefaultModelForProvider(candProv);
+      const candIsLocal = this._deps.isLocalProvider(candProv);
 
-      // Enforce strict target isolation: cloud -> cloud only, local -> local only
-      if (this._deps.isLocalProvider(candProv) !== primaryIsLocal) {
-        continue;
+      // Enforce strict privacy isolation:
+      // - local_only & cloud_cost_saver: local -> local only (Local Small -> Local Large), cloud -> cloud only
+      // - hybrid_opt_in: local may escalate to cloud only when explicitly enabled (secret redaction applied on failover)
+      if (candIsLocal !== primaryIsLocal) {
+        if (!(allowLocalToCloud && !candIsLocal)) {
+          continue;
+        }
       }
 
       // Skip if identical to primary or currently in cooldown / provider breaker open / model locked out
