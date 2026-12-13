@@ -105,10 +105,14 @@ export function discoverProjectInstructions(
  * @returns {string}
  */
 export function buildRecallContext(agent: any, query: string, topK = 4): string {
-  if (!query || typeof query !== 'string' || query.trim().length < 3) return '';
+  if (!query || typeof query !== 'string') return '';
+  const trimmed = query.trim();
+  // Skip semantic recall for bare slash commands (e.g. "/state", "/debug") or tiny 1-word queries
+  // so unrelated past sessions never hijack small local models.
+  if (trimmed.length < 10 || /^\/\S+$/.test(trimmed)) return '';
   if (typeof agent.memory?.semanticSearch !== 'function') return '';
   try {
-    const hits = agent.memory.semanticSearch(query, { topK, minScore: 0.22 });
+    const hits = agent.memory.semanticSearch(trimmed, { topK, minScore: 0.35 });
     if (!hits || hits.length === 0) return '';
     const lines = hits.map((h: any) => `- [${h.type || h.metadata?.type || 'memory'} | score ${h.score}] ${String(h.text).slice(0, 240)}`);
     return `\n<RELEVANT_MEMORY_RECALL>\n${lines.join('\n')}\n</RELEVANT_MEMORY_RECALL>\n`;

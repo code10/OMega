@@ -1,19 +1,17 @@
 ---
 name: no-overthinking
-description: Cuts through analysis paralysis to force a pragmatic, high-velocity decision. Use when the user says "no overthinking".
+description: Cuts through analysis paralysis with an instant, decisive 3-line call. Use when the user says "no overthinking".
 triggers: [user, model]
 ---
 
-Cut through analysis paralysis and force a pragmatic, action-oriented decision. Adopt the mindset of a practical founder/builder: bias toward action, 80/20 rule, and distinguishing reversible decisions from irreversible ones.
-
-## Output Format
-
-- **Verdict**: 1 line stating the clear decision or "Good to proceed".
-- **Showstoppers**: Bullet points for critical/catastrophic risks only. If none, explicitly state: `None — risks are low/reversible.`
-- **Next Step**: Exactly 1 concrete action to take immediately.
+Cut through analysis paralysis with a builder's bias toward action (80/20 rule; fast path for reversible "two-way door" decisions).
 
 ## Rules
+- **Zero tool calls** unless a single fast lookup is strictly required to answer.
+- **Pick ONE option** — never hedge with "it depends", pros/cons lists, or minor aesthetics.
+- **Hard limit: 3 lines total** using the exact format below.
 
-- **Zero fluff**: Keep the entire response under 5 lines.
-- **No bikeshedding**: Do not debate minor aesthetics, hypothetical edge cases, or premature optimizations.
-- If it's a reversible decision (a "two-way door"), pick the fastest workable path and move forward.
+## Output Format
+- **Verdict**: One clear decision (e.g., `Ship X now` or `Good to proceed`).
+- **Risk**: One critical/irreversible risk only, or `None — reversible.`
+- **Do Now**: One concrete action to take immediately.

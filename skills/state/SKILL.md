@@ -1,18 +1,18 @@
 ---
 name: state
-description: Workflow skill that recaps what the current thread is doing and how far along it is. Use when the user asks "state".
+description: Workflow skill that recaps what the current thread is doing, % progress, blockers, and next step. Use when the user asks "state".
 triggers: [user, model]
 ---
 
-In plain English, remind me what we're doing in this thread, and what % we are done. Be concise and practical.
+In plain English, remind me what we're doing in this thread and give a crisp, grounded snapshot of where it stands right now.
+
+## Rules
+- **Zero tool calls** when the status is clear from the conversation thread (call `git_status` only if uncommitted workspace state is unclear).
+- **Compute `%` from real milestones** (`completed / total`), never a vague guess.
+- **Hard limit: 4 lines total** in plain English.
 
 ## Output Format
-
-- **Current Objective**: 1 sentence stating the overall task or goal being worked on.
-- **Progress**: Estimated percentage complete (e.g., `~70%`) with a brief tally (e.g., `Completed: X, Y | Remaining: Z`).
-- **Immediate Next Step**: 1 sentence stating what is actively being done or waiting on input.
-
-## Guidelines
-
-- Answer in short, plain English. Be extremely concise (3–5 lines max).
-- Base the completion percentage on concrete milestones (completed steps vs. remaining planned steps). If blocked or waiting on user input, state that clearly.
+- **Goal**: 1 sentence stating the active objective.
+- **Progress**: `N% (X/Y)` — Done: `<brief list>` | Left: `<brief list>`.
+- **Blockers**: `None` or 1-line description of what is blocked / waiting on the user.
+- **Next**: 1 concrete immediate step.

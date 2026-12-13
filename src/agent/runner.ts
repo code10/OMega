@@ -413,7 +413,7 @@ export async function executeAgentRun(
             msg?.role === 'assistant' &&
             typeof msg.model === 'string' &&
             msg.model.trim() &&
-            msg.model !== activeTurnModel
+            msg.model.trim().toLowerCase() !== String(activeTurnModel || '').trim().toLowerCase()
           ) {
             switchedFromModels.add(msg.model);
             if (typeof msg.content === 'string' && msg.content.trim()) {
@@ -509,6 +509,10 @@ export async function executeAgentRun(
           agent.config.model = agent.provider.model;
           activeTurnModel = agent.provider.model;
           agent._emitConfigUpdate();
+        }
+        // Strip any parroted "[Previous response by ...]:" label that small local models may mimic
+        if (typeof response?.content === 'string' && /^\s*\[Previous response by [^\]]+\]:\s*/i.test(response.content)) {
+          response.content = response.content.replace(/^\s*\[Previous response by [^\]]+\]:\s*/i, '');
         }
       } catch (err: any) {
         await agent._runHooks('onError', { step: currentStep, error: err });

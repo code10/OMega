@@ -12,56 +12,60 @@ export function initTelemetry() {
 
   function formatActivityEntry(entry: any) {
     const time = entry.timestamp ? new Date(entry.timestamp).toLocaleTimeString([], { hour12: false }) : '';
-    const type = entry.type || 'info';
-    let badgeClass = 'act-badge-info';
-    let summary = '';
+    const type = String(entry.type || 'info');
+    let summary = typeof entry.summary === 'string' && entry.summary.trim() ? entry.summary.trim() : '';
 
-    if (type === 'start') {
-      summary = `Task started: "${String(entry.prompt || '').slice(0, 80)}"`;
-    } else if (type === 'step_start') {
-      const stepsLabel = entry.maxSteps && Number(entry.maxSteps) > 0 ? String(entry.maxSteps) : 'Unlimited';
-      summary = `Step ${entry.step}/${stepsLabel} [${entry.provider || ''}:${entry.model || ''}]`;
-    } else if (type === 'tool_start') {
-      badgeClass = 'act-badge-tool';
-      summary = `Calling tool: ${entry.name}`;
-    } else if (type === 'tool_end') {
-      badgeClass = entry.success === false ? 'act-badge-error' : 'act-badge-success';
-      summary = `Tool ${entry.name} ${entry.success === false ? 'failed' : 'completed'} (${entry.durationMs || 0}ms)`;
-    } else if (type === 'fallback') {
-      badgeClass = 'act-badge-warn';
-      summary = `Failover: ${entry.fromProvider}/${entry.fromModel} → ${entry.toProvider}/${entry.toModel} (${entry.reasonType || 'error'})`;
-    } else if (type === 'retry') {
-      badgeClass = 'act-badge-warn';
-      summary = `Retrying ${entry.provider}/${entry.model} (${entry.attempt}/${entry.maxRetries})`;
-    } else if (type === 'done') {
-      badgeClass = 'act-badge-success';
-      summary = `Completed in ${entry.steps || 1} step(s)`;
-    } else if (type === 'error') {
-      badgeClass = 'act-badge-error';
-      summary = `Error: ${String(entry.error || 'Unknown error').slice(0, 100)}`;
-    } else if (type === 'aborted') {
-      badgeClass = 'act-badge-warn';
-      summary = `Aborted: ${entry.reason || 'Stopped by user'}`;
-    } else {
-      summary = JSON.stringify(entry).slice(0, 100);
+    if (!summary) {
+      if (type === 'start') {
+        const p = String(entry.prompt || entry.data?.prompt || '').trim();
+        summary = p ? `Task started: "${p.slice(0, 80)}"` : 'Task started';
+      } else if (type === 'step_start') {
+        const stepNum = entry.step ?? entry.data?.step ?? 1;
+        const maxVal = entry.maxSteps ?? entry.data?.maxSteps;
+        const stepsLabel = maxVal && Number(maxVal) > 0 ? String(maxVal) : 'Unlimited';
+        const prov = entry.provider || entry.data?.provider || '';
+        const mod = entry.model || entry.data?.model || '';
+        summary = `Step ${stepNum}/${stepsLabel}${prov || mod ? ` [${prov}:${mod}]` : ''}`;
+      } else if (type === 'tool_start') {
+        summary = `Calling tool: ${entry.name || entry.data?.name || 'tool'}`;
+      } else if (type === 'tool_end') {
+        const name = entry.name || entry.data?.name || 'tool';
+        const ok = entry.success !== false && entry.data?.success !== false;
+        const ms = entry.durationMs ?? entry.data?.durationMs ?? 0;
+        summary = `Tool ${name} ${ok ? 'completed' : 'failed'} (${ms}ms)`;
+      } else if (type === 'fallback') {
+        summary = `Failover: ${entry.fromProvider}/${entry.fromModel} → ${entry.toProvider}/${entry.toModel}`;
+      } else if (type === 'retry') {
+        summary = `Retrying ${entry.provider}/${entry.model} (${entry.attempt}/${entry.maxRetries})`;
+      } else if (type === 'done') {
+        const steps = entry.steps ?? entry.data?.steps ?? 1;
+        summary = `Completed in ${steps} step(s)`;
+      } else if (type === 'error') {
+        summary = `Error: ${String(entry.error || entry.data?.error || 'Unknown error').slice(0, 100)}`;
+      } else if (type === 'aborted') {
+        summary = `Aborted: ${entry.reason || 'Stopped by user'}`;
+      } else {
+        summary = JSON.stringify(entry).slice(0, 100);
+      }
     }
 
-    return { time, type, badgeClass, summary };
+    const safeTypeClass = type.replace(/[^a-z0-9_-]/gi, '');
+    return { time, type, safeTypeClass, summary };
   }
 
   function appendActivityLogEntry(entry: any) {
     if (!entry || !paramActivityFeed) return;
-    const { time, type, badgeClass, summary } = formatActivityEntry(entry);
+    const { time, type, safeTypeClass, summary } = formatActivityEntry(entry);
     const empty = paramActivityFeed.querySelector('.activity-empty');
     if (empty) empty.remove();
     const row = document.createElement('div');
-    row.className = 'activity-entry';
+    row.className = 'activity-item';
     row.innerHTML = `
-      <div class="activity-entry-head">
-        <span class="activity-badge ${badgeClass}">${escapeHtml(type.toUpperCase())}</span>
+      <div class="activity-item-top">
+        <span class="act-badge act-${escapeHtml(safeTypeClass)}">${escapeHtml(type.toUpperCase())}</span>
         <span class="activity-time">${escapeHtml(time)}</span>
       </div>
-      <div class="activity-entry-body">${escapeHtml(summary)}</div>
+      <div class="activity-summary">${escapeHtml(summary)}</div>
     `;
     paramActivityFeed.prepend(row);
     while (paramActivityFeed.children.length > 60) {
