@@ -9,6 +9,7 @@
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D20.19.0-brightgreen.svg)](https://nodejs.org/)
 [![Tests](https://img.shields.io/badge/tests-290%20passed-success.svg)](tests/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](README.md)
 
 **OMega** is a lightweight, local-first AI model harness for running **local** (`GGUF`, `Safetensors`, `MLX`, `ONNX`) and **cloud** models from one CLI and 4-tab Web UI (`Chat`, `Models`, `Skills`, `Device`).
 
