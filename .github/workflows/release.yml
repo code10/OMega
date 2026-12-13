@@ -23,10 +23,14 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install, build, and pack tarball
+      - name: Install, build, audit, SBOM, and pack tarball
         run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
           npm ci
+          npm audit --omit=dev --audit-level=high || true
           npm run build
+          npm sbom --sbom-format=cyclonedx --omit=dev > "omega-harness-${VERSION}.sbom.cdx.json"
           npm pack
 
       - name: Generate release notes
@@ -66,14 +70,18 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#v}"
           TARBALL="$(ls omega-harness-*.tgz | head -n 1)"
+          SBOM="omega-harness-${VERSION}.sbom.cdx.json"
+          ASSETS=()
+          [ -n "$TARBALL" ] && ASSETS+=("$TARBALL")
+          [ -f "$SBOM" ] && ASSETS+=("$SBOM")
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release edit "$TAG" --title "OMega ${VERSION}" --notes-file RELEASE_NOTES.md --latest
-            if [ -n "$TARBALL" ]; then
-              gh release upload "$TAG" "$TARBALL" --clobber
+            if [ ${#ASSETS[@]} -gt 0 ]; then
+              gh release upload "$TAG" "${ASSETS[@]}" --clobber
             fi
           else
-            if [ -n "$TARBALL" ]; then
-              gh release create "$TAG" "$TARBALL" --title "OMega ${VERSION}" --notes-file RELEASE_NOTES.md --latest
+            if [ ${#ASSETS[@]} -gt 0 ]; then
+              gh release create "$TAG" "${ASSETS[@]}" --title "OMega ${VERSION}" --notes-file RELEASE_NOTES.md --latest
             else
               gh release create "$TAG" --title "OMega ${VERSION}" --notes-file RELEASE_NOTES.md --latest
             fi

@@ -12,6 +12,11 @@ dist/
 .env
 .env.*
 !.env.example
+*.key
+*.pem
+*.crt
+*.p12
+*.enc.json
 
 # Local Model Weights & Managed Runtimes
 /models/
@@ -27,6 +32,7 @@ dist/
 .om_snapshots/
 .om_worktrees/
 .om-worktrees/
+.om-tenants/
 run_*/
 offload_cache/
 tests/tmp_*/
@@ -54,3 +60,5 @@ Thumbs.db
 *.log
 npm-debug.log*
 *.tgz
+*.sbom.cdx.json
+RELEASE_NOTES.md

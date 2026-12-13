@@ -183,16 +183,18 @@ export class OMAuditLedger {
   readonly filePath: string;
   readonly defaultOwnerId: string;
   readonly pricingOverrides: Record<string, ModelPricing>;
+  readonly mirrorToStdout: boolean;
 
   constructor(
     ledgerPathOrMemoryDir: string,
-    options: { ownerId?: string; pricingOverrides?: Record<string, ModelPricing> } = {}
+    options: { ownerId?: string; pricingOverrides?: Record<string, ModelPricing>; mirrorToStdout?: boolean } = {}
   ) {
     this.filePath = ledgerPathOrMemoryDir.endsWith('.jsonl')
       ? path.resolve(ledgerPathOrMemoryDir)
       : path.join(path.resolve(ledgerPathOrMemoryDir), 'audit-ledger.jsonl');
     this.defaultOwnerId = options.ownerId || 'local';
     this.pricingOverrides = options.pricingOverrides || {};
+    this.mirrorToStdout = options.mirrorToStdout ?? (process.env.OM_AUDIT_STDOUT === 'true' || process.env.OM_AUDIT_STDOUT === '1');
   }
 
   private _readTailState(): { seq: number; hash: string } {
@@ -240,7 +242,11 @@ export class OMAuditLedger {
       ...base,
       hash: computeEntryHash(base)
     };
-    fs.appendFileSync(this.filePath, JSON.stringify(entry) + '\n', 'utf8');
+    const line = JSON.stringify(entry) + '\n';
+    fs.appendFileSync(this.filePath, line, 'utf8');
+    if (this.mirrorToStdout) {
+      process.stdout.write(JSON.stringify({ _stream: 'omega_audit', ...entry }) + '\n');
+    }
     return entry;
   }
 

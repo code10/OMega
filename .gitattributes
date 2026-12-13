@@ -6,7 +6,13 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 
-# Vector & web text assets
+# Vector, web & config text assets
+Dockerfile text eol=lf
+.dockerignore text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
 *.svg text eol=lf
 *.html text eol=lf
 *.css text eol=lf
@@ -33,3 +39,4 @@
 *.db binary
 *.zip binary
 *.gz binary
+*.tgz binary

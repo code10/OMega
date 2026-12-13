@@ -347,7 +347,15 @@ export interface SecurityConfig {
 export interface GatewayAuthConfig {
   mode?: 'local' | 'multiuser';
   jwtSecret?: string;
+  jwksUri?: string;
+  jwks?: { keys: Array<Record<string, unknown>> };
+  jwksCacheTtlMs?: number;
+  jwtIssuer?: string;
+  jwtAudience?: string;
+  roleClaim?: string;
   tokenTtlSeconds?: number;
+  tenantIdleTtlMs?: number;
+  tenantsRootDir?: string;
   users?: Array<Record<string, unknown>>;
   [key: string]: unknown;
 }
