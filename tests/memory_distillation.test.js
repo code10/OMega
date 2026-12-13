@@ -4,8 +4,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  OMAgent,
-  OMDaemon,
   OMMemory,
   distillMemory,
   readDistillState
@@ -139,80 +137,6 @@ test('Zero-Token Semantic Memory & Autonomous Distillation', async (t) => {
       assert.ok(hits.length > 0);
 
       memory.close();
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  await t.test('4. OMDaemon.enableAutonomousDistillation runs zero-token background distillation without calling agent.run', async () => {
-    const tmpDir = makeTempDir('omega-daemon-distill-');
-    const memDir = path.join(tmpDir, 'memory');
-    try {
-      const agent = new OMAgent({
-        workspaceDir: tmpDir,
-        memoryDir: memDir,
-        skillsDir: path.join(tmpDir, 'skills'),
-        provider: 'mock',
-        model: 'mock-turbo'
-      });
-      await agent.init();
-
-      let agentRunCalled = false;
-      agent.run = async () => {
-        agentRunCalled = true;
-        return { success: true, content: 'should not be called' };
-      };
-
-      agent.memory.logDaily('Architecture: Hybrid LSH vector index enables zero-token semantic recall');
-
-      const daemon = new OMDaemon(agent);
-      let distilledEvent = null;
-      daemon.on('distillation', (res) => {
-        distilledEvent = res;
-      });
-
-      daemon.enableAutonomousDistillation({ intervalMs: 60000, runOnStart: true });
-      await daemon.start();
-
-      // Wait briefly for runOnStart async handler
-      await new Promise((r) => setTimeout(r, 80));
-      daemon.stop();
-
-      assert.equal(agentRunCalled, false, 'Background distillation must not invoke LLM agent.run()');
-      assert.ok(distilledEvent, 'Expected distillation event to be emitted');
-      assert.equal(distilledEvent.tokenCost, 0);
-      assert.ok(distilledEvent.factsAdded >= 1);
-
-      await agent.close();
-    } finally {
-      fs.rmSync(tmpDir, { recursive: true, force: true });
-    }
-  });
-
-  await t.test('5. OMDaemon.enableAutonomousDistillation registers zero-token handler trigger', async () => {
-    const tmpDir = makeTempDir('omega-nightly-');
-    const memDir = path.join(tmpDir, 'memory');
-    try {
-      const agent = new OMAgent({
-        workspaceDir: tmpDir,
-        memoryDir: memDir,
-        skillsDir: path.join(tmpDir, 'skills'),
-        provider: 'mock',
-        model: 'mock-turbo'
-      });
-      await agent.init();
-      agent.memory.logDaily('Resolved root cause of context bloat by capping prompt memory lines');
-
-      const daemon = new OMDaemon(agent);
-      daemon.enableAutonomousDistillation({ id: 'nightly_memory_distillation', cron: '0 2 * * *' });
-
-      const record = await daemon.fireTrigger('nightly_memory_distillation');
-      assert.equal(record.success, true);
-      assert.equal(record.zeroToken, true);
-      assert.equal(record.result.tokenCost, 0);
-      assert.ok(record.result.factsAdded >= 1);
-
-      await agent.close();
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }

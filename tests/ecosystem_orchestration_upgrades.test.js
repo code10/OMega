@@ -21,11 +21,6 @@ import {
   createAtCompleter,
   expandAtMentions
 } from '../dist/cli/tui.js';
-import {
-  computeScorecardMetrics,
-  renderLiveScorecardMarkdown,
-  upsertBenchmarkScorecard
-} from '../scripts/run-swebench.js';
 
 function makeTempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -332,48 +327,6 @@ describe('OMega Ecosystem & Orchestration Upgrades', () => {
       );
       assert.equal(seaPlan.engine, 'node-sea');
       assert.ok(seaPlan.args.includes('--experimental-sea-config'));
-    } finally {
-      safeRm(tmp);
-    }
-  });
-
-  it('6. SWE-bench live scorecard computes Pass@1, median latency, cache-hit %, $/resolved task, and updates BENCHMARKS.md idempotently', () => {
-    const tmp = makeTempDir('om-swebench-scorecard-');
-    try {
-      const metricsPayload = {
-        dataset: 'princeton-nlp/SWE-bench_Lite',
-        provider: 'anthropic',
-        model: 'claude-4',
-        generatedAt: '2026-12-07T12:00:00.000Z',
-        runs: [
-          { instance_id: 'astropy__astropy-12907', durationMs: 12000, steps: 5, promptTokens: 10000, completionTokens: 1200, cachedTokens: 8000, estimatedCostUsd: 0.04, patchBytes: 420 },
-          { instance_id: 'django__django-11001', durationMs: 30000, steps: 9, promptTokens: 20000, completionTokens: 2000, cachedTokens: 15000, estimatedCostUsd: 0.08, patchBytes: 900 },
-          { instance_id: 'pallets__flask-4045', durationMs: 18000, steps: 6, promptTokens: 10000, completionTokens: 800, cachedTokens: 7000, estimatedCostUsd: 0.03, patchBytes: 310 }
-        ]
-      };
-      const gradeReport = { resolved_ids: ['astropy__astropy-12907', 'pallets__flask-4045'] };
-      const summary = computeScorecardMetrics(metricsPayload, gradeReport);
-
-      assert.equal(summary.graded, true);
-      assert.equal(summary.resolvedCount, 2);
-      assert.equal(summary.passAt1Pct, 66.7);
-      assert.equal(summary.medianLatencyMs, 18000);
-      assert.equal(summary.cacheHitPct, 75);
-      assert.equal(summary.totalCostUsd, 0.15);
-      assert.equal(summary.costPerResolvedTaskUsd, 0.075);
-
-      const md = renderLiveScorecardMarkdown(summary);
-      assert.match(md, /\*\*66\.7%\*\* \(2 \/ 3\)/);
-      assert.match(md, /18\.00s/);
-      assert.match(md, /\*\*75%\*\*/);
-      assert.match(md, /0\.0750\/resolved task/);
-
-      const docPath = path.join(tmp, 'BENCHMARKS.md');
-      fs.writeFileSync(docPath, '# Benchmarks\n\n<!-- LIVE_SWEBENCH_SCORECARD_START -->\nold\n<!-- LIVE_SWEBENCH_SCORECARD_END -->\n', 'utf8');
-      upsertBenchmarkScorecard(docPath, md);
-      const written = fs.readFileSync(docPath, 'utf8');
-      assert.ok(!written.includes('\nold\n'));
-      assert.match(written, /astropy__astropy-12907/);
     } finally {
       safeRm(tmp);
     }

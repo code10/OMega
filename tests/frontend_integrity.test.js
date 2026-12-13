@@ -24,18 +24,15 @@ test('Frontend HTML partials, CSS modules, and DOM IDs integrity', async () => {
     const port = gw.server.address().port;
     const baseUrl = `http://127.0.0.1:${port}`;
 
-    // 1. Verify GET / renders all 8 partials
+    // 1. Verify GET / renders all 4 kept panes
     const htmlRes = await fetch(`${baseUrl}/`);
     assert.equal(htmlRes.status, 200);
     const html = await htmlRes.text();
 
     const requiredIds = [
       'paneChat',
-      'paneAgents',
       'paneModels',
       'paneSkills',
-      'paneMemory',
-      'paneSystem',
       'paneDevice',
       'chatEffortToggle',
       'effortLowBtn',
@@ -52,9 +49,7 @@ test('Frontend HTML partials, CSS modules, and DOM IDs integrity', async () => {
       'paramOutputStyle',
       'paramSessionStickiness',
       'paramToolCompression',
-      'scrollToBottomBtn',
-      'longTermMemoryEditor',
-      'dailyJournalViewer'
+      'scrollToBottomBtn'
     ];
     for (const id of requiredIds) {
       assert.ok(html.includes(`id="${id}"`), `Rendered HTML missing #${id}`);
@@ -81,9 +76,8 @@ test('Frontend HTML partials, CSS modules, and DOM IDs integrity', async () => {
     const htmlIds = new Set([...html.matchAll(/\bid=["']([^"']+)["']/g)].map((m) => m[1]));
     const uiFiles = [
       'src/gateway/public/app.ts',
-      'src/gateway/public/agents.ts',
+      'src/gateway/public/telemetry.ts',
       'src/gateway/public/routingControls.ts',
-      'src/gateway/public/diffDrawer.ts',
       'src/gateway/public/parameters.ts',
       'src/gateway/public/skillsCatalog.ts',
       'src/gateway/public/traceRenderer.ts',

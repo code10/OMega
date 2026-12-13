@@ -6,16 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { OMAgent } from '../agent.js';
 import { loadConfig, saveConfigPatch, PACKAGE_VERSION } from '../config.js';
 import { SessionManager } from './sessionManager.js';
-import { OMDaemon } from '../daemon.js';
 import { readJsonBody, serveStatic, resolveHtmlIncludes } from './httpUtils.js';
 import { ApprovalManager } from './approvals.js';
 import { handleMemoryRoutes } from './routes/memory.js';
 import { handleSessionRoutes } from './routes/sessions.js';
 import { handleGitRoutes } from './routes/git.js';
 import { handleConfigRoutes } from './routes/config.js';
-import { AgentManager } from './agentManager.js';
-import { handleAgentsRoutes } from './routes/agents.js';
-import { handleDaemonRoutes } from './routes/daemon.js';
 import { PluginManager } from '../plugins.js';
 import { handlePluginRoutes } from './routes/plugins.js';
 import { handleOpenAICompatRoutes } from './routes/openaiCompat.js';
@@ -28,7 +24,6 @@ import {
   type AuthenticatedUser,
   type GatewayAuthConfig
 } from './auth.js';
-import { TenantManager } from './tenantManager.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -50,7 +45,6 @@ export async function startGateway(options: Record<string, any> = {}) {
   const host = options.host || config.gateway?.host || '127.0.0.1';
   const sessionManager = new SessionManager(agent);
   const sseClients = new Set<{ res: http.ServerResponse; ownerId: string }>();
-  const daemon = new OMDaemon(agent).loadFromConfig(config);
   const pluginManager = new PluginManager(config.memoryDir);
   pluginManager.syncInitialState(agent);
 
@@ -101,25 +95,6 @@ export async function startGateway(options: Record<string, any> = {}) {
     broadcastSSE('activity', entry);
   });
 
-  const agentManager = new AgentManager(agent, {
-    onUpdate: (payload) => broadcastSSE('agent_update', payload)
-  });
-
-  const emitDaemonUpdate = (eventType: string, payload?: any) => {
-    broadcastSSE('daemon_update', { eventType, payload, ...daemon.getStatus() });
-  };
-  daemon.on('trigger_run', (rec) => emitDaemonUpdate('trigger_run', rec));
-  daemon.on('trigger_error', (rec) => emitDaemonUpdate('trigger_error', rec));
-  daemon.on('trigger_merged', (rec) => emitDaemonUpdate('trigger_merged', rec));
-  daemon.on('trigger_discarded', (rec) => emitDaemonUpdate('trigger_discarded', rec));
-  daemon.on('history_cleared', () => emitDaemonUpdate('history_cleared'));
-  daemon.on('started', () => emitDaemonUpdate('started'));
-  daemon.on('stopped', () => emitDaemonUpdate('stopped'));
-
-  if (config.daemon?.autoStart === true || (config.daemon?.autoStart !== false && daemon.triggers.size > 0)) {
-    daemon.start().catch(() => {});
-  }
-
   // Bridge interactive tool/shell confirmation into SSE + POST /api/approvals/:id
   const approvals = new ApprovalManager(
     broadcastSSE,
@@ -150,17 +125,6 @@ export async function startGateway(options: Record<string, any> = {}) {
   const gatewayConfirmHandler = approvals.createConfirmHandler() as (info: Record<string, any>) => Promise<boolean>;
   agent.confirmCommand = gatewayConfirmHandler;
   agent.options.confirmCommand = gatewayConfirmHandler;
-
-  const tenantManager = isMultiUser
-    ? new TenantManager({
-        baseConfig: config,
-        tenantsRoot: options.tenantsRoot,
-        idleTtlMs: authConfig.tenantIdleTtlMs,
-        confirmCommandFactory: (uid) => approvals.createConfirmHandler(uid),
-        onActivity: (uid, entry) => broadcastSSE('activity', entry, uid),
-        onAgentUpdate: (uid, payload) => broadcastSSE('agent_update', payload, uid)
-      })
-    : null;
 
   agent.on('config_updated', (data) => {
     const payloadObj = {
@@ -245,11 +209,10 @@ export async function startGateway(options: Record<string, any> = {}) {
       }
     }
 
-    // Enforce Bearer token authentication & RBAC on /api/*
+    // Enforce Bearer token authentication on /api/*
     let authUser: AuthenticatedUser | null = null;
-    let reqAgent = agent;
-    let reqSessionManager = sessionManager;
-    let reqAgentManager = agentManager;
+    const reqAgent = agent;
+    const reqSessionManager = sessionManager;
 
     if (isProtectedApi) {
       authUser = authenticateRequest(req, url, authConfig, authToken);
@@ -268,13 +231,6 @@ export async function startGateway(options: Record<string, any> = {}) {
           })
         );
         return;
-      }
-
-      if (tenantManager) {
-        const tenant = await tenantManager.getTenant(authUser.id);
-        reqAgent = tenant.agent;
-        reqSessionManager = tenant.sessionManager;
-        reqAgentManager = tenant.agentManager;
       }
     }
 
@@ -379,9 +335,6 @@ export async function startGateway(options: Record<string, any> = {}) {
 
     // 3b. Git Routes (/api/git/status, /api/git/diff)
     if (await handleGitRoutes({ req, res, pathname, url, agent: reqAgent })) return;
-
-    // 3c. Agents Routes (/api/agents*)
-    if (await handleAgentsRoutes({ req, res, pathname, agentManager: reqAgentManager, sessionManager: reqSessionManager })) return;
 
     // 3c-2. Plugins Routes (/api/plugins*)
     if (await handlePluginRoutes({ req, res, pathname, agent: reqAgent, pluginManager })) return;
@@ -615,8 +568,8 @@ export async function startGateway(options: Record<string, any> = {}) {
       return;
     }
 
-    // 6e-6g & 7 & 7b: Session, Replay, Compare, Reset, Clear routes
-    if (await handleSessionRoutes({ req, res, pathname, agent: reqAgent, agentManager: reqAgentManager, sessionManager: reqSessionManager })) return;
+    // 6e-6g & 7 & 7b: Session, Reset, Clear routes
+    if (await handleSessionRoutes({ req, res, pathname, agent: reqAgent, sessionManager: reqSessionManager })) return;
 
     // 6h. Workspace Snapshots & Rollback (/api/snapshots)
     if (pathname === '/api/snapshots' && req.method === 'GET') {
@@ -669,27 +622,6 @@ export async function startGateway(options: Record<string, any> = {}) {
         removedWorktrees: wtRes.removedWorktrees,
         prunedBranches: wtRes.prunedBranches
       }, null, 2));
-      return;
-    }
-
-    // 6i. Daemon Schedules, Triggers, Runs & Webhook Triggers
-    if (await handleDaemonRoutes({ req, res, pathname, url, daemon, agent: reqAgent, persistConfig })) {
-      return;
-    }
-
-    const webhookMatch = pathname.match(/^\/api\/webhooks\/([^/]+)$/);
-    if (webhookMatch && req.method === 'POST') {
-      const data: Record<string, any> | null = await readJsonBody(req, res);
-      if (!data) return;
-      const triggerId = decodeURIComponent(webhookMatch[1]);
-      try {
-        const record = await daemon.fireTrigger(triggerId, data);
-        res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: true, record }, null, 2));
-      } catch (err: any) {
-        res.writeHead(404, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ success: false, error: err.message }));
-      }
       return;
     }
 
@@ -933,10 +865,7 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
   };
 
   server.on('close', () => {
-    agentManager.dispose();
-    daemon.stop();
     agent.close?.().catch(() => {});
-    tenantManager?.closeAll().catch(() => {});
   });
 
   return new Promise((resolve) => {
@@ -971,7 +900,7 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
           .then((resolvedId?: string) => console.log(`[OMega Local] Model '${resolvedId || lastLocalLabel}' ready in memory.`))
           .catch(() => {});
       }
-      resolve({ server, agent, agentManager, url, port: actualPort, host, authToken });
+      resolve({ server, agent, url, port: actualPort, host, authToken });
     });
   });
 }

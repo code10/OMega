@@ -11,14 +11,10 @@ import { initParametersPanel } from './parameters.js';
 import { initModels } from './models.js';
 import { initSessions } from './sessions.js';
 import { initTraceRenderer } from './traceRenderer.js';
-import { initAgents } from './agents.js';
-import { initAutomations } from './automations.js';
 import { initDeviceSpecs } from './device.js';
 import { initPlugins } from './plugins.js';
 import { initSkillsCatalog } from './skillsCatalog.js';
-import { initDiffDrawer } from './diffDrawer.js';
 import { initUXShortcuts } from './keyboardShortcuts.js';
-import { renderConfigRowsHtml } from './components.js';
 import { installGatewayFetchInterceptor } from './gatewayFetch.js';
 import { initLiveEvents } from './liveEvents.js';
 import { ACTION_ITEMS, MENTION_ITEMS, initInlineSuggestions } from './inlineSuggestions.js';
@@ -27,12 +23,10 @@ import { initVoiceInput } from './voiceInput.js';
 const { getToken: getGatewayToken } = installGatewayFetchInterceptor();
 
 document.addEventListener('DOMContentLoaded', () => {
-  const { appendActivityLogEntry, loadActivityHistory, loadAuditLedger, loadMemory } = initTelemetry();
+  const { appendActivityLogEntry, loadActivityHistory, loadWorkspaceArtifacts } = initTelemetry();
   const { openRefViewer, closeRefViewer, closeSkillCreator } = initModals({ loadSkills: () => loadSkills() });
   const { closeBugReportModal } = initBugReportModal();
   const { refreshRouting, closeRoutingModal } = initRoutingModal();
-  const { loadAgents, handleAgentUpdate } = initAgents();
-  const { loadAutomations, handleDaemonUpdate } = initAutomations();
   const { loadDeviceSpecs } = initDeviceSpecs();
 
   let liveRoutingRefreshTimer: ReturnType<typeof setTimeout> | null = null;
@@ -41,9 +35,6 @@ document.addEventListener('DOMContentLoaded', () => {
     liveRoutingRefreshTimer = setTimeout(() => {
       liveRoutingRefreshTimer = null;
       void refreshRouting();
-      if (activeTab === 'system') {
-        void loadAuditLedger();
-      }
     }, 200);
   }
 
@@ -73,7 +64,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Chat layout elements
   const sessionsSidebar = byId('sessionsSidebar');
-  const agentsSidebar = document.getElementById('agentsSidebar');
   const toggleSessionsBtn = byId<HTMLButtonElement>('toggleSessionsBtn');
   const resetSessionsCounterBtn = byId<HTMLButtonElement>('resetSessionsCounterBtn');
   const sessionsListContainer = byId('sessionsListContainer');
@@ -97,14 +87,6 @@ document.addEventListener('DOMContentLoaded', () => {
     ? Array.from(chatEffortToggle.querySelectorAll<HTMLButtonElement>('.chat-effort-btn'))
     : [];
   const worktreeToggleBtn = byId<HTMLButtonElement>('worktreeToggleBtn');
-  const planModeToggleBtn = byId<HTMLButtonElement>('planModeToggleBtn');
-  const openDiffDrawerBtn = byId<HTMLButtonElement>('openDiffDrawerBtn');
-  const diffFilesCountBadge = byId('diffFilesCountBadge');
-  const diffReviewDrawer = byId('diffReviewDrawer');
-  const closeDiffDrawerBtn = byId('closeDiffDrawerBtn');
-  const refreshDiffDrawerBtn = byId('refreshDiffDrawerBtn');
-  const diffDrawerFilesList = byId('diffDrawerFilesList');
-  const diffDrawerCodeView = byId('diffDrawerCodeView');
 
   // Model Usage Bar elements
   const modelUsageBar = byId('modelUsageBar');
@@ -203,11 +185,6 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Skills & Telemetry elements
   const skillsList = byId('skillsList');
-  const sysProvider = byId('sysProvider');
-  const sysModel = byId('sysModel');
-  const sysSkillsCount = byId('sysSkillsCount');
-  const configTable = byId('configTable');
-  const modelsTable = byId('modelsTable');
 
   interface ActiveSessionStream {
     sessionId: string;
@@ -291,12 +268,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
   const TAB_NAMES: Record<string, string> = {
     chat: 'Chat',
-    agents: 'Agents',
-    automations: 'Automations',
     models: 'Models',
     skills: 'Skills',
-    memory: 'Memory',
-    system: 'Developer & Server',
     device: 'Device'
   };
 
@@ -305,12 +278,8 @@ document.addEventListener('DOMContentLoaded', () => {
   // --------------------------------------------------------------------------
   const TAB_PANE_IDS: Record<string, string> = {
     chat: 'paneChat',
-    agents: 'paneAgents',
-    automations: 'paneAutomations',
     models: 'paneModels',
     skills: 'paneSkills',
-    memory: 'paneMemory',
-    system: 'paneSystem',
     device: 'paneDevice'
   };
 
@@ -332,31 +301,28 @@ document.addEventListener('DOMContentLoaded', () => {
     const targetPane = paneId ? document.getElementById(paneId) : null;
 
     if (targetPane) targetPane.classList.add('active');
-    if (viewTitle) viewTitle.textContent = TAB_NAMES[tab] || 'OM Agent Studio';
+    if (viewTitle) viewTitle.textContent = TAB_NAMES[tab] || 'OMega';
 
     const tabLoaders: Record<string, () => void> = {
       chat: () => {
         void loadSessions();
         requestAnimationFrame(() => scrollToBottom());
       },
-      agents: loadAgents,
-      automations: loadAutomations,
       models: loadModels,
       skills: loadSkills,
-      memory: loadMemory,
-      system: () => { loadStatus(); loadModels(); loadActivityHistory(); loadAuditLedger(); void loadArenaSessions(); },
-      device: loadDeviceSpecs
+      device: () => {
+        void loadDeviceSpecs();
+        void loadWorkspaceArtifacts();
+      }
     };
     tabLoaders[tab]?.();
     syncLeftSidebarToggle();
   }
 
   function syncLeftSidebarToggle() {
-    if (!toggleSessionsBtn) return;
-    const sidebar = activeTab === 'agents' ? agentsSidebar : sessionsSidebar;
-    if (!sidebar) return;
-    toggleSessionsBtn.classList.toggle('active', !sidebar.classList.contains('hidden'));
-    toggleSessionsBtn.title = activeTab === 'agents' ? 'Toggle Agents Sidebar' : 'Toggle Sessions Sidebar';
+    if (!toggleSessionsBtn || !sessionsSidebar) return;
+    toggleSessionsBtn.classList.toggle('active', !sessionsSidebar.classList.contains('hidden'));
+    toggleSessionsBtn.title = 'Toggle Sessions Sidebar';
   }
 
   railItems.forEach((btn) => {
@@ -396,7 +362,7 @@ document.addEventListener('DOMContentLoaded', () => {
     messagesContainer,
     promptInput,
     fullModelsGrid,
-    modelsTable,
+    modelsTable: null,
     modelsFilterInput,
     providerFilterPills,
     getActiveTab: () => activeTab,
@@ -437,11 +403,9 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   // Toggle Left Sidebar (Sessions in Chat, Runtime in Agents)
-  if (toggleSessionsBtn) {
+  if (toggleSessionsBtn && sessionsSidebar) {
     toggleSessionsBtn.addEventListener('click', () => {
-      const sidebar = activeTab === 'agents' ? agentsSidebar : sessionsSidebar;
-      if (!sidebar) return;
-      sidebar.classList.toggle('hidden');
+      sessionsSidebar.classList.toggle('hidden');
       syncLeftSidebarToggle();
     });
   }
@@ -478,11 +442,6 @@ document.addEventListener('DOMContentLoaded', () => {
     topLoadedProvider.textContent = prov;
     inputModelTag.textContent = mod;
 
-    const statusChipLive = document.getElementById('statusChipLive');
-    if (statusChipLive && window.location.origin) {
-      statusChipLive.textContent = `● Live on ${window.location.origin}`;
-    }
-
     if (inputModelTargetPill) {
       inputModelTargetPill.textContent = target.toUpperCase();
       inputModelTargetPill.className = `input-model-target-pill ${target}`;
@@ -503,23 +462,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (metaProvider) metaProvider.textContent = displayProvName;
     if (metaModel) metaModel.textContent = mod;
-    if (sysProvider) sysProvider.textContent = prov;
-    if (sysModel) sysModel.textContent = mod;
-    if (sysSkillsCount && data.skillsCount !== undefined) sysSkillsCount.textContent = String(data.skillsCount);
 
     if (data.memoryDir !== undefined) setSpecDirValue(specMemoryDir, data.memoryDir);
     if (data.workspaceDir !== undefined) setSpecDirValue(specWorkspaceDir, data.workspaceDir);
-
-    if (configTable) {
-      configTable.innerHTML = renderConfigRowsHtml([
-        ['Agent Name', String(data.name || 'OMega')],
-        ['Active Provider', String(displayProvName)],
-        ['Active Model', String(mod)],
-        ['Active Session ID', String(data.sessionId || 'session_1')],
-        ['Memory Directory', String(data.memoryDir || './memory')],
-        ['Workspace Directory', String(data.workspaceDir || '.')]
-      ]);
-    }
 
     if (data.contextUsage !== undefined) {
       setServerContextUsage(data.contextUsage);
@@ -547,9 +492,6 @@ document.addEventListener('DOMContentLoaded', () => {
     loadModels: () => loadModels(),
     appendActivityLogEntry,
     scheduleLiveRoutingRefresh,
-    scheduleDiffBadgeRefresh: (delayMs) => scheduleDiffBadgeRefresh(delayMs),
-    handleAgentUpdate,
-    handleDaemonUpdate,
     syncRunState
   });
 
@@ -576,12 +518,6 @@ document.addEventListener('DOMContentLoaded', () => {
         closeRoutingModal();
         closeBugReportModal();
         closeConfirmModal();
-        return;
-      }
-
-      if (diffReviewDrawer && !diffReviewDrawer.classList.contains('hidden')) {
-        e.preventDefault();
-        diffReviewDrawer.classList.add('hidden');
         return;
       }
 
@@ -618,9 +554,6 @@ document.addEventListener('DOMContentLoaded', () => {
       if (!isEditable && e.key === '[') {
         e.preventDefault();
         sessionsSidebar?.classList.toggle('collapsed');
-      } else if (!isEditable && e.key === ']') {
-        e.preventDefault();
-        openDiffDrawerBtn?.click();
       }
     }
   });
@@ -801,29 +734,6 @@ document.addEventListener('DOMContentLoaded', () => {
       setWorktreeActive(!currentWorktree);
     });
   }
-
-  let currentPlanMode = localStorage.getItem('om_chat_plan_mode') === 'true';
-  function setPlanModeActive(active: boolean) {
-    currentPlanMode = active;
-    localStorage.setItem('om_chat_plan_mode', active ? 'true' : 'false');
-    if (planModeToggleBtn) {
-      planModeToggleBtn.classList.toggle('active', active);
-      planModeToggleBtn.setAttribute('aria-pressed', active ? 'true' : 'false');
-    }
-  }
-  setPlanModeActive(currentPlanMode);
-  planModeToggleBtn?.addEventListener('click', () => setPlanModeActive(!currentPlanMode));
-
-  const { scheduleDiffBadgeRefresh } = initDiffDrawer({
-    diffReviewDrawer,
-    diffFilesCountBadge,
-    diffDrawerFilesList,
-    diffDrawerCodeView,
-    openDiffDrawerBtn,
-    closeDiffDrawerBtn,
-    refreshDiffDrawerBtn,
-    syncRunState
-  });
 
   const { loadParameters } = initParametersPanel({
     systemPromptInput,
@@ -1247,9 +1157,9 @@ document.addEventListener('DOMContentLoaded', () => {
         for (const pt of projected) {
           const dotR = (0.42 + pt.depth * 0.88) * dpr;
           const alpha = 0.12 + Math.pow(pt.depth, 1.55) * 0.88;
-          const rCol = Math.round(229 + pt.depth * 26);
-          const gCol = Math.round(169 + pt.depth * 48);
-          const bCol = Math.round(60 + pt.depth * 85);
+          const rCol = Math.round(30 + pt.depth * 26);
+          const gCol = Math.round(58 + pt.depth * 131);
+          const bCol = Math.round(138 + pt.depth * 110);
           ctx.fillStyle = `rgba(${rCol}, ${gCol}, ${bCol}, ${alpha.toFixed(3)})`;
           ctx.beginPath();
           ctx.arc(pt.sx, pt.sy, dotR, 0, Math.PI * 2);
@@ -1317,8 +1227,7 @@ document.addEventListener('DOMContentLoaded', () => {
           ...(multimodalAttachments.length > 0 ? { attachments: multimodalAttachments } : {}),
           ...(Number.isFinite(sliderTemp) ? { temperature: sliderTemp } : {}),
           effort: currentEffort,
-          worktree: currentWorktree,
-          planMode: currentPlanMode
+          worktree: currentWorktree
         }),
         signal: streamAbortController.signal
       });
@@ -1474,7 +1383,6 @@ document.addEventListener('DOMContentLoaded', () => {
               });
               if (res.ok) {
                 wtCard.innerHTML = `<span>Merged <code>${escapeHtml(wt.branch || '')}</code> into workspace and cleaned up worktree.</span>`;
-                scheduleDiffBadgeRefresh(150);
               } else {
                 const err = await res.json().catch(() => ({}));
                 wtCard.insertAdjacentHTML('beforeend', `<div style="color:var(--status-danger);">Merge failed: ${escapeHtml(err.error || res.statusText)}</div>`);
@@ -1488,7 +1396,6 @@ document.addEventListener('DOMContentLoaded', () => {
               });
               if (res.ok) {
                 wtCard.innerHTML = `<span>Discarded isolated worktree <code>${escapeHtml(wt.branch || '')}</code>.</span>`;
-                scheduleDiffBadgeRefresh(150);
               }
             });
             bubble.appendChild(wtCard);
@@ -1543,7 +1450,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const {
     renderSkillsView,
     fetchSkillsOnly,
-    loadArenaSessions,
     loadSkills
   } = initSkillsCatalog({
     skillsList,
@@ -1566,10 +1472,8 @@ document.addEventListener('DOMContentLoaded', () => {
     loadStatus,
     sessionsListContainer,
     sessionsSidebar,
-    openDiffDrawerBtn,
     toggleParamsBtn,
     worktreeToggleBtn,
-    planModeToggleBtn,
     getActiveTab: () => activeTab
   });
 

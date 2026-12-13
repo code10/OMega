@@ -8,9 +8,6 @@ export interface LiveEventsDeps {
   loadModels: () => void;
   appendActivityLogEntry: (entry: any) => void;
   scheduleLiveRoutingRefresh: () => void;
-  scheduleDiffBadgeRefresh: (delayMs: number) => void;
-  handleAgentUpdate: (payload: any) => void;
-  handleDaemonUpdate: (payload: any) => void;
   syncRunState: (fallbackState?: 'idle' | 'streaming' | 'awaiting_approval' | 'error' | 'rollback') => void;
 }
 
@@ -103,29 +100,6 @@ export function initLiveEvents(deps: LiveEventsDeps): {
           ) {
             deps.scheduleLiveRoutingRefresh();
           }
-          if (
-            entry?.type === 'tool_end' ||
-            entry?.type === 'done' ||
-            entry?.type === 'subagent_tool_end' ||
-            entry?.type === 'worktree_merged' ||
-            entry?.type === 'rollback'
-          ) {
-            deps.scheduleDiffBadgeRefresh(150);
-          }
-        } catch (_) { }
-      });
-      es.addEventListener('agent_update', (ev) => {
-        try {
-          const payload = JSON.parse(ev.data);
-          deps.handleAgentUpdate(payload);
-          deps.scheduleDiffBadgeRefresh(250);
-        } catch (_) { }
-      });
-      es.addEventListener('daemon_update', (ev) => {
-        try {
-          const payload = JSON.parse(ev.data);
-          deps.handleDaemonUpdate(payload);
-          deps.scheduleDiffBadgeRefresh(250);
         } catch (_) { }
       });
       es.addEventListener('approval_required', (ev) => {

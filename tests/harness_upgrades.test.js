@@ -4,12 +4,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
-  OMAgent,
   OMAuditLedger,
   estimateCostUsd,
-  SessionReplay,
-  ReplayProvider,
-  OMEvalRunner,
   startGateway
 } from '../dist/index.js';
 import { buildSandboxedCommand, spawnSandboxed } from '../dist/skills/sandbox.js';
@@ -134,89 +130,6 @@ describe('OMega Harness Upgrades (Sandbox, Audit Ledger, Eval/Replay, CI)', () =
       const afterTamper = ledger.verifyChain();
       assert.equal(afterTamper.valid, false);
       assert.equal(afterTamper.brokenAtSeq, 2);
-    } finally {
-      safeRm(tmp);
-    }
-  });
-
-  it('3. End-to-end deterministic SessionTape export, offline ReplayProvider playback, and Eval baseline diffing', async () => {
-    const tmp = makeTempDir('om-replay-');
-    const memDir = path.join(tmp, 'memory');
-    const wsDir = path.join(tmp, 'workspace');
-    fs.mkdirSync(wsDir, { recursive: true });
-    fs.writeFileSync(path.join(wsDir, 'note.txt'), 'hello-replay-world', 'utf8');
-
-    try {
-      const scriptedTurns = [
-        {
-          content: 'Reading note.txt to inspect contents.',
-          toolCalls: [{ id: 'tc_1', name: 'read_file', args: { path: 'note.txt' } }],
-          usage: { promptTokens: 120, completionTokens: 30, totalTokens: 150 }
-        },
-        {
-          content: 'The file contains: hello-replay-world',
-          toolCalls: [],
-          usage: { promptTokens: 180, completionTokens: 20, totalTokens: 200 }
-        }
-      ];
-
-      const agent = new OMAgent({
-        memoryDir: memDir,
-        workspaceDir: wsDir,
-        provider: 'mock',
-        model: 'mock-turbo',
-        providerInstance: new ReplayProvider(scriptedTurns, { name: 'replay', model: 'mock-turbo' })
-      });
-      await agent.init();
-      const runRes = await agent.run('Read note.txt and tell me what is inside.', { disableFailover: true });
-      assert.equal(runRes.success, true);
-      assert.ok(runRes.content.includes('hello-replay-world'));
-
-      // Verify OMAgent automatically populated the tamper-evident audit ledger
-      const auditEntries = agent.audit.query({ sessionId: agent.sessionId });
-      assert.ok(auditEntries.some((e) => e.type === 'tool_call' && e.data.toolName === 'read_file'));
-      assert.ok(auditEntries.some((e) => e.type === 'llm_usage'));
-      assert.equal(agent.audit.verifyChain().valid, true);
-
-      // Export tape, save to disk, reload, and replay offline without touching workspace
-      const tape = SessionReplay.exportTape(agent.memory, agent.sessionId);
-      const tapeFile = SessionReplay.saveTape(tape, path.join(tmp, 'tapes', 'read_note.tape.json'));
-      const reloadedTape = SessionReplay.loadTape(tapeFile);
-      await agent.close();
-
-      // Remove note.txt to prove offline replay uses recorded tool output (0 side effects)
-      fs.unlinkSync(path.join(wsDir, 'note.txt'));
-
-      const replayDiff = await SessionReplay.replayTape(reloadedTape, {
-        agentOptions: { memoryDir: path.join(tmp, 'replay_mem'), workspaceDir: wsDir }
-      });
-      assert.equal(replayDiff.passed, true);
-      assert.equal(replayDiff.toolSequenceMatch, true);
-      assert.equal(replayDiff.answersMatch, true);
-      assert.equal(replayDiff.stepDelta, 0);
-
-      // Run OMEvalRunner with the tape case & verify baseline regression diffing
-      const suite = {
-        name: 'Deterministic Replay Suite',
-        cases: [{ id: 'tape_read_note', tapePath: tapeFile, maxStepsExpected: 3 }]
-      };
-      const baselineReport = await OMEvalRunner.runSuite(suite, {
-        agentOptions: { memoryDir: path.join(tmp, 'eval_mem'), workspaceDir: wsDir }
-      });
-      assert.equal(baselineReport.targets[0].passRate, 100);
-
-      const cleanDiff = OMEvalRunner.compareBaseline(baselineReport, baselineReport);
-      assert.equal(cleanDiff.passed, true);
-      assert.equal(cleanDiff.regressions.length, 0);
-
-      // Simulate a regressed report and confirm compareBaseline catches it
-      const regressedReport = structuredClone(baselineReport);
-      regressedReport.targets[0].passRate = 0;
-      regressedReport.targets[0].cases[0].passed = false;
-      const failDiff = OMEvalRunner.compareBaseline(baselineReport, regressedReport);
-      assert.equal(failDiff.passed, false);
-      assert.ok(failDiff.regressions.some((r) => r.kind === 'pass_rate_drop'));
-      assert.ok(failDiff.regressions.some((r) => r.kind === 'case_regressed'));
     } finally {
       safeRm(tmp);
     }

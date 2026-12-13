@@ -11,9 +11,6 @@ import {
   ModelRouter,
   WorkspaceSnapshotManager,
   OMGitManager,
-  SessionReplay,
-  OMDaemon,
-  OMEvalRunner,
   distillMemory,
   startGateway
 } from '../dist/index.js';
@@ -257,71 +254,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     }
   });
 
-  it('9. SessionReplay forks from step, replays deterministically, and compares models', async () => {
-    const tmp = makeTempDir();
-    try {
-      const agent = new OMAgent({
-        provider: 'mock',
-        memoryDir: path.join(tmp, 'mem'),
-        workspaceDir: tmp
-      });
-      await agent.run('What is the current time?');
-      const origId = agent.sessionId;
-
-      const forked = SessionReplay.forkFromStep(agent.memory, origId, 1);
-      assert.notEqual(forked.sessionId, origId);
-      assert.equal(forked.forkedFrom.sessionId, origId);
-
-      const replay = await SessionReplay.deterministicReplay(agent, origId);
-      assert.equal(replay.promptsReplayed, 1);
-      assert.equal(replay.results[0].success, true);
-
-      const cmp = await SessionReplay.compareModels(
-        { memoryDir: path.join(tmp, 'mem'), workspaceDir: tmp },
-        'Hello',
-        [{ provider: 'mock', model: 'mock-turbo' }, { provider: 'mock', model: 'mock-reasoning' }]
-      );
-      assert.equal(cmp.results.length, 2);
-      assert.ok(cmp.results.every((r) => r.success));
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it('10. OMDaemon fires webhook triggers and OMEvalRunner evaluates suites', async () => {
-    const tmp = makeTempDir();
-    try {
-      const daemon = new OMDaemon({
-        provider: 'mock',
-        memoryDir: path.join(tmp, 'mem'),
-        workspaceDir: tmp
-      });
-      daemon.addTrigger({ id: 'nightly', type: 'webhook', prompt: 'Hello' });
-      const rec = await daemon.fireTrigger('nightly', { source: 'test' });
-      assert.equal(rec.success, true);
-      assert.equal(daemon.getStatus().triggers[0].runCount, 1);
-
-      const evalReport = await OMEvalRunner.runSuite(
-        {
-          name: 'Smoke Eval',
-          cases: [
-            { id: 'time-check', prompt: 'What is the current time?', expectedTools: ['get_current_time'], maxStepsExpected: 4 }
-          ]
-        },
-        {
-          provider: 'mock',
-          model: 'mock-turbo',
-          agentOptions: { memoryDir: path.join(tmp, 'mem'), workspaceDir: tmp }
-        }
-      );
-      assert.equal(evalReport.targets[0].passed, 1);
-      assert.equal(evalReport.targets[0].passRate, 100);
-    } finally {
-      fs.rmSync(tmp, { recursive: true, force: true });
-    }
-  });
-
-  it('11. Gateway exposes HITL approval, snapshots, fork, and webhook endpoints', async () => {
+  it('11. Gateway exposes HITL approval, snapshots, abort, and steer endpoints', async () => {
     const tmp = makeTempDir();
     const gw = await startGateway({
       port: 0,
@@ -335,9 +268,6 @@ describe('OMega Core Reliability & Distinctive Features', () => {
     try {
       const snapRes = await fetch(`${base}/api/snapshots`, { headers: authHeaders });
       assert.equal(snapRes.status, 200);
-
-      const daemonRes = await fetch(`${base}/api/daemon/status`, { headers: authHeaders });
-      assert.equal(daemonRes.status, 200);
 
       const abortRes = await fetch(`${base}/api/chat/abort`, {
         method: 'POST',

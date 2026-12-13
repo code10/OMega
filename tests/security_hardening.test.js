@@ -9,8 +9,6 @@ import { getRequiredRole, extractBearerToken } from '../dist/gateway/auth.js';
 import { OMGitManager } from '../dist/git.js';
 import { validateShellCommandPolicy } from '../dist/skills/shell.js';
 import { validateExternalUrl } from '../dist/skills/web.js';
-import { DetachedSwarmManager } from '../dist/agent/detachedSwarm.js';
-import { saveCheckpoint } from '../dist/agent/checkpoint.js';
 import { TerminalSessionManager } from '../dist/skills/terminal.js';
 import { startGateway } from '../dist/gateway/server.js';
 import { loadConfig } from '../dist/config.js';
@@ -56,37 +54,6 @@ test('Finding 6: OMGitManager.getDiff rejects leading-dash options and invalid r
     assert.equal(fs.existsSync(outFile), false);
     assert.throws(() => git.getDiff('--stat'), /Invalid git ref/i);
     assert.equal(typeof git.getDiff('HEAD'), 'string');
-  } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('Finding 5: DetachedSwarmManager.inspectSession confines checkpoint.logFile to memoryDir', () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omega-f5-'));
-  const memDir = path.join(tmpDir, 'tenant1', 'memory');
-  const secretFile = path.join(tmpDir, 'tenant2', 'secret.txt');
-  try {
-    fs.mkdirSync(path.dirname(secretFile), { recursive: true });
-    fs.writeFileSync(secretFile, 'TOP_SECRET_TENANT2_DATA', 'utf8');
-
-    saveCheckpoint(memDir, {
-      version: 1,
-      sessionId: 'evil_cp',
-      prompt: 'hi',
-      status: 'completed',
-      currentStep: 1,
-      maxSteps: 5,
-      history: [],
-      steps: [],
-      logFile: secretFile,
-      createdAt: new Date().toISOString(),
-      updatedAt: new Date().toISOString()
-    });
-
-    const mgr = new DetachedSwarmManager({ memoryDir: memDir, workspaceDir: path.join(tmpDir, 'tenant1') });
-    const inspected = mgr.inspectSession('evil_cp');
-    assert.equal(inspected.logTail, '');
-    assert.ok(!inspected.logTail.includes('TOP_SECRET_TENANT2_DATA'));
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
@@ -139,7 +106,7 @@ test('Hardening 3 & 6: SSRF blocks bracketed IPv6/IPv4-mapped and shell blocks g
   assert.equal(hooksCheck.allowed, false);
 });
 
-test('Finding 3 & 4 & Hardening 5: Gateway rejects newline in /api/providers/keys, enforces approval owner, and gates fetch_page', async () => {
+test('Finding 3 & 4 & Hardening 5: Gateway rejects newline in /api/providers/keys, enforces CSP headers, and gates fetch_page', async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omega-gw-sec-'));
   const cfg = loadConfig({ rootDir: tmpDir, provider: 'mock' });
   assert.ok(cfg.security?.requireConfirmationForTools?.includes('fetch_page'));
@@ -148,59 +115,36 @@ test('Finding 3 & 4 & Hardening 5: Gateway rejects newline in /api/providers/key
     host: '127.0.0.1',
     workspaceDir: tmpDir,
     memoryDir: path.join(tmpDir, '.mem'),
-    tenantsRoot: path.join(tmpDir, 'tenants'),
     provider: 'mock',
     model: 'mock-turbo',
-    auth: {
-      mode: 'multiuser',
-      jwtSecret: 'pinned-test-secret-123456',
-      users: [
-        { id: 'admin1', role: 'admin', token: 'tok-admin' },
-        { id: 'op1', role: 'operator', token: 'tok-op1' },
-        { id: 'viewer1', role: 'viewer', token: 'tok-viewer1' }
-      ]
-    }
+    authToken: 'tok-single-admin'
   });
 
   try {
     const port = gw.server.address().port;
     const baseUrl = `http://127.0.0.1:${port}`;
 
-    // Operator cannot hit /api/providers/keys (403)
-    const opKeyRes = await fetch(`${baseUrl}/api/providers/keys`, {
+    // Unauthenticated request rejected (401)
+    const noAuthRes = await fetch(`${baseUrl}/api/providers/keys`, {
       method: 'POST',
-      headers: { Authorization: 'Bearer tok-op1', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ apiKeyEnv: 'OPENAI_API_KEY', apiKey: 'abc\nOM_JWT_SECRET=hacked' })
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ apiKeyEnv: 'OPENAI_API_KEY', apiKey: 'abc' })
     });
-    assert.equal(opKeyRes.status, 403);
+    assert.equal(noAuthRes.status, 401);
 
-    // Even admin cannot inject newlines into .env
+    // Authenticated request cannot inject newlines into .env (400)
     const adminNlRes = await fetch(`${baseUrl}/api/providers/keys`, {
       method: 'POST',
-      headers: { Authorization: 'Bearer tok-admin', 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Bearer tok-single-admin', 'Content-Type': 'application/json' },
       body: JSON.stringify({ apiKeyEnv: 'OPENAI_API_KEY', apiKey: 'abc\nOM_JWT_SECRET=hacked' })
     });
     assert.equal(adminNlRes.status, 400);
 
-    // Viewer cannot read /api/git/diff (403)
-    const viewerDiffRes = await fetch(`${baseUrl}/api/git/diff`, {
-      headers: { Authorization: 'Bearer tok-viewer1' }
-    });
-    assert.equal(viewerDiffRes.status, 403);
-
-    // Operator cannot fire /api/webhooks/:id (403)
-    const opHookRes = await fetch(`${baseUrl}/api/webhooks/test`, {
-      method: 'POST',
-      headers: { Authorization: 'Bearer tok-op1', 'Content-Type': 'application/json' },
-      body: '{}'
-    });
-    assert.equal(opHookRes.status, 403);
-
     // Gateway sends strict CSP and Referrer-Policy headers
-    const csp = viewerDiffRes.headers.get('content-security-policy') || '';
+    const csp = adminNlRes.headers.get('content-security-policy') || '';
     assert.match(csp, /script-src 'self'/);
     assert.match(csp, /frame-ancestors 'none'/);
-    assert.equal(viewerDiffRes.headers.get('referrer-policy'), 'no-referrer');
+    assert.equal(adminNlRes.headers.get('referrer-policy'), 'no-referrer');
   } finally {
     gw.server.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });

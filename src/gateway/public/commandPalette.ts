@@ -6,10 +6,8 @@ export interface CommandPaletteDeps {
   loadStatus: () => Promise<void>;
   sessionsListContainer: HTMLElement | null;
   sessionsSidebar: HTMLElement | null;
-  openDiffDrawerBtn: HTMLElement | null;
   toggleParamsBtn: HTMLElement | null;
   worktreeToggleBtn: HTMLElement | null;
-  planModeToggleBtn: HTMLElement | null;
   onOpenShortcuts: () => void;
 }
 
@@ -23,14 +21,10 @@ interface PaletteItem {
 }
 
 const TAB_ITEMS: Array<{ id: string; title: string; subtitle: string }> = [
-  { id: 'chat', title: 'Chat', subtitle: 'Main agent conversation & live traces' },
-  { id: 'agents', title: 'Agents & Swarms', subtitle: 'Persistent workers and detached swarms' },
-  { id: 'automations', title: 'Automations', subtitle: 'Cron, file-watch, and webhook triggers' },
+  { id: 'chat', title: 'Chat', subtitle: 'Main model conversation & live traces' },
   { id: 'models', title: 'Models', subtitle: 'Browse cloud & local models' },
   { id: 'skills', title: 'Skills & MCP', subtitle: 'Installed tools, workflows, and plugins' },
-  { id: 'memory', title: 'Memory', subtitle: 'MEMORY.md and daily activity journals' },
-  { id: 'system', title: 'Developer & Telemetry', subtitle: 'Audit ledger, cost telemetry, and replay' },
-  { id: 'device', title: 'Device Specs', subtitle: 'CPU, GPU, RAM, and local model advisor' }
+  { id: 'device', title: 'Device Specs', subtitle: 'CPU, GPU, RAM, local model advisor, and workspace cleanup' }
 ];
 
 export function initCommandPalette(deps: CommandPaletteDeps): {
@@ -62,17 +56,6 @@ export function initCommandPalette(deps: CommandPaletteDeps): {
         }
       },
       {
-        id: 'act:diff-drawer',
-        group: 'Action',
-        title: 'Toggle Diff & Snapshots Drawer',
-        subtitle: 'Inspect git changes and rollback snapshots',
-        keywords: 'git diff revert rollback ]',
-        run: () => {
-          deps.switchTab('chat');
-          deps.openDiffDrawerBtn?.click();
-        }
-      },
-      {
         id: 'act:params-sidebar',
         group: 'Action',
         title: 'Toggle Parameters & System Panel',
@@ -92,17 +75,6 @@ export function initCommandPalette(deps: CommandPaletteDeps): {
         run: () => {
           deps.switchTab('chat');
           deps.sessionsSidebar?.classList.toggle('collapsed');
-        }
-      },
-      {
-        id: 'act:plan-mode',
-        group: 'Action',
-        title: 'Toggle Plan Mode',
-        subtitle: 'Read-only planning before executing edits',
-        keywords: 'plan approve',
-        run: () => {
-          deps.switchTab('chat');
-          deps.planModeToggleBtn?.click();
         }
       },
       {

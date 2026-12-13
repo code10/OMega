@@ -6,7 +6,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import {
   OMAgent,
-  ReplayProvider,
   SkillRegistry,
   startGateway
 } from '../dist/index.js';
@@ -120,12 +119,21 @@ describe('OMega Next-Gen Functional Upgrades', () => {
         }
       ];
 
+      let turnIdx = 0;
+      const scriptedProvider = {
+        name: 'replay',
+        model: 'mock-turbo',
+        async chat() {
+          return scriptedTurns[turnIdx++] || { content: 'Done', toolCalls: [] };
+        }
+      };
+
       const agent = new OMAgent({
         memoryDir: path.join(tmp, 'mem'),
         workspaceDir: tmp,
         provider: 'mock',
         model: 'mock-turbo',
-        providerInstance: new ReplayProvider(scriptedTurns, { name: 'replay', model: 'mock-turbo' }),
+        providerInstance: scriptedProvider,
         verification: {
           enabled: true,
           onCodeEdit: ['node -e "const fs=require(\'fs\'); if(fs.readFileSync(\'flag.txt\',\'utf8\').trim()!==\'GOOD\'){console.error(\'Expected GOOD\');process.exit(1);}"'],
@@ -230,7 +238,7 @@ describe('OMega Next-Gen Functional Upgrades', () => {
     }
   });
 
-  it('7. Gateway exposes Tape Export, Save Regression Eval, Git Revert File, and MCP Resources/Prompts APIs', async () => {
+  it('7. Gateway exposes Git Revert File and MCP Resources/Prompts APIs', async () => {
     const tmp = makeTempDir('om-gw-nextgen-');
     const wsDir = path.join(tmp, 'ws');
     fs.mkdirSync(wsDir, { recursive: true });
@@ -274,27 +282,6 @@ describe('OMega Next-Gen Functional Upgrades', () => {
       const mcpPromptsBody = await mcpPrompts.json();
       assert.equal(mcpPromptsBody.success, true);
       assert.ok(Array.isArray(mcpPromptsBody.prompts));
-
-      // 3. Session tape export & save-eval endpoints
-      gw.agent.memory.saveSession('sess_demo', {
-        sessionId: 'sess_demo',
-        provider: 'mock',
-        model: 'mock-turbo',
-        history: [{ role: 'user', content: 'hi' }, { role: 'assistant', content: 'hello' }],
-        answers: [{ prompt: 'hi', answer: 'hello' }],
-        steps: [{ step: 1, answer: 'hello', toolCalls: [] }]
-      });
-      const tapeRes = await fetch(`${gw.url}/api/sessions/sess_demo/tape`, { headers });
-      assert.equal(tapeRes.status, 200);
-      const tapeJson = await tapeRes.json();
-      assert.equal(tapeJson.sourceSessionId, 'sess_demo');
-
-      const saveEvalRes = await fetch(`${gw.url}/api/sessions/sess_demo/save-eval`, { method: 'POST', headers });
-      assert.equal(saveEvalRes.status, 200);
-      const saveEvalJson = await saveEvalRes.json();
-      assert.equal(saveEvalJson.success, true);
-      assert.equal(saveEvalJson.caseId, 'regression_sess_demo');
-      assert.ok(fs.existsSync(saveEvalJson.suitePath));
     } finally {
       gw.server.close();
       safeRm(tmp);

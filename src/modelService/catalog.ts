@@ -30,6 +30,7 @@ export interface ModelCatalogEntry {
   provider: string;
   target: 'cloud' | 'local';
   localPath?: string;
+  format?: string;
   capabilities?: string[];
   hardwareFit?: ModelHardwareFit;
   recommended?: boolean;
@@ -514,6 +515,7 @@ function inspectSafetensorsDir(dirPath: string): ModelCatalogEntry | null {
         provider: 'local',
         target: 'local',
         localPath: dirPath,
+        format: 'gguf',
         installed: true
       };
     }
@@ -568,6 +570,20 @@ function inspectSafetensorsDir(dirPath: string): ModelCatalogEntry | null {
         ? 'ONNX in-process'
         : `${shardCount} safetensors shard${shardCount === 1 ? '' : 's'}`;
 
+    const isMlx =
+      !isOnnx &&
+      !isGguf &&
+      (files.some((f) => f === 'weights.npz' || f === 'mlx_config.json') ||
+        (Boolean(cfg.quantization) && /mlx/i.test(path.basename(dirPath))));
+    const localFormat =
+      isGguf && shardCount === 0 && !isOnnx
+        ? 'gguf'
+        : isOnnx
+          ? 'onnx'
+          : isMlx
+            ? 'mlx'
+            : 'safetensors';
+
     return {
       id,
       name: id,
@@ -580,6 +596,7 @@ function inspectSafetensorsDir(dirPath: string): ModelCatalogEntry | null {
       provider: 'local',
       target: 'local',
       localPath: dirPath,
+      format: localFormat,
       installed: true
     };
   } catch {

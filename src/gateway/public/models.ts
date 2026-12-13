@@ -174,6 +174,27 @@ export function initModels(deps: ModelsDeps) {
       const subText = target === 'local'
         ? (fitText || provUpper)
         : provUpper;
+      let formatBadge = '';
+      if (target === 'local') {
+        const rawFmt = String(m.format || '').trim().toLowerCase();
+        const descLow = String(m.description || '').toLowerCase();
+        const provLow = String(m.provider || '').toLowerCase();
+        const fmt =
+          rawFmt ||
+          (descLow.includes('gguf') ? 'gguf'
+            : descLow.includes('onnx') ? 'onnx'
+            : descLow.includes('mlx') ? 'mlx'
+            : descLow.includes('safetensors') ? 'safetensors'
+            : provLow === 'ollama' ? 'ollama'
+            : provLow === 'lmstudio' ? 'lmstudio'
+            : provLow === 'vllm' ? 'vllm'
+            : '');
+        if (fmt) {
+          const label = fmt === 'lmstudio' ? 'LM STUDIO' : fmt.toUpperCase();
+          const cls = `dropdown-format-badge fmt-${fmt.replace(/[^a-z0-9_-]/g, '')}`;
+          formatBadge = `<span class="${cls}">${escapeHtml(label)}</span>`;
+        }
+      }
       const item = document.createElement('div');
       item.className = `dropdown-model-item ${isCurrent ? 'current' : ''}`;
       item.innerHTML = `
@@ -181,7 +202,10 @@ export function initModels(deps: ModelsDeps) {
           <span class="dropdown-item-title">${escapeHtml(m.id)}</span>
           <span class="dropdown-item-sub">${escapeHtml(subText)}</span>
         </div>
-        ${isCurrent ? '<span class="dropdown-item-pill">ACTIVE</span>' : ''}
+        <div class="dropdown-item-badges">
+          ${formatBadge}
+          ${isCurrent ? '<span class="dropdown-item-pill">ACTIVE</span>' : ''}
+        </div>
       `;
 
       item.addEventListener('click', async () => {

@@ -16,7 +16,6 @@ const SHORTCUTS_LIST: Array<[string, string]> = [
   ['Ctrl + K', 'Open Command Palette (tabs, models, sessions, actions)'],
   ['/', 'Focus message composer'],
   ['[', 'Toggle sessions rail'],
-  [']', 'Toggle diff & snapshots drawer'],
   ['Ctrl + Enter', 'Approve pending tool request'],
   ['Esc', 'Close modal / deny approval / stop stream'],
   ['?', 'Toggle this shortcuts guide']
@@ -74,10 +73,8 @@ export function initUXShortcuts(deps: UXShortcutsDeps): { closeShortcutsModal: (
     loadStatus: deps.loadStatus,
     sessionsListContainer: deps.sessionsListContainer,
     sessionsSidebar: deps.sessionsSidebar,
-    openDiffDrawerBtn: deps.openDiffDrawerBtn,
     toggleParamsBtn: deps.toggleParamsBtn,
     worktreeToggleBtn: deps.worktreeToggleBtn,
-    planModeToggleBtn: deps.planModeToggleBtn,
     onOpenShortcuts: toggleShortcutsModal
   });
 

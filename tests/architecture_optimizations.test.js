@@ -14,8 +14,7 @@ import {
   WorktreePool,
   OMGitManager,
   ToolExecutionPipeline,
-  PolicyApprovalChannel,
-  SessionReplay
+  PolicyApprovalChannel
 } from '../dist/index.js';
 import { SessionManager } from '../dist/gateway/sessionManager.js';
 import { codeIntelSkills } from '../dist/skills/codeIntel.js';
@@ -330,7 +329,7 @@ test('5. TriggerScheduler bounds concurrency via RunQueue and WorktreePool recyc
   fs.rmSync(repoDir, { recursive: true, force: true });
 });
 
-test('6. RunEventBus delivers async events non-blockingly and SessionReplay routes offline runs through ModelRouter', async () => {
+test('6. RunEventBus delivers async events non-blockingly', async () => {
   const bus = new RunEventBus();
   const seen = [];
   bus.subscribe('tool_result', async (evt) => {
@@ -341,26 +340,4 @@ test('6. RunEventBus delivers async events non-blockingly and SessionReplay rout
   assert.equal(seen.length, 0, 'Delivery should be asynchronous and non-blocking');
   await bus.flush();
   assert.deepEqual(seen, ['read_file']);
-
-  // Replay through ModelRouter
-  const dir = makeTmpDir('om-replay-');
-  const tape = {
-    version: 1,
-    sourceSessionId: 'session_orig',
-    recordedAt: new Date().toISOString(),
-    provider: 'mock',
-    model: 'mock-turbo',
-    prompts: ['Say hi'],
-    turns: [{ content: 'Hello from replay!', toolCalls: [] }],
-    toolResults: [],
-    expectedAnswers: ['Hello from replay!'],
-    expectedTools: []
-  };
-  const diff = await SessionReplay.replayTape(tape, {
-    agentOptions: { workspaceDir: dir, memoryDir: path.join(dir, 'memory') },
-    routeThroughRouter: true
-  });
-  assert.equal(diff.passed, true);
-  assert.equal(diff.answersMatch, true);
-  fs.rmSync(dir, { recursive: true, force: true });
 });

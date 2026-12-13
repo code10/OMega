@@ -250,39 +250,6 @@ describe('Production Battle-Testing: Diverse Repo Topologies & Edge-Case LLM Pro
     }
   });
 
-  it('4. Web UI renders the Audit Ledger & Cost Telemetry panel elements cleanly', async () => {
-    const tmp = makeTempDir('om-battle-ui-');
-    const gw = await startGateway({
-      port: 0,
-      host: '127.0.0.1',
-      workspaceDir: path.join(tmp, 'ws'),
-      memoryDir: path.join(tmp, 'mem'),
-      persistConfig: false
-    });
-    try {
-      const htmlRes = await fetch(`${gw.url}/`);
-      assert.equal(htmlRes.status, 200);
-      const html = await htmlRes.text();
-      for (const id of [
-        'auditLedgerCard',
-        'auditChainBadge',
-        'auditTypeFilter',
-        'refreshAuditBtn',
-        'auditCostSummary',
-        'auditTotalCostUsd',
-        'auditTotalTokens',
-        'auditTotalCalls',
-        'auditLedgerList'
-      ]) {
-        assert.ok(html.includes(`id="${id}"`), `Rendered Web UI missing #${id}`);
-      }
-      assert.ok(html.includes('id="clearAuditBtn"'), 'Rendered Web UI missing #clearAuditBtn');
-    } finally {
-      gw.server.close();
-      safeRm(tmp);
-    }
-  });
-
   it('5. Loop circuit breaker halts runaway Unlimited runs repeating identical tool calls and /api/chat/stop works', async () => {
     const tmp = makeTempDir('om-battle-loop-');
     const wsDir = path.join(tmp, 'ws');

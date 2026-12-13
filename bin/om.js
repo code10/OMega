@@ -5,6 +5,15 @@ import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 
+// Silence Node.js 22-24's noisy built-in `node:sqlite` ExperimentalWarning so the CLI prompt stays clean
+const _origEmitWarning = process.emitWarning.bind(process);
+process.emitWarning = (warning, ...args) => {
+  const msg = typeof warning === 'string' ? warning : warning?.message || '';
+  const type = typeof args[0] === 'string' ? args[0] : (args[0]?.type || warning?.name || '');
+  if (type === 'ExperimentalWarning' && /SQLite/i.test(msg)) return;
+  return _origEmitWarning(warning, ...args);
+};
+
 // Fast-path --version / -v before loading any heavy runtime modules (<50ms cold start)
 if (process.argv.slice(2).some((a) => a === '--version' || a === '-v')) {
   const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'package.json');
@@ -21,14 +30,9 @@ const loadDeviceSpecs = () => import('../dist/deviceSpecs.js');
 const loadModelAdvisor = () => import('../dist/modelAdvisor.js');
 const loadGateway = () => import('../dist/gateway/server.js');
 const loadCliInit = () => import('../dist/cli/init.js');
-const loadReplay = () => import('../dist/replay.js');
-const loadDaemon = () => import('../dist/daemon.js');
-const loadAgentManager = () => import('../dist/gateway/agentManager.js');
-const loadEval = () => import('../dist/eval.js');
 const loadDistiller = () => import('../dist/memory/distiller.js');
 const loadSelfHealer = () => import('../dist/selfHeal.js');
 const loadService = () => import('../dist/service.js');
-const loadACP = () => import('../dist/acp/server.js');
 const loadTui = () => import('../dist/cli/tui.js');
 const loadKeyVault = () => import('../dist/utils/keyVault.js');
 const loadOnboarding = () => import('../dist/cli/onboarding.js');
@@ -48,14 +52,14 @@ const C = {
   reset: '\x1b[0m',
   bold: '\x1b[1m',
   dim: '\x1b[2m',
-  skyBlue: '\x1b[38;2;238;179;70m',
-  cyan: '\x1b[38;2;222;148;34m',
-  goldLight: '\x1b[38;2;245;181;71m',
-  goldMid: '\x1b[38;2;222;148;34m',
-  goldDark: '\x1b[38;2;181;110;12m',
-  border: '\x1b[38;2;150;112;56m',
-  muted: '\x1b[38;2;145;135;120m',
-  white: '\x1b[38;2;230;226;218m',
+  skyBlue: '\x1b[38;2;56;189;248m',
+  cyan: '\x1b[38;2;37;99;235m',
+  goldLight: '\x1b[38;2;56;189;248m',
+  goldMid: '\x1b[38;2;37;99;235m',
+  goldDark: '\x1b[38;2;30;58;138m',
+  border: '\x1b[38;2;42;82;148m',
+  muted: '\x1b[38;2;124;142;166m',
+  white: '\x1b[38;2;232;238;247m',
   magenta: '\x1b[35m',
   green: '\x1b[32m',
   yellow: '\x1b[33m',
@@ -165,16 +169,16 @@ function buildSvgLogoLines() {
     ' 101011001101001010 '
   ];
   const gradient = [
-    '\x1b[38;2;245;181;71m', // #f5b547 (0%)
-    '\x1b[38;2;240;173;62m',
-    '\x1b[38;2;235;165;53m',
-    '\x1b[38;2;230;157;44m',
-    '\x1b[38;2;222;148;34m', // #de9422 (50%)
-    '\x1b[38;2;214;140;29m',
-    '\x1b[38;2;206;133;25m',
-    '\x1b[38;2;198;125;21m',
-    '\x1b[38;2;190;118;16m',
-    '\x1b[38;2;181;110;12m'  // #b56e0c (100%)
+    '\x1b[38;2;56;189;248m', // #38bdf8 (0%)
+    '\x1b[38;2;51;168;245m',
+    '\x1b[38;2;46;146;242m',
+    '\x1b[38;2;41;122;239m',
+    '\x1b[38;2;37;99;235m',  // #2563eb (50%)
+    '\x1b[38;2;35;90;216m',
+    '\x1b[38;2;34;82;197m',
+    '\x1b[38;2;32;74;177m',
+    '\x1b[38;2;31;66;158m',
+    '\x1b[38;2;30;58;138m'   // #1e3a8a (100%)
   ];
   return mask.map((row, r) => {
     let out = '';
@@ -232,7 +236,7 @@ function buildBannerLines(config, skillsInput, sessionId = null) {
     skillGroups.get(grp).push(s.name);
   }
 
-  // Wordmark with warm gold-to-amber vertical gradient (stripped of leading margin for exact centering)
+  // Wordmark with blue-to-dark-blue vertical gradient (stripped of leading margin for exact centering)
   const wordmarkRaw = [
     ' ██████╗ ███╗   ███╗███████╗ ██████╗  █████╗ ',
     '██╔═══██╗████╗ ████║██╔════╝██╔════╝ ██╔══██╗',
@@ -242,12 +246,12 @@ function buildBannerLines(config, skillsInput, sessionId = null) {
     ' ╚═════╝ ╚═╝     ╚═╝╚══════╝ ╚═════╝ ╚═╝  ╚═╝'
   ];
   const wordmarkGrad = [
-    '\x1b[38;2;247;202;98m',
-    '\x1b[38;2;245;181;71m',
-    '\x1b[38;2;235;159;48m',
-    '\x1b[38;2;222;148;34m',
-    '\x1b[38;2;201;127;21m',
-    '\x1b[38;2;181;110;12m'
+    '\x1b[38;2;56;189;248m',
+    '\x1b[38;2;47;158;244m',
+    '\x1b[38;2;40;128;240m',
+    '\x1b[38;2;37;99;235m',
+    '\x1b[38;2;33;78;187m',
+    '\x1b[38;2;30;58;138m'
   ];
   const wordmarkWidth = wordmarkRaw[1].length;
   const wordmarkPad = ' '.repeat(Math.max(0, Math.round((boxWidth - wordmarkWidth) / 2)));
@@ -402,15 +406,9 @@ function printHelp() {
     ['/setup', 'Run the interactive provider & encrypted key setup wizard'],
     ['/recommend [hf-repo]', 'Recommend best local model format (MLX/GGUF/NVFP4), quant & models for this machine'],
     ['/skills', 'List all registered skills and signatures'],
-    ['/memory', 'Display contents of long-term MEMORY.md'],
-    ['/journal', "Display today's activity journal log"],
     ['/clear', 'Clear screen and conversation clean as new (keeps session)'],
     ['/cleanup', 'Clear .om_snapshots and leftover .om-worktrees (prunes orphaned branches)'],
     ['/new', 'Start a brand new conversation session'],
-    ['/undo [runId]', 'Rollback write/patch/delete/move file changes from a run (excludes shell, terminal, and git changes)'],
-    ['/fork <step>', 'Fork current session from a specific step into a new branch'],
-    ['/compare <prompt>', 'Compare active model vs local model on the same prompt'],
-    ['/distill', 'Distill daily journals & sessions into long-term memory'],
     ['/gateway', 'Launch the OM Web UI Gateway dashboard'],
     ['/exit', 'Exit OM']
   ];
@@ -597,7 +595,6 @@ Launcher & Provider Options:
   --sticky / --no-sticky                Enable or disable session stickiness (prompt cache affinity)
   --no-compression                      Disable tool-output compression & cross-turn dedup
   --no-setup                            Skip automatic first-run onboarding wizard
-  --acp                                 Run as an Agent Client Protocol (ACP) JSON-RPC server over stdio (Zed, JetBrains)
   --json                                Emit structured JSON output in single-prompt mode
   -v, --version                         Print version and exit
   -h, --help                            Show this help
@@ -608,7 +605,6 @@ Launcher & Provider Options:
   // Extract global launcher flags anywhere in argv (supports both `--flag val` and `--flag=val`)
   const cliOverrides = {};
   let jsonOutput = false;
-  let acpMode = false;
   let skipOnboarding = false;
   const consumeOption = (idx, flagName, inlineVal) => {
     if (inlineVal !== undefined) {
@@ -625,12 +621,6 @@ Launcher & Provider Options:
   for (let i = 0; i < args.length; i++) {
     const raw = args[i];
     if (raw === '--') break;
-    if (raw === '--acp') {
-      acpMode = true;
-      args.splice(i, 1);
-      i--;
-      continue;
-    }
     if (raw === '--json') {
       jsonOutput = true;
       args.splice(i, 1);
@@ -702,13 +692,6 @@ Launcher & Provider Options:
         i--;
       }
     }
-  }
-
-  // Subcommand / flag: ACP stdio server (`omega --acp` or `omega acp`)
-  if (acpMode || args[0] === 'acp') {
-    const { startACPServer } = await loadACP();
-    await startACPServer({ agentOverrides: cliOverrides });
-    return;
   }
 
   // Subcommand: init (npx omega-harness init [dir] [--force])
@@ -1000,22 +983,6 @@ Launcher & Provider Options:
     return;
   }
 
-  if (args[0] === 'eval') {
-    const { OMEvalRunner } = await loadEval();
-    const suitePath = args[1];
-    if (!suitePath) {
-      console.error(`${C.red}Usage: om eval <suite.json>${C.reset}`);
-      process.exit(1);
-    }
-    const suite = OMEvalRunner.loadSuite(suitePath);
-    const report = await OMEvalRunner.runSuite(suite, {
-      provider: overrides.provider,
-      model: overrides.model
-    });
-    console.log(JSON.stringify(report, null, 2));
-    return;
-  }
-
   if (args[0] === 'distill') {
     const { OMAgent } = await loadAgentModule();
     const { distillMemory } = await loadDistiller();
@@ -1157,37 +1124,6 @@ Launcher & Provider Options:
     }
     console.log(formatTelemetryReport(summary));
     console.log(`\n${C.dim}Local file: ${resolveTelemetryPath()} (window: last ${sinceDays} day(s))${C.reset}`);
-    return;
-  }
-
-  if (args[0] === 'daemon') {
-    const { OMAgent } = await loadAgentModule();
-    const { OMDaemon } = await loadDaemon();
-    const { AgentManager } = await loadAgentManager();
-    const daemonAgent = new OMAgent(overrides);
-    await daemonAgent.init();
-    const daemon = new OMDaemon(daemonAgent).loadFromConfig(daemonAgent.config);
-    daemon.on('trigger_run', (rec) => {
-      console.log(`${C.green}[Daemon] Trigger '${rec.triggerId}' completed (${rec.finishedAt})${C.reset}`);
-    });
-    daemon.on('trigger_error', (rec) => {
-      console.error(`${C.red}[Daemon] Trigger '${rec.triggerId}' failed: ${rec.error}${C.reset}`);
-    });
-    await daemon.start();
-    const agentManager = new AgentManager(daemonAgent, {
-      onUpdate: (ev) => {
-        if (ev.type === 'run_finished') {
-          console.log(`${C.green}[Persistent Agent] Run '${ev.runId}' finished (${ev.status})${C.reset}`);
-        }
-      }
-    });
-    const enabledAgents = Array.from(agentManager.persistentAgents.values()).filter((a) => a.enabled);
-    console.log(`${C.skyBlue}[OMega Daemon] Running with ${daemon.triggers.size} trigger(s) and ${enabledAgents.length} persistent agent(s). Press Ctrl+C to stop.${C.reset}`);
-    process.on('SIGINT', () => {
-      agentManager.dispose();
-      daemon.stop();
-      process.exit(0);
-    });
     return;
   }
 
@@ -1528,20 +1464,6 @@ Launcher & Provider Options:
         continue;
       }
 
-      if (trimmed === '/memory') {
-        console.log(`\n${C.bold}Long-Term Memory (MEMORY.md):${C.reset}\n`);
-        console.log(agent.memory.readLongTermMemory());
-        console.log('');
-        continue;
-      }
-
-      if (trimmed === '/journal') {
-        console.log(`\n${C.bold}Today's Activity Journal:${C.reset}\n`);
-        console.log(agent.memory.readDailyJournal() || '(No activities logged today yet)');
-        console.log('');
-        continue;
-      }
-
       if (trimmed === '/clear') {
         agent.clearCurrentSession();
         printBanner(agent.config, agent.skills.list(), true, agent.sessionId);
@@ -1570,13 +1492,6 @@ Launcher & Provider Options:
         continue;
       }
 
-      if (trimmed === '/distill') {
-        const { distillMemory } = await loadDistiller();
-        const dRes = await distillMemory(agent.memory, {}, agent);
-        console.log(`\n${C.green}Distilled ${dRes.sessionsScanned} session(s), added ${dRes.factsAdded} fact(s) to MEMORY.md.${C.reset}\n`);
-        continue;
-      }
-
       if (trimmed === '/gateway') {
         await agent.close();
         rl.close();
@@ -1585,71 +1500,11 @@ Launcher & Provider Options:
         break;
       }
 
-      if (trimmed.startsWith('/undo')) {
-        const runId = trimmed.split(/\s+/)[1] || agent.lastRunId;
-        if (!runId) {
-          console.log(`\n${C.yellow}No run snapshot available to undo.${C.reset}\n`);
-          continue;
-        }
-        const rb = agent.snapshots.rollback(runId);
-        if (rb.success) {
-          console.log(`\n${C.green}Rolled back ${runId}:${C.reset} restored ${rb.restored.length} file(s), deleted ${rb.deleted.length} created file(s). ${C.dim}(Covers write/patch/delete/move file tools only; shell, terminal, and git changes are not reverted.)${C.reset}\n`);
-        } else {
-          console.log(`\n${C.red}x ${rb.error}${C.reset}\n`);
-        }
-        continue;
-      }
-
-      if (trimmed.startsWith('/fork')) {
-        const stepNum = Number(trimmed.split(/\s+/)[1]) || 1;
-        try {
-          const { SessionReplay } = await loadReplay();
-          const forked = SessionReplay.forkFromStep(agent.memory, agent.sessionId, stepNum);
-          agent.resumeSession(forked.sessionId);
-          console.log(`\n${C.green}Forked session at step ${stepNum} -> ${forked.sessionId}${C.reset}\n`);
-        } catch (err) {
-          console.log(`\n${C.red}x ${err.message}${C.reset}\n`);
-        }
-        continue;
-      }
-
-      if (trimmed.startsWith('/compare ')) {
-        const { SessionReplay } = await loadReplay();
-        const cmpPrompt = trimmed.slice('/compare '.length).trim();
-        const cmp = await SessionReplay.compareModels(agent.options, cmpPrompt, [
-          { provider: agent.config.provider, model: agent.config.model },
-          { provider: 'local', model: 'auto' }
-        ]);
-        console.log(`\n${C.bold}Model Comparison:${C.reset}`);
-        for (const r of cmp.results) {
-          console.log(`  ${C.skyBlue}${r.provider}/${r.model}${C.reset} (${r.latencyMs}ms, steps: ${r.totalSteps ?? '-'}): ${String(r.answer || r.error).slice(0, 140)}`);
-        }
-        console.log('');
-        continue;
-      }
-
-      if (trimmed === '/diff') {
-        try {
-          rl.pause();
-          const summary = await tui.runInteractiveDiffReview(wsDir, input, output);
-          rl.resume();
-          if (summary.total > 0 && (summary.accepted > 0 || summary.rejected > 0)) {
-            console.log(`${C.skyBlue}Diff review finished:${C.reset} ${C.green}${summary.accepted} accepted${C.reset}, ${C.red}${summary.rejected} rejected${C.reset} (${summary.total} total).\n`);
-          }
-        } catch (err) {
-          rl.resume();
-          console.log(`\n${C.red}x Could not review git diff: ${err.message}${C.reset}\n`);
-        }
-        continue;
-      }
-
       if (trimmed.startsWith('/')) {
         const slashName = trimmed.replace(/^\//, '').split(/\s+/)[0]?.toLowerCase();
         if (
           slashName === 'cloud' ||
           slashName === 'local' ||
-          slashName === 'plan' ||
-          slashName === 'execute' ||
           slashName === 'spec' ||
           slashName === 'learn' ||
           agent.skills.has(slashName)

@@ -1,7 +1,5 @@
-import fs from 'node:fs';
 import type http from 'node:http';
 import path from 'node:path';
-import { SessionReplay } from '../../replay.js';
 import { readJsonBody, sendJson } from '../httpUtils.js';
 
 export interface SessionRouteContext {
@@ -9,141 +7,11 @@ export interface SessionRouteContext {
   res: http.ServerResponse;
   pathname: string;
   agent: any;
-  agentManager?: any;
   sessionManager?: any;
 }
 
-function enrichPersistentSession(sessionData: any, sessionId: string, agentManager?: any): any {
-  if (!sessionData || !agentManager) return sessionData;
-  let configuredModel: string | null = null;
-  let agentTitle: string | null = null;
-  if (agentManager.persistentAgents) {
-    for (const ag of agentManager.persistentAgents.values()) {
-      if (ag.sessionId === sessionId) {
-        if (ag.model) configuredModel = ag.model;
-        if (ag.name) agentTitle = ag.name;
-        break;
-      }
-    }
-  }
-  if (!agentTitle && Array.isArray(agentManager.runs)) {
-    const matchedRun = agentManager.runs.find((r: any) => !r.agentId && r.sessionId === sessionId);
-    if (matchedRun?.name) agentTitle = matchedRun.name;
-  }
-
-  if (!configuredModel && !agentTitle) return sessionData;
-
-  const answers = configuredModel && Array.isArray(sessionData.answers)
-    ? sessionData.answers.map((a: any) =>
-        a && !a.requestedModel && !a.fallbackEvents?.[0]?.fromModel
-          ? { ...a, requestedModel: configuredModel }
-          : a
-      )
-    : sessionData.answers;
-
-  return {
-    ...sessionData,
-    ...(agentTitle && !sessionData.title ? { title: agentTitle } : {}),
-    ...(configuredModel ? { requestedModel: sessionData.requestedModel || configuredModel } : {}),
-    answers
-  };
-}
-
 export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boolean> {
-  const { req, res, pathname, agent, agentManager, sessionManager } = ctx;
-
-  // POST /api/sessions/:id/fork
-  const forkMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/fork$/);
-  if (forkMatch && req.method === 'POST') {
-    const data: Record<string, any> | null = await readJsonBody(req, res);
-    if (!data) return true;
-    try {
-      const sourceId = decodeURIComponent(forkMatch[1]);
-      const forked = SessionReplay.forkFromStep(agent.memory, sourceId, data.step || 1, {
-        overrideToolResult: data.overrideToolResult
-      });
-      sendJson(res, 200, { success: true, forkedSession: forked }, true);
-    } catch (err: any) {
-      sendJson(res, 400, { success: false, error: err.message });
-    }
-    return true;
-  }
-
-  // GET /api/sessions/:id/tape (Export portable SessionTape JSON)
-  const tapeMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/tape$/);
-  if (tapeMatch && req.method === 'GET') {
-    try {
-      const sourceId = decodeURIComponent(tapeMatch[1]);
-      const tape = SessionReplay.exportTape(agent.memory, sourceId);
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${sourceId}.tape.json"`);
-      res.writeHead(200);
-      res.end(JSON.stringify(tape, null, 2));
-    } catch (err: any) {
-      sendJson(res, 400, { success: false, error: err.message });
-    }
-    return true;
-  }
-
-  // POST /api/sessions/:id/save-eval (Pin session as deterministic regression test case)
-  const saveEvalMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/save-eval$/);
-  if (saveEvalMatch && req.method === 'POST') {
-    try {
-      const sourceId = decodeURIComponent(saveEvalMatch[1]);
-      const tape = SessionReplay.exportTape(agent.memory, sourceId);
-      const evalDir = path.join(path.resolve(agent.config.memoryDir || './memory'), 'evals');
-      fs.mkdirSync(evalDir, { recursive: true });
-      const tapePath = SessionReplay.saveTape(tape, path.join(evalDir, `${sourceId}.tape.json`));
-      const suitePath = path.join(evalDir, 'regression-suite.json');
-      const suite = fs.existsSync(suitePath)
-        ? JSON.parse(fs.readFileSync(suitePath, 'utf8'))
-        : { name: 'OMega Regression Suite', cases: [] };
-      const caseId = `regression_${sourceId}`;
-      const existingIdx = suite.cases.findIndex((c: any) => c.id === caseId);
-      const entry = { id: caseId, tapePath, maxStepsExpected: Math.max(1, (tape.turns?.length || 1) + 2) };
-      if (existingIdx >= 0) suite.cases[existingIdx] = entry;
-      else suite.cases.push(entry);
-      fs.writeFileSync(suitePath, JSON.stringify(suite, null, 2) + '\n', 'utf8');
-      sendJson(res, 200, { success: true, caseId, tapePath, suitePath, totalCases: suite.cases.length });
-    } catch (err: any) {
-      sendJson(res, 400, { success: false, error: err.message });
-    }
-    return true;
-  }
-
-  // POST /api/sessions/:id/replay
-  const replayMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/replay$/);
-  if (replayMatch && req.method === 'POST') {
-    const data: Record<string, any> | null = await readJsonBody(req, res);
-    if (!data) return true;
-    try {
-      const sourceId = decodeURIComponent(replayMatch[1]);
-      const replayRes = await SessionReplay.deterministicReplay(agent, sourceId, {
-        mockTools: data.mockTools !== false
-      });
-      sendJson(res, 200, { success: true, ...replayRes }, true);
-    } catch (err: any) {
-      sendJson(res, 400, { success: false, error: err.message });
-    }
-    return true;
-  }
-
-  // POST /api/compare
-  if (pathname === '/api/compare' && req.method === 'POST') {
-    const data: Record<string, any> | null = await readJsonBody(req, res);
-    if (!data) return true;
-    if (!data.prompt || !Array.isArray(data.targets) || data.targets.length === 0) {
-      sendJson(res, 400, { success: false, error: 'prompt and targets[] are required' });
-      return true;
-    }
-    try {
-      const comparison = await SessionReplay.compareModels(agent.options, data.prompt, data.targets);
-      sendJson(res, 200, { success: true, ...comparison }, true);
-    } catch (err: any) {
-      sendJson(res, 500, { success: false, error: err.message });
-    }
-    return true;
-  }
+  const { req, res, pathname, agent, sessionManager } = ctx;
 
   // POST /api/reset
   if (pathname === '/api/reset' && req.method === 'POST') {
@@ -214,26 +82,6 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
         });
       }
       sessions.sort((a: any, b: any) => a.sessionNumber - b.sessionNumber);
-      if (agentManager) {
-        const sessionNameMap = new Map<string, string>();
-        if (agentManager.persistentAgents) {
-          for (const ag of agentManager.persistentAgents.values()) {
-            if (ag.sessionId && ag.name) sessionNameMap.set(ag.sessionId, ag.name);
-          }
-        }
-        if (Array.isArray(agentManager.runs)) {
-          for (const r of agentManager.runs) {
-            if (!r.agentId && r.sessionId && r.name && !sessionNameMap.has(r.sessionId)) {
-              sessionNameMap.set(r.sessionId, r.name);
-            }
-          }
-        }
-        for (const s of sessions) {
-          if (!s.title && sessionNameMap.has(s.sessionId)) {
-            s.title = sessionNameMap.get(s.sessionId);
-          }
-        }
-      }
       sendJson(res, 200, { success: true, currentSessionId, sessions });
     } catch (err: any) {
       sendJson(res, 500, { success: false, error: err.message });
@@ -252,8 +100,7 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
     }
     try {
       if (sessionManager?.switchToSession) {
-        const { sessionId: switchedId, agent: switchedAgent, sessionData: rawData } = sessionManager.switchToSession(sessionId);
-        const sessionData = enrichPersistentSession(rawData, switchedId, agentManager);
+        const { sessionId: switchedId, agent: switchedAgent, sessionData } = sessionManager.switchToSession(sessionId);
         sendJson(res, 200, {
           success: true,
           sessionId: switchedId,
@@ -265,7 +112,7 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
         });
         return true;
       }
-      const sessionData = enrichPersistentSession(agent.resumeSession(sessionId), sessionId, agentManager);
+      const sessionData = agent.resumeSession(sessionId);
       sendJson(res, 200, {
         success: true,
         sessionId: agent.sessionId,

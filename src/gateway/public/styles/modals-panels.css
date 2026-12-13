@@ -545,7 +545,7 @@
 }
 
 .skill-type-btn.active {
-  background: rgba(229, 169, 60, 0.12);
+  background: rgba(34, 211, 238, 0.12);
   border-color: var(--accent-primary);
   color: var(--accent-primary);
   font-weight: 600;
@@ -590,8 +590,8 @@
 }
 
 .fallback-trace-banner {
-  background: rgba(229, 169, 60, 0.12);
-  border: 1px solid rgba(229, 169, 60, 0.35);
+  background: rgba(34, 211, 238, 0.12);
+  border: 1px solid rgba(34, 211, 238, 0.35);
   border-left: 3px solid var(--accent-primary);
   border-radius: var(--radius-sm);
   padding: 6px 10px;
@@ -771,7 +771,7 @@
 
 .act-badge.act-fallback,
 .act-badge.act-retry {
-  background: rgba(229, 169, 60, 0.2);
+  background: rgba(34, 211, 238, 0.2);
   color: var(--accent-primary);
 }
 

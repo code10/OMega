@@ -318,114 +318,6 @@ export function initSkillsCatalog(deps: SkillsCatalogDeps) {
     }
   }
 
-  // Session Replay & Model Arena UI wiring
-  const arenaSessionSelect = byId<HTMLSelectElement>('arenaSessionSelect');
-  const arenaExportTapeBtn = byId('arenaExportTapeBtn');
-  const arenaReplayBtn = byId('arenaReplayBtn');
-  const arenaSaveEvalBtn = byId('arenaSaveEvalBtn');
-  const arenaPromptInput = byId<HTMLInputElement>('arenaPromptInput');
-  const arenaTargetA = byId<HTMLInputElement>('arenaTargetA');
-  const arenaTargetB = byId<HTMLInputElement>('arenaTargetB');
-  const arenaCompareBtn = byId<HTMLButtonElement>('arenaCompareBtn');
-  const arenaResultsBox = byId('arenaResultsBox');
-
-  async function loadArenaSessions() {
-    if (!arenaSessionSelect) return;
-    try {
-      const res = await fetch('/api/sessions');
-      const data = await res.json();
-      const prev = arenaSessionSelect.value;
-      arenaSessionSelect.innerHTML = `<option value="">Select a session...</option>`;
-      for (const s of data.sessions || []) {
-        const opt = document.createElement('option');
-        opt.value = s.sessionId;
-        opt.textContent = `${s.sessionId} — ${String(s.firstTask || '').slice(0, 48)}`;
-        arenaSessionSelect.appendChild(opt);
-      }
-      if (prev) arenaSessionSelect.value = prev;
-      else if (data.currentSessionId) arenaSessionSelect.value = data.currentSessionId;
-    } catch {
-      // ignore
-    }
-  }
-
-  arenaExportTapeBtn?.addEventListener('click', () => {
-    const sid = arenaSessionSelect?.value;
-    if (!sid) return;
-    window.open(`/api/sessions/${encodeURIComponent(sid)}/tape`, '_blank');
-  });
-
-  arenaReplayBtn?.addEventListener('click', async () => {
-    const sid = arenaSessionSelect?.value;
-    if (!sid || !arenaResultsBox) return;
-    arenaResultsBox.innerHTML = `<div class="activity-empty">Replaying ${escapeHtml(sid)} deterministically offline...</div>`;
-    try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/replay`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mockTools: true })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || 'Replay failed');
-      arenaResultsBox.innerHTML = `
-        <div class="arena-result-card">
-          <div><strong>Offline Replay (${escapeHtml(sid)})</strong> — ${data.replayedTurns || data.steps?.length || 0} steps</div>
-          <div class="skill-desc">${escapeHtml(String(data.content || data.answer || JSON.stringify(data)).slice(0, 800))}</div>
-        </div>
-      `;
-    } catch (err) {
-      arenaResultsBox.innerHTML = renderErrorMessage('Replay failed', err);
-    }
-  });
-
-  arenaSaveEvalBtn?.addEventListener('click', async () => {
-    const sid = arenaSessionSelect?.value;
-    if (!sid || !arenaResultsBox) return;
-    try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}/save-eval`, { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || 'Save failed');
-      arenaResultsBox.innerHTML = `<div class="arena-result-card"><strong>Saved Regression Test:</strong> <code>${escapeHtml(data.caseId)}</code> (${data.totalCases} total cases in <code>${escapeHtml(data.suitePath)}</code>)</div>`;
-    } catch (err) {
-      arenaResultsBox.innerHTML = renderErrorMessage('Save regression test failed', err);
-    }
-  });
-
-  arenaCompareBtn?.addEventListener('click', async () => {
-    const promptVal = (arenaPromptInput?.value || '').trim();
-    if (!promptVal || !arenaResultsBox) return;
-    const parseTarget = (raw: string) => {
-      const [provider, ...rest] = raw.trim().split('/');
-      return { provider: provider || 'local', model: rest.join('/') || 'auto' };
-    };
-    const targets = [parseTarget(arenaTargetA?.value || 'local/auto'), parseTarget(arenaTargetB?.value || 'gemini/gemini-3.5-flash')];
-    arenaCompareBtn.disabled = true;
-    arenaResultsBox.innerHTML = `<div class="activity-empty">Running side-by-side model comparison...</div>`;
-    try {
-      const res = await fetch('/api/compare', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: promptVal, targets })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success) throw new Error(data.error || 'Comparison failed');
-      const cards = (data.results || []).map((r: any) => `
-        <div class="arena-result-card">
-          <div class="mcp-server-card-top">
-            <strong>${escapeHtml(`${r.provider}/${r.model}`)}</strong>
-            <span class="skills-section-meta">${escapeHtml(`${r.durationMs || 0}ms · ${r.usage?.totalTokens || 0} tok`)}</span>
-          </div>
-          <div class="skill-desc">${escapeHtml(String(r.content || r.answer || r.error || '').slice(0, 700))}</div>
-        </div>
-      `).join('');
-      arenaResultsBox.innerHTML = `<div class="arena-results-grid">${cards}</div>`;
-    } catch (err) {
-      arenaResultsBox.innerHTML = renderErrorMessage('Model comparison failed', err);
-    } finally {
-      arenaCompareBtn.disabled = false;
-    }
-  });
-
   async function loadSkills() {
     if (!skillsList) return;
     await Promise.all([fetchSkillsOnly(), loadPlugins(), syncMcpResourcesAndPrompts()]);
@@ -435,7 +327,6 @@ export function initSkillsCatalog(deps: SkillsCatalogDeps) {
     renderSkillsView,
     fetchSkillsOnly,
     syncMcpResourcesAndPrompts,
-    loadArenaSessions,
     loadSkills
   };
 }

@@ -1,72 +1,514 @@
-/* ========================================================
-   MINIMALIST SURFACE & ROUTING MODAL LAYER
-   ======================================================== */
+/* ============================================================================
+   OMEGA AI-HARNESS CONSOLE AESTHETIC
+   Cold Carbon / Slate-Obsidian + Electric Signal Cyan (#22d3ee)
+   Precision telemetry geometry, dot-matrix canvas, architectural edge rails.
+   ============================================================================ */
+
 .app-layout {
-  background: var(--bg-base);
+  background: var(--surface-base);
+  font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
 }
 
+/* 1. LEFT TELEMETRY RAIL */
 .activity-bar {
-  background: var(--bg-activity);
+  background: var(--surface-rail);
   border-right: 1px solid var(--border-subtle);
+  box-shadow: inset -1px 0 0 rgba(34, 211, 238, 0.04);
+}
+
+.lm-logo {
+  position: relative;
+}
+
+.om-rail-logo {
+  filter: drop-shadow(0 0 10px rgba(34, 211, 238, 0.25));
 }
 
 .rail-item {
-  border-radius: var(--radius-md);
-  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+  position: relative;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  transition: background-color var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard);
+}
+
+.rail-item:hover {
+  background: rgba(34, 211, 238, 0.06);
+  color: var(--text-primary);
 }
 
 .rail-item.active {
-  background: var(--bg-surface-hover);
-  box-shadow: none;
+  background: rgba(34, 211, 238, 0.11);
+  color: var(--accent-brand);
+  box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.26);
+}
+
+.rail-item.active::before {
+  content: '';
+  position: absolute;
+  left: -8px;
+  top: 6px;
+  bottom: 6px;
+  width: 2px;
+  border-radius: 0 2px 2px 0;
+  background: var(--accent-brand);
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.75);
+}
+
+.status-pulse-dot {
+  background: var(--status-success);
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.16), 0 0 10px rgba(16, 185, 129, 0.65);
+}
+
+/* 2. PRECISION INSTRUMENT TOPBAR */
+.lm-topbar,
+.top-header,
+.chat-topbar {
+  background: var(--surface-glass);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.view-title {
+  font-family: var(--font-display);
+  font-size: 0.92rem;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-primary);
+}
+
+.view-title::before {
+  content: '// ';
+  font-family: var(--font-mono);
+  color: var(--accent-brand);
+  font-weight: 500;
+  opacity: 0.85;
 }
 
 .topbar-icon-btn {
   border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text-secondary);
   box-shadow: none;
-  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard);
+  transition: background-color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard),
+              color var(--dur-fast) var(--ease-standard);
+}
+
+.topbar-icon-btn:hover {
+  background: var(--surface-hover);
+  border-color: var(--border-default);
+  color: var(--text-primary);
+}
+
+.topbar-icon-btn.active {
+  border-color: rgba(34, 211, 238, 0.35);
+  background: rgba(34, 211, 238, 0.08);
+  color: var(--accent-brand);
+}
+
+.topbar-skills-badge,
+.topbar-session-badge {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  letter-spacing: 0.05em;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  background: var(--surface-elevated);
+}
+
+/* 3. DOT-MATRIX ENGINEERING WORKBENCH CANVAS */
+.chat-main-area,
+.tab-pane {
+  background-color: var(--surface-base);
+  background-image:
+    radial-gradient(ellipse 70% 40% at 50% 0%, rgba(34, 211, 238, 0.055), transparent 68%),
+    radial-gradient(rgba(148, 163, 184, 0.09) 1px, transparent 1px);
+  background-size: 100% 100%, 24px 24px;
+  background-attachment: local;
+}
+
+/* 4. LEFT SESSIONS SIDEBAR */
+.chat-sessions-sidebar,
+.sessions-sidebar {
+  background: var(--surface-rail);
+  border-right: 1px solid var(--border-subtle);
+}
+
+.sessions-header h3 {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+}
+
+.sessions-search-box input {
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  background: var(--surface-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+}
+
+.sessions-search-box input:focus {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 1px var(--border-glow);
 }
 
 .session-item {
-  border-radius: var(--radius-md);
+  position: relative;
+  border-radius: var(--radius-sm);
   border: 1px solid transparent;
-  transition: background-color var(--dur-fast) var(--ease-standard), border-color var(--dur-fast) var(--ease-standard);
+  transition: background-color var(--dur-fast) var(--ease-standard),
+              border-color var(--dur-fast) var(--ease-standard);
 }
 
 .session-item:hover {
-  background: var(--bg-surface-hover);
+  background: rgba(148, 163, 184, 0.06);
+  border-color: var(--border-subtle);
 }
 
 .session-item.active {
-  background: var(--bg-surface-hover);
-  border-color: var(--border-default);
-  box-shadow: none;
+  background: rgba(34, 211, 238, 0.08);
+  border-color: rgba(34, 211, 238, 0.28);
+  box-shadow: inset 2px 0 0 var(--accent-brand);
+}
+
+.session-item-title {
+  font-family: var(--font-sans);
+  font-weight: 500;
+}
+
+.session-item-meta {
+  font-family: var(--font-mono);
+  font-size: 0.66rem;
+}
+
+/* 5. CHAT MESSAGES — TACTICAL TELEMETRY READOUTS */
+.welcome-hero h1,
+.chat-welcome-title {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
+  color: var(--text-primary);
 }
 
 .user-msg .msg-bubble {
-  border-radius: var(--radius-lg);
-  border: 1px solid var(--border-subtle);
-  box-shadow: none;
+  background: linear-gradient(135deg, rgba(18, 25, 36, 0.96), rgba(13, 18, 26, 0.96));
+  border: 1px solid var(--border-default);
+  border-right: 2px solid var(--accent-brand);
+  border-radius: var(--radius-md);
+  color: var(--text-primary);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+}
+
+.agent-msg .msg-model-badge,
+.msg-model-tag {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: var(--accent-brand);
+  background: rgba(34, 211, 238, 0.09);
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  border-radius: var(--radius-xs);
+  padding: 2px 8px;
 }
 
 .thought-box {
-  border-radius: var(--radius-lg);
-  border-color: var(--border-subtle);
+  background: rgba(13, 18, 26, 0.85);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--status-purple);
+  border-radius: var(--radius-md);
   box-shadow: none;
 }
 
-.model-card-lm,
-.skill-card {
-  border-radius: var(--radius-lg);
+.om-tool-card {
+  background: rgba(13, 18, 26, 0.92);
   border: 1px solid var(--border-subtle);
-  background: var(--bg-surface);
+  border-left: 2px solid var(--accent-brand);
+  border-radius: var(--radius-md);
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              background-color var(--dur-fast) var(--ease-standard);
+}
+
+.om-tool-card:hover {
+  border-color: var(--border-default);
+  border-left-color: var(--accent-brand);
+}
+
+.md-code-block {
+  background: var(--surface-code);
+  border: 1px solid var(--border-default);
+  border-top: 2px solid rgba(34, 211, 238, 0.35);
+  border-radius: var(--radius-md);
+  font-family: var(--font-mono);
+}
+
+/* 6. COMMAND DECK (PROMPT COMPOSER) */
+.chat-input-box {
+  background: rgba(11, 16, 23, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--border-default);
+  border-top-color: rgba(148, 163, 184, 0.26);
+  border-radius: var(--radius-lg);
+  box-shadow: 0 10px 32px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+  transition: border-color var(--dur-base) var(--ease-standard),
+              box-shadow var(--dur-base) var(--ease-standard);
+}
+
+.chat-input-box:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: 0 0 0 1px var(--border-glow), 0 0 28px rgba(34, 211, 238, 0.11), 0 14px 36px rgba(0, 0, 0, 0.65);
+}
+
+.input-model-pill,
+.chat-model-selector-btn {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(34, 211, 238, 0.28);
+  background: rgba(34, 211, 238, 0.07);
+  color: var(--text-primary);
+}
+
+.input-model-pill:hover,
+.chat-model-selector-btn:hover {
+  border-color: rgba(34, 211, 238, 0.52);
+  background: rgba(34, 211, 238, 0.12);
+}
+
+.send-circle-btn {
+  border-radius: var(--radius-sm);
+  background: var(--accent-brand);
+  color: var(--text-inverse);
+  border: 1px solid rgba(34, 211, 238, 0.6);
+  box-shadow: 0 0 16px rgba(34, 211, 238, 0.25);
+  transition: transform var(--dur-fast) var(--ease-standard),
+              background-color var(--dur-fast) var(--ease-standard),
+              box-shadow var(--dur-fast) var(--ease-standard);
+}
+
+.send-circle-btn:hover:not(:disabled) {
+  background: #38e0f7;
+  box-shadow: 0 0 22px rgba(34, 211, 238, 0.45);
+  transform: translateY(-1px);
+}
+
+.chat-effort-trigger,
+.chat-worktree-btn,
+.chat-plugins-btn,
+.voice-circle-btn,
+.input-plus-btn {
+  border-radius: var(--radius-sm);
+}
+
+.chat-worktree-btn.active,
+.chat-effort-btn.active {
+  background: rgba(34, 211, 238, 0.14);
+  border-color: rgba(34, 211, 238, 0.42);
+  color: var(--accent-brand);
+}
+
+/* 7. RIGHT INSPECTOR — BORDERLESS TELEMETRY PANEL WITH CATEGORY DIVIDERS */
+.chat-params-sidebar,
+.params-sidebar {
+  background: var(--surface-rail);
+  border-left: 1px solid var(--border-subtle);
+}
+
+.params-header h3 {
+  font-family: var(--font-mono);
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.param-section {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border-subtle);
+  border-radius: 0;
+  padding: 0 0 18px 0;
+  margin-bottom: 4px;
+  gap: 10px;
+}
+
+.param-section:last-child {
+  border-bottom: none;
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+
+.param-section-title {
+  font-family: var(--font-mono);
+  font-size: 0.67rem;
+  font-weight: 600;
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.specs-mini-table,
+.perm-toggle-list {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+}
+
+.spec-mini-row,
+.perm-toggle-row {
+  border-bottom: none;
+  padding: 6px 2px;
+}
+
+.spec-mini-row .spec-val,
+.spec-mini-val {
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+}
+
+.perm-toggle-row:hover {
+  background: rgba(34, 211, 238, 0.04);
+  border-radius: var(--radius-sm);
+}
+
+/* 8. MODELS / SKILLS / DEVICE TELEMETRY CARDS */
+.model-card-lm,
+.skill-card,
+.specs-card,
+.stat-card {
+  background: rgba(13, 18, 26, 0.92);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
   box-shadow: none;
-  transition: border-color var(--dur-fast) var(--ease-standard), background-color var(--dur-fast) var(--ease-standard);
+  transition: border-color var(--dur-fast) var(--ease-standard),
+              background-color var(--dur-fast) var(--ease-standard),
+              box-shadow var(--dur-fast) var(--ease-standard);
 }
 
 .model-card-lm:hover,
-.skill-card:hover {
-  border-color: var(--border-default);
-  background: var(--bg-surface-elevated);
+.skill-card:hover,
+.specs-card:hover,
+.stat-card:hover {
+  border-color: rgba(34, 211, 238, 0.34);
+  background: var(--surface-overlay);
+  box-shadow: 0 6px 24px rgba(0, 0, 0, 0.36);
+}
+
+.pane-header h2,
+.section-heading {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
+}
+
+/* Primary Action Buttons */
+.btn-primary,
+.primary-btn {
+  background: var(--accent-brand);
+  color: var(--text-inverse);
+  border: 1px solid rgba(34, 211, 238, 0.5);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-weight: 600;
+  font-size: 0.76rem;
+  letter-spacing: 0.02em;
+}
+
+.btn-primary:hover,
+.primary-btn:hover {
+  background: #38e0f7;
+  box-shadow: 0 0 16px rgba(34, 211, 238, 0.28);
+}
+
+/* Local model format indicator badges in Select Model dropdown */
+.dropdown-item-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.dropdown-format-badge {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  padding: 2px 6px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border-subtle);
+  background: rgba(148, 163, 184, 0.07);
+  color: var(--text-secondary);
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.dropdown-format-badge.fmt-gguf {
+  color: var(--accent-brand);
+  background: var(--tint-brand);
+  border-color: rgba(34, 211, 238, 0.32);
+}
+
+.dropdown-format-badge.fmt-safetensors {
+  color: var(--status-warning);
+  background: var(--tint-warning);
+  border-color: rgba(245, 158, 11, 0.32);
+}
+
+.dropdown-format-badge.fmt-mlx {
+  color: var(--status-purple);
+  background: var(--tint-purple);
+  border-color: rgba(167, 139, 250, 0.32);
+}
+
+.dropdown-format-badge.fmt-onnx {
+  color: var(--status-success);
+  background: var(--tint-success);
+  border-color: rgba(16, 185, 129, 0.32);
+}
+
+/* Modals & Popovers */
+.modal-dialog,
+.model-dropdown-menu,
+.plugins-popover {
+  background: var(--surface-elevated);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  box-shadow: var(--elev-modal);
+}
+
+.modal-backdrop {
+  background: rgba(4, 6, 9, 0.72);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+}
+
+/* Light theme overrides */
+body.light-theme .chat-main-area,
+body.light-theme .tab-pane,
+[data-theme='light'] .chat-main-area,
+[data-theme='light'] .tab-pane {
+  background-image:
+    radial-gradient(ellipse 70% 40% at 50% 0%, rgba(8, 145, 178, 0.06), transparent 68%),
+    radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
+}
+
+body.light-theme .chat-input-box,
+[data-theme='light'] .chat-input-box {
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.07);
+}
+
+body.light-theme .chat-input-box:focus-within,
+[data-theme='light'] .chat-input-box:focus-within {
+  box-shadow: 0 0 0 2px var(--border-glow), 0 8px 24px rgba(15, 23, 42, 0.1);
 }
 
 /* ==========================================================================
