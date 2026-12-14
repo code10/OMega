@@ -60,8 +60,13 @@ export const clipboardSkills: SkillDefinition[] = [
             const { stdout } = await execFileAsync('wl-paste', ['--no-newline'], { timeout: 5000 });
             text = stdout;
           } catch (_err: unknown) {
-            const { stdout } = await execFileAsync('xclip', ['-selection', 'clipboard', '-o'], { timeout: 5000 });
-            text = stdout;
+            try {
+              const { stdout } = await execFileAsync('xclip', ['-selection', 'clipboard', '-o'], { timeout: 5000 });
+              text = stdout;
+            } catch (_xclipErr: unknown) {
+              const { stdout } = await execFileAsync('xsel', ['--clipboard', '--output'], { timeout: 5000 });
+              text = stdout;
+            }
           }
         }
         const truncated = text.length > maxChars;
@@ -99,7 +104,11 @@ export const clipboardSkills: SkillDefinition[] = [
           try {
             await writeStdinToProcess('wl-copy', [], text);
           } catch (_err: unknown) {
-            await writeStdinToProcess('xclip', ['-selection', 'clipboard'], text);
+            try {
+              await writeStdinToProcess('xclip', ['-selection', 'clipboard'], text);
+            } catch (_xclipErr: unknown) {
+              await writeStdinToProcess('xsel', ['--clipboard', '--input'], text);
+            }
           }
         }
         return { success: true, length: text.length, summary: `Copied ${text.length} char(s) to clipboard.` };

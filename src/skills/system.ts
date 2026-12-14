@@ -1,10 +1,7 @@
-import { execFile } from 'node:child_process';
 import os from 'node:os';
-import { promisify } from 'node:util';
 import type { SkillContext, SkillDefinition } from '../types.js';
 import { ModelService } from '../modelService.js';
-
-const execFileAsync = promisify(execFile);
+import { sendOsNotification } from '../utils/notify.js';
 
 /**
  * System, time, model listing, and desktop notification skills
@@ -125,39 +122,17 @@ export const systemSkills: SkillDefinition[] = [
       const message = String(args.message || '').trim();
       if (!message) return { success: false, error: 'Notification message is required.' };
 
-      try {
-        if (process.platform === 'win32') {
-          const safeTitle = title.replace(/'/g, "''");
-          const safeMsg = message.replace(/'/g, "''");
-          const ps = `
-Add-Type -AssemblyName System.Windows.Forms
-$n = New-Object System.Windows.Forms.NotifyIcon
-$n.Icon = [System.Drawing.SystemIcons]::Information
-$n.BalloonTipTitle = '${safeTitle}'
-$n.BalloonTipText = '${safeMsg}'
-$n.Visible = $true
-$n.ShowBalloonTip(4000)
-Start-Sleep -Milliseconds 300
-$n.Dispose()
-`;
-          const encoded = Buffer.from(ps, 'utf16le').toString('base64');
-          await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], {
-            timeout: 8000,
-            windowsHide: true
-          });
-        } else if (process.platform === 'darwin') {
-          const safeTitle = title.replace(/"/g, '\\"');
-          const safeMsg = message.replace(/"/g, '\\"');
-          await execFileAsync('osascript', ['-e', `display notification "${safeMsg}" with title "${safeTitle}"`], {
-            timeout: 5000
-          });
-        } else {
-          await execFileAsync('notify-send', [title, message], { timeout: 5000 });
-        }
-        return { success: true, title, message, summary: `Notification sent: "${title} — ${message}"` };
-      } catch (err: unknown) {
-        return { success: false, error: err instanceof Error ? err.message : String(err) };
+      const res = await sendOsNotification(title, message);
+      if (!res.sent) {
+        return { success: false, platform: res.platform, error: res.error || 'Failed to send desktop notification.' };
       }
+      return {
+        success: true,
+        platform: res.platform,
+        title,
+        message,
+        summary: `Notification sent: "${title} — ${message}"`
+      };
     }
   },
 
@@ -175,18 +150,33 @@ $n.Dispose()
     execute: async ({ query, limit = 15 }: Record<string, any>, context: SkillContext = {}) => {
       const skills = context.agent?.skills?.list?.() || [];
       const q = String(query || '').trim().toLowerCase();
+      const tokens = q.split(/[^a-z0-9_]+/).filter((t) => t.length >= 2);
       const loadedSet: Set<string> = (context.agent as any)?._loadedDeferredTools || new Set<string>();
-      const matches = skills
+      const scored = skills
         .filter((s: any) => s.type !== 'workflow')
-        .filter((s: any) => !q || String(s.name || '').toLowerCase().includes(q) || String(s.description || '').toLowerCase().includes(q))
+        .map((s: any) => {
+          const name = String(s.name || '').toLowerCase();
+          const desc = String(s.description || '').toLowerCase();
+          if (!q) return { s, score: 1 };
+          let score = 0;
+          if (name.includes(q)) score += 10;
+          if (desc.includes(q)) score += 5;
+          for (const tok of tokens) {
+            if (name.includes(tok)) score += 3;
+            if (desc.includes(tok)) score += 1;
+          }
+          return { s, score };
+        })
+        .filter((item: { score: number }) => item.score > 0)
+        .sort((a: { score: number }, b: { score: number }) => b.score - a.score)
         .slice(0, Math.max(1, Number(limit) || 15))
-        .map((s: any) => ({
+        .map(({ s }: { s: any }) => ({
           name: s.name,
           description: String(s.description || '').slice(0, 160),
           source: s.source || 'builtin',
           loaded: loadedSet.has(s.name)
         }));
-      return { success: true, query: q, count: matches.length, tools: matches };
+      return { success: true, query: q, count: scored.length, tools: scored };
     }
   },
 

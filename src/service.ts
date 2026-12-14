@@ -211,6 +211,11 @@ export function installService(options: ServiceOptions & { dryRun?: boolean } = 
     execFileSync('schtasks', ['/Create', '/F', '/SC', 'ONLOGON', '/TN', spec.serviceName, '/TR', `cmd.exe /c "${spec.definitionPath}"`], {
       stdio: 'inherit'
     });
+    try {
+      execFileSync('schtasks', ['/Run', '/TN', spec.serviceName], { stdio: 'ignore' });
+    } catch {
+      // Task is registered for ONLOGON even if immediate run is skipped
+    }
   }
 
   return { installed: true, dryRun: false, spec };
@@ -267,4 +272,61 @@ export function getServiceStatus(options: ServiceOptions = {}) {
     definitionPath: spec.definitionPath,
     rawStatus
   };
+}
+
+export function getServiceControlCommand(
+  action: 'start' | 'stop' | 'restart',
+  options: ServiceOptions = {}
+): { command: string; args: string[]; spec: ServiceSpec } {
+  const spec = getServiceSpec(options);
+  if (spec.manager === 'systemd-user') {
+    return {
+      command: 'systemctl',
+      args: ['--user', action, `${spec.serviceName}.service`],
+      spec
+    };
+  }
+  if (spec.manager === 'launchd') {
+    if (action === 'stop') {
+      return { command: 'launchctl', args: ['stop', spec.serviceName], spec };
+    }
+    if (action === 'restart') {
+      return { command: 'launchctl', args: ['kickstart', '-k', `gui/${process.getuid?.() ?? 501}/${spec.serviceName}`], spec };
+    }
+    return { command: 'launchctl', args: ['start', spec.serviceName], spec };
+  }
+  // Windows Task Scheduler (schtasks)
+  if (action === 'stop') {
+    return { command: 'schtasks', args: ['/End', '/TN', spec.serviceName], spec };
+  }
+  return { command: 'schtasks', args: ['/Run', '/TN', spec.serviceName], spec };
+}
+
+export function startService(options: ServiceOptions & { dryRun?: boolean } = {}) {
+  const ctrl = getServiceControlCommand('start', options);
+  if (options.dryRun) return { started: false, dryRun: true, ...ctrl };
+  execFileSync(ctrl.command, ctrl.args, { stdio: 'inherit' });
+  return { started: true, dryRun: false, ...ctrl };
+}
+
+export function stopService(options: ServiceOptions & { dryRun?: boolean } = {}) {
+  const ctrl = getServiceControlCommand('stop', options);
+  if (options.dryRun) return { stopped: false, dryRun: true, ...ctrl };
+  execFileSync(ctrl.command, ctrl.args, { stdio: 'inherit' });
+  return { stopped: true, dryRun: false, ...ctrl };
+}
+
+export function restartService(options: ServiceOptions & { dryRun?: boolean } = {}) {
+  const spec = getServiceSpec(options);
+  if (options.dryRun) {
+    return { restarted: false, dryRun: true, ...getServiceControlCommand('restart', options) };
+  }
+  if (spec.manager === 'schtasks') {
+    try { execFileSync('schtasks', ['/End', '/TN', spec.serviceName], { stdio: 'ignore' }); } catch {}
+    execFileSync('schtasks', ['/Run', '/TN', spec.serviceName], { stdio: 'inherit' });
+    return { restarted: true, dryRun: false, command: 'schtasks', args: ['/Run', '/TN', spec.serviceName], spec };
+  }
+  const ctrl = getServiceControlCommand('restart', options);
+  execFileSync(ctrl.command, ctrl.args, { stdio: 'inherit' });
+  return { restarted: true, dryRun: false, ...ctrl };
 }

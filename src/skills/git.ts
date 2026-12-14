@@ -41,8 +41,12 @@ export const gitSkills: SkillDefinition[] = [
       if (!git.isGitRepo()) {
         return { success: false, error: 'Workspace is not a git repository' };
       }
-      const diff = git.getDiff(baseRef);
-      return { success: true, diff, empty: diff.length === 0 };
+      try {
+        const diff = git.getDiff(baseRef);
+        return { success: true, diff, empty: diff.length === 0 };
+      } catch (err: any) {
+        return { success: false, error: err?.message || String(err) };
+      }
     }
   },
   {
@@ -56,13 +60,21 @@ export const gitSkills: SkillDefinition[] = [
       required: ['branchName']
     },
     execute: async ({ branchName }, context: SkillContext = {}) => {
+      const cleanName = String(branchName || '').trim();
+      if (!cleanName || cleanName.startsWith('-') || /\s|\.\.|[~^:?*[\\]/.test(cleanName)) {
+        return { success: false, error: `Invalid git branch name: '${cleanName}'` };
+      }
       const ws = context.config?.workspaceDir || context.agent?.config?.workspaceDir || process.cwd();
       const git = context.agent?.git || new OMGitManager(ws);
       if (!git.isGitRepo()) {
         return { success: false, error: 'Workspace is not a git repository' };
       }
-      const res = git.createBranch(branchName);
-      return { success: true, ...res };
+      try {
+        const res = git.createBranch(cleanName);
+        return { success: true, ...res };
+      } catch (err: any) {
+        return { success: false, error: err?.message || String(err) };
+      }
     }
   }
 ];

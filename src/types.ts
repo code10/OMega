@@ -455,6 +455,10 @@ export interface OMConfig {
   systemOne?: SystemOneConfig;
   selfHeal?: SelfHealConfig;
   execution?: ExecutionBackendConfig;
+  /** Tool profile for local/small models: 'auto' (lite for local/ollama/lmstudio), 'lite', or 'full'. */
+  localToolProfile?: 'auto' | 'lite' | 'full';
+  /** Optional extra tool names to include in the local lite core tool set. */
+  localCoreTools?: string[];
   daemon?: {
     autoStart?: boolean;
     triggers?: Array<Record<string, unknown>>;

@@ -323,12 +323,16 @@ export const shellSkills = [
             error: 'Shell execution requires human confirmation (security.requireConfirmationForShell is enabled, but no confirmation handler is attached).'
           };
         }
-        const approved = await confirmFn({ command: commandText, cwd });
+        const confirmInfo: Record<string, any> = { command: commandText, cwd, timedOut: false };
+        const approved = await confirmFn(confirmInfo);
         if (!approved) {
           return {
             success: false,
             confirmationRequired: true,
-            error: 'Shell command execution was denied by user confirmation.'
+            ...(confirmInfo.timedOut ? { timedOut: true } : {}),
+            error: confirmInfo.timedOut
+              ? 'Shell command execution timed out waiting for user approval (no response within 120s).'
+              : 'Shell command execution was denied by user confirmation.'
           };
         }
       }

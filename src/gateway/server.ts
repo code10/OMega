@@ -509,17 +509,39 @@ export async function startGateway(options: Record<string, any> = {}) {
       return;
     }
 
-    // 1b. GET /api/events (Real-time SSE stream for live provider & skills updates)
+    // 1b. GET /api/events (Real-time SSE stream for live provider, approvals & skills updates)
     if (pathname === '/api/events' && req.method === 'GET') {
+      req.socket?.setNoDelay?.(true);
       res.writeHead(200, {
         'Content-Type': 'text/event-stream',
-        'Cache-Control': 'no-cache',
-        Connection: 'keep-alive'
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive',
+        'X-Accel-Buffering': 'no'
       });
-      res.write('\n');
-      const sseClient = { res, ownerId: authUser?.id || 'local' };
+      res.flushHeaders?.();
+      res.write(': connected\n\n');
+      const ownerId = authUser?.id || 'local';
+      const sseClient = { res, ownerId };
       sseClients.add(sseClient);
+      // Replay any pending approvals immediately so reconnects never miss an active HITL prompt
+      for (const pendingPayload of approvals.getPending(isMultiUser ? ownerId : undefined)) {
+        try {
+          res.write(`event: approval_required\ndata: ${JSON.stringify(pendingPayload)}\n\n`);
+        } catch (_) {}
+      }
+      const eventsHeartbeat = setInterval(() => {
+        if (!res.writableEnded) {
+          try {
+            res.write(': keep-alive\n\n');
+          } catch (_) {
+            clearInterval(eventsHeartbeat);
+            sseClients.delete(sseClient);
+          }
+        }
+      }, 15000);
+      eventsHeartbeat.unref?.();
       req.on('close', () => {
+        clearInterval(eventsHeartbeat);
         sseClients.delete(sseClient);
       });
       return;
@@ -644,6 +666,11 @@ export async function startGateway(options: Record<string, any> = {}) {
         const onToolEnd = (d: any) => sendEvent('tool_end', d);
         const onRetry = (d: any) => sendEvent('retry', d);
         const onFallback = (d: any) => sendEvent('fallback', d);
+        const streamOwnerId = authUser?.id || 'local';
+        const removeApprovalListener = approvals.addListener((evName, evPayload, evOwnerId) => {
+          if (isMultiUser && evOwnerId && evOwnerId !== streamOwnerId) return;
+          sendEvent(evName, evPayload);
+        });
 
         sessionAgent.on('step_start', onStepStart);
         sessionAgent.on('status', onStatus);
@@ -659,6 +686,7 @@ export async function startGateway(options: Record<string, any> = {}) {
 
         const cleanup = () => {
           clearInterval(heartbeatTimer);
+          removeApprovalListener();
           sessionAgent.off('step_start', onStepStart);
           sessionAgent.off('status', onStatus);
           sessionAgent.off('thought', onThought);

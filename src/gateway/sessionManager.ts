@@ -83,6 +83,16 @@ export class SessionManager {
     isolated.skills = this.defaultAgent.skills;
     isolated.router = this.defaultAgent.router;
     isolated.config.security = this.defaultAgent.config.security;
+    // Forward per-session activity events to the default agent so Live Activity SSE + GET /api/activity capture all sessions
+    isolated.on('activity', (entry: any) => {
+      if (Array.isArray(this.defaultAgent.activityLog)) {
+        this.defaultAgent.activityLog.push(entry);
+        if (this.defaultAgent.activityLog.length > 200) {
+          this.defaultAgent.activityLog.shift();
+        }
+      }
+      this.defaultAgent.emit('activity', entry);
+    });
     try {
       const resumed = isolated.resumeSession(resolvedId);
       if (resumed?.provider && resumed.provider !== 'unknown') {

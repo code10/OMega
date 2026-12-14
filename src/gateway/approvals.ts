@@ -99,6 +99,7 @@ export class ApprovalManager {
   onAlwaysAllow?: (tool: string, rule?: { commandPrefix?: string }) => void;
   getCommandRules?: () => CommandRulesConfig;
   audit?: OMAuditLedger;
+  private listeners: Set<(eventName: string, data: any, ownerId: string) => void>;
 
   constructor(
     broadcastSSE: (eventName: string, data: any, ownerId?: string) => void,
@@ -113,6 +114,33 @@ export class ApprovalManager {
     this.onAlwaysAllow = onAlwaysAllow;
     this.getCommandRules = getCommandRules;
     this.audit = audit;
+    this.listeners = new Set();
+  }
+
+  addListener(fn: (eventName: string, data: any, ownerId: string) => void): () => void {
+    this.listeners.add(fn);
+    return () => {
+      this.listeners.delete(fn);
+    };
+  }
+
+  private _emit(eventName: string, data: any, ownerId: string): void {
+    this.broadcastSSE(eventName, data, ownerId);
+    for (const fn of this.listeners) {
+      try {
+        fn(eventName, data, ownerId);
+      } catch (_) {}
+    }
+  }
+
+  getPending(ownerId?: string): any[] {
+    const list: any[] = [];
+    for (const entry of this.pending.values()) {
+      if (!ownerId || entry.ownerId === ownerId) {
+        list.push(entry.payload);
+      }
+    }
+    return list;
   }
 
   private _getOwnerTools(ownerId: string): Set<string> {
@@ -160,6 +188,7 @@ export class ApprovalManager {
       }
 
       const id = `appr_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      const timeoutMs = 120000;
       const payload = {
         id,
         ownerId,
@@ -167,11 +196,14 @@ export class ApprovalManager {
         args: info.args || null,
         command: commandText || null,
         suggestedPrefix: toolName === 'exec_command' && commandText ? extractCommandPrefix(commandText) : null,
+        timeoutMs,
+        expiresAt: new Date(Date.now() + timeoutMs).toISOString(),
         timestamp: new Date().toISOString()
       };
       return new Promise((resolve) => {
         const timer = setTimeout(() => {
           this.pending.delete(id);
+          info.timedOut = true;
           try {
             this.audit?.recordApproval({
               requestId: id,
@@ -182,8 +214,9 @@ export class ApprovalManager {
               ownerId
             });
           } catch (_) {}
+          this._emit('approval_resolved', { id, approved: false, reason: 'timeout' }, ownerId);
           resolve(false);
-        }, 120000);
+        }, timeoutMs);
         timer.unref?.();
         this.pending.set(id, {
           ownerId,
@@ -194,7 +227,7 @@ export class ApprovalManager {
             resolve(Boolean(approved));
           }
         });
-        this.broadcastSSE('approval_required', payload, ownerId);
+        this._emit('approval_required', payload, ownerId);
       });
     };
   }
@@ -246,7 +279,7 @@ export class ApprovalManager {
         ownerId: entry.ownerId
       });
     } catch (_) {}
-    this.broadcastSSE('approval_resolved', { id, approved, scope, commandPrefix: commandPrefix || undefined }, entry.ownerId);
+    this._emit('approval_resolved', { id, approved, scope, commandPrefix: commandPrefix || undefined }, entry.ownerId);
     sendJson(res, 200, { success: true, id, approved, scope, commandPrefix: commandPrefix || undefined });
   }
 }

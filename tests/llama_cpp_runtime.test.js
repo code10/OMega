@@ -101,6 +101,7 @@ test('parseExpectedSha256 and verifyFileSha256 validate release checksums accura
 test('resolveDefaultCtxSize scales with hardware and trimMessagesToTokenBudget preserves system + latest turn', () => {
   assert.equal(resolveDefaultCtxSize({ hasGpu: true, maxGpuVramGb: 24, totalRamGb: 32 }), 32768);
   assert.equal(resolveDefaultCtxSize({ hasGpu: true, maxGpuVramGb: 4, totalRamGb: 16 }), 16384);
+  assert.equal(resolveDefaultCtxSize({ hasGpu: false, maxGpuVramGb: 0, totalRamGb: 15.9 }), 16384);
   assert.equal(resolveDefaultCtxSize({ hasGpu: false, maxGpuVramGb: 0, totalRamGb: 8 }), 8192);
 
   const longText = 'word '.repeat(600);
@@ -114,6 +115,19 @@ test('resolveDefaultCtxSize scales with hardware and trimMessagesToTokenBudget p
   assert.equal(trimmed[0].role, 'system');
   assert.equal(trimmed[trimmed.length - 1].content, 'Latest short question?');
   assert.ok(trimmed.length < msgs.length);
+
+  // Also handles 2-message first turns when system prompt alone exceeds budget
+  const hugeSystem = 'instruction '.repeat(4000);
+  const twoTurn = [
+    { role: 'system', content: hugeSystem },
+    { role: 'user', content: 'what is the day today?' }
+  ];
+  const trimmedTwo = trimMessagesToTokenBudget(twoTurn, 500);
+  assert.equal(trimmedTwo.length, 2);
+  assert.equal(trimmedTwo[0].role, 'system');
+  assert.ok(trimmedTwo[0].content.length < hugeSystem.length);
+  assert.ok(trimmedTwo[0].content.includes('[truncated to fit local context window]'));
+  assert.equal(trimmedTwo[1].content, 'what is the day today?');
 });
 
 test('parseLocalToolCalls parses both JSON and XML (<function=...><parameter=...>) tool calls', () => {

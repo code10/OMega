@@ -43,6 +43,40 @@ import type {
 
 const log = createLogger('OMAgent');
 
+/**
+ * Compact core tool set exposed by default to local/small models (local, ollama, lmstudio)
+ * so turn-1 prompts stay fast and within 8K–16K context windows. All other registered skills
+ * remain dynamically discoverable via `search_tools` + `load_tool`.
+ */
+export const LOCAL_LITE_CORE_TOOLS = new Set<string>([
+  'read_file',
+  'write_file',
+  'patch_file',
+  'list_dir',
+  'search_files',
+  'exec_command',
+  'search_web',
+  'fetch_page',
+  'get_current_time',
+  'draft_email',
+  'open_url_or_file',
+  'notify_user',
+  'save_memory',
+  'search_memory',
+  'search_tools',
+  'load_tool'
+]);
+
+const LOCAL_PROVIDERS = new Set(['local', 'ollama', 'lmstudio']);
+
+export function isLocalLiteProfileActive(config: Record<string, any> | undefined, providerName?: string): boolean {
+  const mode = String(config?.localToolProfile || 'auto').trim().toLowerCase();
+  if (mode === 'full') return false;
+  if (mode === 'lite') return true;
+  const p = String(providerName || config?.provider || '').trim().toLowerCase();
+  return LOCAL_PROVIDERS.has(p);
+}
+
 const PROVIDER_ALIASES: Record<string, string> = {
   claude: 'anthropic',
   google: 'gemini',
@@ -517,19 +551,33 @@ export class OMAgent extends EventEmitter {
    */
   getFormattedTools(providerOverride?: string): any[] {
     const pName = OMAgent.normalizeProvider(providerOverride || this.provider.name || '');
-    const cacheKey = pName === 'anthropic' ? 'anthropic' : pName === 'gemini' ? 'gemini' : 'openai';
+    const formatKey = pName === 'anthropic' ? 'anthropic' : pName === 'gemini' ? 'gemini' : 'openai';
+    const useLiteProfile = isLocalLiteProfileActive(this.config, pName);
+    const cacheKey = `${formatKey}:${useLiteProfile ? 'lite' : 'full'}`;
     if (this._toolsCache.has(cacheKey)) {
       return this._toolsCache.get(cacheKey) || [];
     }
     let formatted;
-    if (cacheKey === 'anthropic') formatted = this.skills.toAnthropicTools();
-    else if (cacheKey === 'gemini') formatted = this.skills.toGeminiTools();
+    if (formatKey === 'anthropic') formatted = this.skills.toAnthropicTools();
+    else if (formatKey === 'gemini') formatted = this.skills.toGeminiTools();
     else formatted = this.skills.toOpenAITools();
     if (Array.isArray(formatted)) {
       const deferMcp = (this.config as Record<string, any>).deferMcpTools === true;
       const deferredPatterns: string[] = Array.isArray((this.config as Record<string, any>).deferredToolPatterns)
         ? (this.config as Record<string, any>).deferredToolPatterns
         : [];
+      const extraLocalCore: string[] = Array.isArray((this.config as Record<string, any>).localCoreTools)
+        ? (this.config as Record<string, any>).localCoreTools
+        : [];
+      if (useLiteProfile) {
+        formatted = formatted.filter((t: any) => {
+          const name = String(t?.name || t?.function?.name || '');
+          if (this._loadedDeferredTools?.has(name)) return true;
+          if (LOCAL_LITE_CORE_TOOLS.has(name)) return true;
+          if (extraLocalCore.includes(name)) return true;
+          return false;
+        });
+      }
       if (deferMcp || deferredPatterns.length > 0) {
         formatted = formatted.filter((t: any) => {
           const name = String(t?.name || t?.function?.name || '');

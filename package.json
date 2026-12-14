@@ -51,6 +51,7 @@
     "setup:local": "node scripts/setup-local-python.mjs",
     "gateway": "node bin/om.js gateway",
     "test": "npm run build && node scripts/run-tests.mjs",
+    "eval": "npm run build && node scripts/run-evals.mjs",
     "test:coverage": "npm run build && node scripts/run-tests.mjs --coverage",
     "test:e2e": "npm run build && node tests/e2e_ui.test.mjs",
     "benchmark:local": "npm run build && node scripts/bench-local.mjs",

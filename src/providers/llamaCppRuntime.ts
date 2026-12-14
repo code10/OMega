@@ -294,43 +294,90 @@ export function resolveDefaultCtxSize(
   const vramGb = Number(hw?.maxGpuVramGb || 0);
   const ramGb = Number(hw?.totalRamGb || 0);
   if (hw?.hasGpu && vramGb >= 12) return 32768;
-  if ((hw?.hasGpu && vramGb >= 4) || ramGb >= 16) return 16384;
+  // 16 GB RAM systems commonly report 15.5–15.9 GB usable RAM after BIOS/hardware reservation.
+  if ((hw?.hasGpu && vramGb >= 4) || ramGb >= 15) return 16384;
   return 8192;
+}
+
+export function estimateMessageTokens(m: { content: string | Array<Record<string, any>> }): number {
+  if (typeof m.content === 'string') return Math.ceil(m.content.length / 3.5) + 8;
+  if (Array.isArray(m.content)) {
+    return m.content.reduce((sum, part) => {
+      if (part?.type === 'text' && typeof part.text === 'string') return sum + Math.ceil(part.text.length / 3.5);
+      if (part?.type === 'image_url') return sum + 512;
+      return sum + 32;
+    }, 8);
+  }
+  return 16;
+}
+
+export function estimateMessagesTokens(
+  messages: Array<{ role: string; content: string | Array<Record<string, any>> }>
+): number {
+  return messages.reduce((sum, m) => sum + estimateMessageTokens(m), 0);
+}
+
+function truncateStringToTokenBudget(text: string, tokenBudget: number): string {
+  const maxChars = Math.max(64, Math.floor(tokenBudget * 3.2));
+  if (text.length <= maxChars) return text;
+  const suffix = '\n...[truncated to fit local context window]';
+  const keep = Math.max(32, maxChars - suffix.length);
+  return `${text.slice(0, keep)}${suffix}`;
 }
 
 /**
  * Trim oldest non-system turns to fit within a target token budget while preserving
- * the system prompt and the latest user turn.
+ * the system prompt and the latest user turn. If system + latest alone still exceed
+ * the budget (e.g. first turn with a large system prompt), truncates oversized system
+ * content first, then latest user content as a last resort.
  */
 export function trimMessagesToTokenBudget(
   messages: Array<{ role: string; content: string | Array<Record<string, any>> }>,
   maxPromptTokens: number
 ): Array<{ role: string; content: string | Array<Record<string, any>> }> {
-  if (messages.length <= 2) return messages;
-  const estimateMsgTokens = (m: { content: string | Array<Record<string, any>> }): number => {
-    if (typeof m.content === 'string') return Math.ceil(m.content.length / 3.5) + 8;
-    if (Array.isArray(m.content)) {
-      return m.content.reduce((sum, part) => {
-        if (part?.type === 'text' && typeof part.text === 'string') return sum + Math.ceil(part.text.length / 3.5);
-        if (part?.type === 'image_url') return sum + 512;
-        return sum + 32;
-      }, 8);
-    }
-    return 16;
-  };
+  if (messages.length === 0) return messages;
+  const budget = Math.max(128, Math.floor(maxPromptTokens));
 
-  const sys = messages.filter((m) => m.role === 'system');
+  const sys = messages.filter((m) => m.role === 'system').map((m) => ({ ...m }));
   const rest = messages.filter((m) => m.role !== 'system');
-  if (rest.length <= 1) return messages;
+  if (rest.length === 0) {
+    const perSys = Math.max(64, Math.floor(budget / sys.length));
+    return sys.map((m) =>
+      typeof m.content === 'string' && estimateMessageTokens(m) > perSys
+        ? { ...m, content: truncateStringToTokenBudget(m.content, perSys) }
+        : m
+    );
+  }
 
-  const latest = rest[rest.length - 1];
+  let latest = { ...rest[rest.length - 1] };
   const history = rest.slice(0, -1);
-  let used = [...sys, latest].reduce((s, m) => s + estimateMsgTokens(m), 0);
-  const kept: typeof rest = [];
+  let used = [...sys, latest].reduce((s, m) => s + estimateMessageTokens(m), 0);
 
+  if (used > budget) {
+    // Drop all prior history and trim oversized system prompt(s) first so the latest user turn stays intact
+    const latestCost = estimateMessageTokens(latest);
+    const sysBudget = Math.max(64, budget - Math.min(latestCost, Math.floor(budget * 0.5)));
+    if (sys.length > 0) {
+      const perSys = Math.max(64, Math.floor(sysBudget / sys.length));
+      for (let i = 0; i < sys.length; i++) {
+        if (typeof sys[i].content === 'string' && estimateMessageTokens(sys[i]) > perSys) {
+          sys[i] = { ...sys[i], content: truncateStringToTokenBudget(sys[i].content as string, perSys) };
+        }
+      }
+    }
+    const afterSys = [...sys, latest].reduce((s, m) => s + estimateMessageTokens(m), 0);
+    if (afterSys > budget && typeof latest.content === 'string') {
+      const sysUsed = sys.reduce((s, m) => s + estimateMessageTokens(m), 0);
+      const latestBudget = Math.max(64, budget - sysUsed);
+      latest = { ...latest, content: truncateStringToTokenBudget(latest.content, latestBudget) };
+    }
+    return [...sys, latest];
+  }
+
+  const kept: typeof rest = [];
   for (let i = history.length - 1; i >= 0; i--) {
-    const cost = estimateMsgTokens(history[i]);
-    if (used + cost > maxPromptTokens) break;
+    const cost = estimateMessageTokens(history[i]);
+    if (used + cost > budget) break;
     kept.unshift(history[i]);
     used += cost;
   }
@@ -571,6 +618,7 @@ export class LlamaCppRuntimeManager {
   private activeGgufPath = '';
   private activeMmprojPath: string | null = null;
   private activePort = 0;
+  private activeCtxSize = 0;
   private jinjaEnabled = false;
   private startPromise: Promise<number> | null = null;
   private installPromise: Promise<string> | null = null;
@@ -729,6 +777,7 @@ export class LlamaCppRuntimeManager {
     this.activeGgufPath = ggufPath;
     this.activeMmprojPath = mmprojPath;
     this.activePort = port;
+    this.activeCtxSize = ctxSize;
     this.jinjaEnabled = enableJinja;
 
     proc.stderr?.on('data', (chunk: Buffer) => {
@@ -739,6 +788,7 @@ export class LlamaCppRuntimeManager {
       if (this.proc === proc) {
         this.proc = null;
         this.activePort = 0;
+        this.activeCtxSize = 0;
         this.startPromise = null;
       }
     });
@@ -857,37 +907,72 @@ export class LlamaCppRuntimeManager {
       });
 
     let activeMessages = params.messages;
-    let useGrammarTools = formattedTools.length > 0;
+    const effectiveCtxSize = this.activeCtxSize || resolveDefaultCtxSize(hw);
+    const maxPromptBudget = Math.max(
+      512,
+      effectiveCtxSize - Math.min(maxTokens, Math.floor(effectiveCtxSize * 0.25))
+    );
+    const estimatedMsgTokens = estimateMessagesTokens(activeMessages);
+    const estimatedToolsTokens =
+      formattedTools.length > 0 ? Math.ceil(JSON.stringify(formattedTools).length / 3.2) : 0;
+
+    // Avoid blowing llama-server's context window with full JSON schemas when tools + prompt
+    // won't fit; LocalDirectProvider already provides compact <tool_call> prompt instructions.
+    let useGrammarTools =
+      formattedTools.length > 0 && estimatedMsgTokens + estimatedToolsTokens <= maxPromptBudget;
+    if (estimatedMsgTokens > maxPromptBudget) {
+      activeMessages = trimMessagesToTokenBudget(activeMessages, Math.max(512, Math.floor(maxPromptBudget * 0.9)));
+    }
+
     let res = await sendRequest(activeMessages, useGrammarTools);
 
     if (!res.ok) {
-      const errText = await res.text().catch(() => '');
-      // If the model's GGUF template does not support Jinja grammar tool calling, fall back cleanly to prompt-based tools
-      if (useGrammarTools && (res.status === 400 || res.status === 500) && !errText.includes('exceed_context_size_error')) {
-        useGrammarTools = false;
-        res = await sendRequest(activeMessages, false);
-      } else if (res.status === 400 && errText.includes('exceed_context_size_error') && activeMessages.length > 2) {
-        let nCtx = resolveDefaultCtxSize(hw);
+      let errText = await res.text().catch(() => '');
+      const isExceedCtx = (status: number, body: string) =>
+        status === 400 && body.includes('exceed_context_size_error');
+      const parseServerCtx = (body: string): number => {
         try {
-          const parsedErr = JSON.parse(errText);
+          const parsedErr = JSON.parse(body);
           if (typeof parsedErr?.error?.n_ctx === 'number' && parsedErr.error.n_ctx > 512) {
-            nCtx = parsedErr.error.n_ctx;
+            return parsedErr.error.n_ctx;
           }
         } catch {}
+        return effectiveCtxSize;
+      };
+
+      if (isExceedCtx(res.status, errText)) {
+        const nCtx = parseServerCtx(errText);
+        this.activeCtxSize = nCtx;
         const safeBudget = Math.max(512, Math.floor(nCtx * 0.7));
-        activeMessages = trimMessagesToTokenBudget(activeMessages, safeBudget);
-        params.onStatus?.('Compacting conversation context to fit local window...');
-        res = await sendRequest(activeMessages, useGrammarTools);
-        if (!res.ok) {
-          const retryErr = await res.text().catch(() => '');
-          throw new Error(`llama-server request failed (HTTP ${res.status}): ${retryErr.slice(0, 300)}`);
+        if (useGrammarTools) {
+          useGrammarTools = false;
+          activeMessages = trimMessagesToTokenBudget(activeMessages, safeBudget);
+          params.onStatus?.('Compacting local context and switching to compact tool mode...');
+          res = await sendRequest(activeMessages, false);
+          if (!res.ok) {
+            errText = await res.text().catch(() => '');
+          }
         }
-      } else {
-        throw new Error(`llama-server request failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
+        if (!res.ok && isExceedCtx(res.status, errText)) {
+          const tighterBudget = Math.max(512, Math.floor(nCtx * 0.55));
+          activeMessages = trimMessagesToTokenBudget(activeMessages, tighterBudget);
+          params.onStatus?.('Compacting conversation context to fit local window...');
+          res = await sendRequest(activeMessages, false);
+          if (!res.ok) {
+            errText = await res.text().catch(() => '');
+          }
+        }
+      } else if (useGrammarTools && (res.status === 400 || res.status === 500)) {
+        // If the model's GGUF template does not support Jinja grammar tool calling, fall back cleanly to prompt-based tools
+        useGrammarTools = false;
+        res = await sendRequest(activeMessages, false);
+        if (!res.ok) {
+          errText = await res.text().catch(() => '');
+        }
       }
+
       if (!res.ok) {
-        const retryErr = await res.text().catch(() => '');
-        throw new Error(`llama-server request failed (HTTP ${res.status}): ${retryErr.slice(0, 300)}`);
+        throw new Error(`llama-server request failed (HTTP ${res.status}): ${errText.slice(0, 300)}`);
       }
     }
 
@@ -982,6 +1067,7 @@ export class LlamaCppRuntimeManager {
     this.activeGgufPath = '';
     this.activeMmprojPath = null;
     this.activePort = 0;
+    this.activeCtxSize = 0;
     this.startPromise = null;
   }
 }

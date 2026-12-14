@@ -140,6 +140,7 @@ export async function executeAgentRun(
   const maxVerificationRetries = Math.max(0, Number(verificationCfg.maxRetries ?? 2));
   const verificationTimeoutMs = Math.max(5000, Number(verificationCfg.timeoutMs ?? 120000));
   let verificationAttempts = 0;
+  let intentNudgeCount = 0;
   let lastVerificationSummary: { passed: boolean; attempts: number; results: Array<{ command: string; exitCode: number; output: string }> } | null = null;
 
   let activeTools = agent.getFormattedTools();
@@ -582,6 +583,30 @@ export async function executeAgentRun(
             });
             continue;
           }
+        }
+
+        // Rescue small/local models that narrate an intended next tool action ("Let me search...")
+        // without actually emitting a tool call, capping at 1 nudge per run to prevent loops.
+        const looksLikeUnfulfilledIntent =
+          intentNudgeCount < 1 &&
+          activeTools.length > 0 &&
+          cleanThought.length > 0 &&
+          cleanThought.length < 320 &&
+          /\b(?:let me|let's|i(?:'ll| will) (?:now )?)(?:search|check|look up|open|run|read|inspect|try|query|fetch|find)\b/i.test(cleanThought);
+        if (looksLikeUnfulfilledIntent && (!maxSteps || currentStep < maxSteps)) {
+          intentNudgeCount++;
+          agent.history.push({
+            role: 'assistant',
+            content: cleanThought,
+            provider: activeTurnProvider,
+            model: activeTurnModel,
+            timestamp: new Date().toISOString()
+          });
+          agent.history.push({
+            role: 'user',
+            content: '[Continue] You stated a next action without calling a tool. Either emit the tool call now, or give your direct final answer to the user.'
+          });
+          continue;
         }
 
         finalAnswer = cleanThought || '(Agent completed task with no verbal output)';

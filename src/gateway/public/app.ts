@@ -485,7 +485,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  const { connectLiveEvents } = initLiveEvents({
+  const { connectLiveEvents, showApprovalPrompt, dismissApprovalPrompt } = initLiveEvents({
     getGatewayToken,
     getActiveTab: () => activeTab,
     applyStatusToUI,
@@ -1257,6 +1257,14 @@ document.addEventListener('DOMContentLoaded', () => {
             payload = JSON.parse(rawData);
           } catch (_) {
             payload = rawData;
+          }
+          if (eventName === 'approval_required') {
+            showApprovalPrompt(payload);
+            return;
+          }
+          if (eventName === 'approval_resolved') {
+            if (payload?.id) dismissApprovalPrompt(payload.id);
+            return;
           }
           handleAgentEvent(eventName, payload, bubble, runningBadge, streamState);
           if (eventName === 'done' && payload?.contextUsage && getCurrentSessionId() === activeSessionId) {

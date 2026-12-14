@@ -209,70 +209,211 @@ export const webSkills: SkillDefinition[] = [
       required: ['query']
     },
     execute: async ({ query, maxResults = 5 }) => {
+      const q = String(query || '').trim();
+      if (!q) {
+        return { success: false, query: '', error: 'Search query must be a non-empty string.' };
+      }
+      const limit = Math.min(Math.max(1, Number(maxResults) || 5), 20);
+      const decodeHtml = (s: string) =>
+        String(s || '')
+          .replace(/<[^>]+>/g, '')
+          .replace(/&amp;/g, '&')
+          .replace(/&quot;/g, '"')
+          .replace(/&#x27;|&#39;/g, "'")
+          .replace(/&lt;/g, '<')
+          .replace(/&gt;/g, '>')
+          .replace(/&nbsp;/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+
       try {
-        const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
-        const res = await fetch(ddgUrl, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) OM-Agent/1.0'
-          },
-          signal: AbortSignal.timeout(12000)
-        });
-
-        if (res.ok) {
-          const html = await res.text();
-          const results = [];
-          const regex = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?<a[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/a>/gi;
-          let match;
-          while ((match = regex.exec(html)) !== null && results.length < maxResults) {
-            let link = match[1];
-            const uddgMatch = link.match(/[?&]uddg=([^&]+)/);
-            if (uddgMatch) {
-              link = decodeURIComponent(uddgMatch[1]);
-            }
-            const title = match[2].replace(/<[^>]+>/g, '').trim();
-            const snippet = match[3].replace(/<[^>]+>/g, '').trim();
-            if (title && link) {
-              results.push({ title, url: link, snippet });
-            }
-          }
-
-          if (results.length > 0) {
-            return {
-              success: true,
-              query,
-              count: results.length,
-              results
-            };
+        // 1. Official Search APIs when configured (Tavily, Brave, Serper, SearXNG)
+        const tavilyKey = process.env.TAVILY_API_KEY?.trim();
+        if (tavilyKey) {
+          const res = await fetch('https://api.tavily.com/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ api_key: tavilyKey, query: q, max_results: limit }),
+            signal: AbortSignal.timeout(12000)
+          });
+          if (res.ok) {
+            const data: any = await res.json();
+            const results = (data?.results || []).slice(0, limit).map((r: any) => ({
+              title: String(r.title || ''),
+              url: String(r.url || ''),
+              snippet: String(r.content || '').slice(0, 400)
+            }));
+            if (results.length > 0) return { success: true, provider: 'tavily', query: q, count: results.length, results };
           }
         }
 
-        // Fallback to Wikipedia OpenSearch API
-        const wikiUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(query)}&limit=${maxResults}&namespace=0&format=json`;
-        const wikiRes = await fetch(wikiUrl, {
-          headers: { 'User-Agent': 'OM-Agent/1.0' },
+        const braveKey = process.env.BRAVE_API_KEY?.trim();
+        if (braveKey) {
+          const res = await fetch(`https://api.search.brave.com/res/v1/web/search?q=${encodeURIComponent(q)}&count=${limit}`, {
+            headers: { Accept: 'application/json', 'X-Subscription-Token': braveKey },
+            signal: AbortSignal.timeout(12000)
+          });
+          if (res.ok) {
+            const data: any = await res.json();
+            const results = (data?.web?.results || []).slice(0, limit).map((r: any) => ({
+              title: String(r.title || ''),
+              url: String(r.url || ''),
+              snippet: decodeHtml(r.description || '').slice(0, 400)
+            }));
+            if (results.length > 0) return { success: true, provider: 'brave', query: q, count: results.length, results };
+          }
+        }
+
+        const serperKey = process.env.SERPER_API_KEY?.trim();
+        if (serperKey) {
+          const res = await fetch('https://google.serper.dev/search', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'X-API-KEY': serperKey },
+            body: JSON.stringify({ q, num: limit }),
+            signal: AbortSignal.timeout(12000)
+          });
+          if (res.ok) {
+            const data: any = await res.json();
+            const results = (data?.organic || []).slice(0, limit).map((r: any) => ({
+              title: String(r.title || ''),
+              url: String(r.link || ''),
+              snippet: String(r.snippet || '').slice(0, 400)
+            }));
+            if (results.length > 0) return { success: true, provider: 'serper', query: q, count: results.length, results };
+          }
+        }
+
+        const searxngUrl = process.env.SEARXNG_URL?.trim().replace(/\/+$/, '');
+        if (searxngUrl) {
+          const res = await fetch(`${searxngUrl}/search?q=${encodeURIComponent(q)}&format=json`, {
+            headers: { Accept: 'application/json' },
+            signal: AbortSignal.timeout(12000)
+          });
+          if (res.ok) {
+            const data: any = await res.json();
+            const results = (data?.results || []).slice(0, limit).map((r: any) => ({
+              title: String(r.title || ''),
+              url: String(r.url || ''),
+              snippet: decodeHtml(r.content || '').slice(0, 400)
+            }));
+            if (results.length > 0) return { success: true, provider: 'searxng', query: q, count: results.length, results };
+          }
+        }
+
+        // 2. Zero-config DuckDuckGo HTML (only accept HTTP 200 with parsed results)
+        const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(q)}`;
+        const ddgRes = await fetch(ddgUrl, {
+          headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) OM-Agent/1.0' },
           signal: AbortSignal.timeout(10000)
-        });
-        if (wikiRes.ok) {
-          const wikiData = await wikiRes.json();
-          const titles = wikiData[1] || [];
-          const snippets = wikiData[2] || [];
-          const urls = wikiData[3] || [];
-          const results = titles.map((t: string, i: number) => ({
-            title: t,
-            snippet: snippets[i] || '',
-            url: urls[i] || ''
-          }));
+        }).catch(() => null);
+
+        if (ddgRes && ddgRes.status === 200) {
+          const html = await ddgRes.text();
+          const results: Array<{ title: string; url: string; snippet: string }> = [];
+          const regex = /<a[^>]+class="result__a"[^>]+href="([^"]+)"[^>]*>([\s\S]*?)<\/a>[\s\S]*?<(?:a|div|span)[^>]+class="result__snippet"[^>]*>([\s\S]*?)<\/(?:a|div|span)>/gi;
+          let match;
+          while ((match = regex.exec(html)) !== null && results.length < limit) {
+            let link = match[1];
+            const uddgMatch = link.match(/[?&]uddg=([^&]+)/);
+            if (uddgMatch) link = decodeURIComponent(uddgMatch[1]);
+            const title = decodeHtml(match[2]);
+            const snippet = decodeHtml(match[3]);
+            if (title && link) results.push({ title, url: link, snippet });
+          }
+          if (results.length > 0) {
+            return { success: true, provider: 'duckduckgo', query: q, count: results.length, results };
+          }
+        }
+
+        // 3. Zero-config official JSON APIs fallback: DuckDuckGo Instant Answer + Wikipedia Full-Text + Hacker News Algolia
+        const combined: Array<{ title: string; url: string; snippet: string }> = [];
+        const seenUrls = new Set<string>();
+        const pushUnique = (item: { title: string; url: string; snippet: string }) => {
+          if (!item.title || !item.url || seenUrls.has(item.url)) return;
+          seenUrls.add(item.url);
+          combined.push(item);
+        };
+
+        const [ddgApiRes, wikiRes, hnRes] = await Promise.all([
+          fetch(`https://api.duckduckgo.com/?q=${encodeURIComponent(q)}&format=json&no_html=1&skip_disambig=1`, {
+            headers: { 'User-Agent': 'OMegaHarness/1.2' },
+            signal: AbortSignal.timeout(8000)
+          }).catch(() => null),
+          fetch(`https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(q)}&srlimit=${limit}&format=json`, {
+            headers: { 'User-Agent': 'OMegaHarness/1.2' },
+            signal: AbortSignal.timeout(8000)
+          }).catch(() => null),
+          fetch(`https://hn.algolia.com/api/v1/search?tags=story&hitsPerPage=${limit}&query=${encodeURIComponent(q)}`, {
+            headers: { 'User-Agent': 'OMegaHarness/1.2' },
+            signal: AbortSignal.timeout(8000)
+          }).catch(() => null)
+        ]);
+
+        if (ddgApiRes?.ok) {
+          const ddgData: any = await ddgApiRes.json().catch(() => null);
+          if (ddgData?.AbstractText && ddgData?.AbstractURL) {
+            pushUnique({
+              title: String(ddgData.Heading || q),
+              url: String(ddgData.AbstractURL),
+              snippet: String(ddgData.AbstractText).slice(0, 400)
+            });
+          }
+          for (const topic of ddgData?.RelatedTopics || []) {
+            if (topic?.Text && topic?.FirstURL) {
+              pushUnique({
+                title: String(topic.Text).split(' - ')[0].slice(0, 120),
+                url: String(topic.FirstURL),
+                snippet: String(topic.Text).slice(0, 300)
+              });
+            }
+          }
+        }
+
+        if (hnRes?.ok) {
+          const hnData: any = await hnRes.json().catch(() => null);
+          for (const hit of hnData?.hits || []) {
+            const title = String(hit?.title || '').trim();
+            const url = String(hit?.url || (hit?.objectID ? `https://news.ycombinator.com/item?id=${hit.objectID}` : ''));
+            const snippet = hit?.story_text
+              ? decodeHtml(hit.story_text).slice(0, 300)
+              : `Hacker News discussion (${hit?.points ?? 0} points, ${hit?.num_comments ?? 0} comments)`;
+            pushUnique({ title, url, snippet });
+          }
+        }
+
+        if (wikiRes?.ok) {
+          const wikiData: any = await wikiRes.json().catch(() => null);
+          for (const item of wikiData?.query?.search || []) {
+            const title = String(item?.title || '').trim();
+            if (!title) continue;
+            pushUnique({
+              title,
+              url: `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`,
+              snippet: decodeHtml(item?.snippet || '')
+            });
+          }
+        }
+
+        if (combined.length > 0) {
+          const results = combined.slice(0, limit);
           return {
             success: true,
-            query,
+            provider: 'fallback-json',
+            query: q,
             count: results.length,
             results
           };
         }
 
-        return { success: false, query, error: 'No results returned from search provider.' };
+        return {
+          success: false,
+          query: q,
+          count: 0,
+          results: [],
+          error: 'No search results returned. For full general web search, configure TAVILY_API_KEY, BRAVE_API_KEY, SERPER_API_KEY, or SEARXNG_URL in .env.'
+        };
       } catch (err: any) {
-        return { success: false, query, error: err.message };
+        return { success: false, query: q, error: err.message };
       }
     }
   },

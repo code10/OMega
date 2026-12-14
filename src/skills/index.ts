@@ -15,6 +15,7 @@ import { terminalSkills } from './terminal.js';
 import { desktopSkills } from './desktop.js';
 import { clipboardSkills } from './clipboard.js';
 import { documentSkills } from './documents.js';
+import { assistantSkills } from './assistant.js';
 import type { SkillContext, SkillDefinition, SkillResult, ToolParametersSchema } from '../types.js';
 import { getErrorMessage, getErrorStack } from '../utils/errors.js';
 
@@ -157,7 +158,8 @@ export class SkillRegistry {
       ...terminalSkills,
       ...(this.optionalSurfaces.desktop ? desktopSkills : []),
       ...clipboardSkills,
-      ...documentSkills
+      ...documentSkills,
+      ...assistantSkills
     ]) {
       this.register({ ...skill, source: 'builtin' }, 'builtin');
     }
