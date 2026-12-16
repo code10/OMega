@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { BaseProvider, normalizeProviderUsage } from './base.js';
 import { ModelService } from '../modelService.js';
 import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs, parseRateLimitHeaders, type RateLimitHeaderSnapshot } from '../utils/http.js';
+import { formatProviderError } from './spec.js';
 
 export class GeminiProvider extends BaseProvider {
   apiKey?: string;
@@ -100,7 +101,14 @@ export class GeminiProvider extends BaseProvider {
 
   async chat({ messages, tools, systemPrompt, dynamicContext, cachedContent, temperature = 0.2, effort, maxTokens, responseFormat, onToken, onToolCallReady, signal }: Record<string, any>): Promise<any> {
     if (!this.apiKey) {
-      throw new Error('GEMINI_API_KEY environment variable is required for Gemini provider');
+      throw new Error(
+        formatProviderError({
+          provider: 'gemini',
+          model: this.model,
+          apiKeyEnv: 'GEMINI_API_KEY',
+          code: 'MISSING_API_KEY'
+        })
+      );
     }
 
     const contents = [];
@@ -291,7 +299,16 @@ export class GeminiProvider extends BaseProvider {
       if (okRes.status === 503) {
         throw makeHttpError(`Model '${this.model}' is temporarily experiencing high demand (Google 503). Switch to active model with: /model gemini-3.5-flash`);
       }
-      throw makeHttpError(`Gemini API error (${this.model}) [${okRes.status}]: ${cleanMsg}`);
+      throw makeHttpError(
+        formatProviderError({
+          provider: 'gemini',
+          model: this.model,
+          status: okRes.status,
+          apiKeyEnv: 'GEMINI_API_KEY',
+          baseUrl: this.baseUrl,
+          rawMessage: cleanMsg
+        })
+      );
     }
 
     const rateLimit = parseRateLimitHeaders(okRes.headers);

@@ -1,6 +1,7 @@
 import { BaseProvider } from './base.js';
 import { ModelService } from '../modelService.js';
 import { fetchWithTimeout, parseRetryAfterMs } from '../utils/http.js';
+import { formatProviderError } from './spec.js';
 
 /**
  * Normalize an Ollama host / baseUrl into a clean root URL without trailing `/v1` or `/`.
@@ -294,22 +295,53 @@ export class OllamaProvider extends BaseProvider {
       headers.Authorization = `Bearer ${this.apiKey}`;
     }
 
-    const res = await fetchWithTimeout(
-      `${this.baseUrl}/api/chat`,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify(payload),
-        ...(signal ? { signal } : {})
-      },
-      this.timeoutMs,
-      Math.max(this.timeoutMs, 180000)
-    );
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        `${this.baseUrl}/api/chat`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify(payload),
+          ...(signal ? { signal } : {})
+        },
+        this.timeoutMs,
+        Math.max(this.timeoutMs, 180000)
+      );
+    } catch (fetchErr: any) {
+      if (fetchErr?.name === 'AbortError') throw fetchErr;
+      const err: Error & { status?: number } = new Error(
+        formatProviderError({
+          provider: 'ollama',
+          model: this.model,
+          baseUrl: this.baseUrl,
+          status: fetchErr?.name === 'TimeoutError' ? 408 : fetchErr?.status,
+          code: fetchErr?.cause?.code || fetchErr?.code,
+          rawMessage: fetchErr?.message
+        })
+      );
+      if (fetchErr?.name === 'TimeoutError' || fetchErr?.status === 408) {
+        err.name = 'TimeoutError';
+        err.status = 408;
+      }
+      throw err;
+    }
 
     if (!res.ok) {
       const errText = await res.text();
+      let cleanMsg = errText;
+      try {
+        const parsed = JSON.parse(errText);
+        if (parsed?.error) cleanMsg = String(parsed.error);
+      } catch (_) {}
       const err: Error & { status?: number; retryAfterMs?: number } = new Error(
-        `ollama API error [${res.status}]: ${errText}`
+        formatProviderError({
+          provider: 'ollama',
+          model: this.model,
+          status: res.status,
+          baseUrl: this.baseUrl,
+          rawMessage: cleanMsg
+        })
       );
       err.status = res.status;
       const retryAfterMs = parseRetryAfterMs(res.headers);

@@ -5,7 +5,16 @@ import path from 'node:path';
 import { loadConfig, persistActiveProvider } from './config.js';
 import { OMMemory } from './memory.js';
 import { SkillRegistry } from './skills/index.js';
-import { createProvider, ModelRouter } from './providers/index.js';
+import {
+  createProvider,
+  ModelRouter,
+  resolveProviderApiKeys,
+  PROVIDER_CATALOG,
+  parseModelSpec,
+  canonicalizeProviderName,
+  suggestClosestProvider,
+  formatProviderError
+} from './providers/index.js';
 import { ModelService } from './modelService.js';
 import { MCPManager } from './mcp/client.js';
 import { WorkspaceSnapshotManager } from './snapshot.js';
@@ -85,9 +94,12 @@ const PROVIDER_ALIASES: Record<string, string> = {
   moonshot: 'kimi',
   dashscope: 'qwen',
   zhipu: 'glm',
-  hf: 'huggingface'
+  hf: 'huggingface',
+  grok: 'xai',
+  'github-models': 'github',
+  custom: 'openai-compatible'
 };
-const SUPPORTED_PROVIDERS = new Set(['gemini', 'openai', 'anthropic', 'deepseek', 'kimi', 'qwen', 'glm', 'huggingface', 'openrouter', 'groq', 'cerebras', 'mistral', 'sambanova', 'github', 'github-models', 'openai-compatible', 'ollama', 'local', 'lmstudio', 'vllm', 'mock']);
+const SUPPORTED_PROVIDERS = new Set(Object.keys(PROVIDER_CATALOG));
 const MAX_TOOL_OUTPUT_CHARS = 48000;
 const DEFAULT_PER_TOOL_OUTPUT_LIMITS: Record<string, number> = {
   exec_command: 8000,
@@ -147,12 +159,60 @@ export class OMAgent extends EventEmitter {
   }
 
   static normalizeProvider(name?: string) {
-    const p = (name || '').toLowerCase().trim();
-    return PROVIDER_ALIASES[p] || p;
+    return canonicalizeProviderName(name) || PROVIDER_ALIASES[(name || '').toLowerCase().trim()] || (name || '').toLowerCase().trim();
   }
 
-  constructor(options: OMAgentOptions = {}) {
+  /**
+   * One-line helper to ask any model (e.g. `await OM.ask('openai/gpt-4o-mini', 'Explain Promises')`)
+   * with automatic init & cleanup and a standardized result.
+   */
+  static async ask(
+    modelSpecOrPrompt: string,
+    promptOrOptions?: string | (OMAgentOptions & AgentRunOptions),
+    maybeOptions: OMAgentOptions & AgentRunOptions = {}
+  ): Promise<AgentRunResult> {
+    let agentOpts: OMAgentOptions;
+    let prompt: string;
+    let runOpts: AgentRunOptions;
+    if (typeof promptOrOptions === 'string') {
+      const parsed = parseModelSpec(modelSpecOrPrompt);
+      agentOpts = { ...maybeOptions, provider: parsed.provider, model: parsed.model };
+      prompt = promptOrOptions;
+      runOpts = maybeOptions;
+    } else {
+      agentOpts = promptOrOptions || {};
+      prompt = modelSpecOrPrompt;
+      runOpts = promptOrOptions || {};
+    }
+    const agent = new OMAgent(agentOpts);
+    await agent.init();
+    try {
+      return await agent.run(prompt, runOpts);
+    } finally {
+      await agent.close();
+    }
+  }
+
+  constructor(optionsOrModel: OMAgentOptions | string = {}, extraOptions: OMAgentOptions = {}) {
     super();
+    const options: OMAgentOptions =
+      typeof optionsOrModel === 'string'
+        ? (() => {
+            const parsed = parseModelSpec(optionsOrModel);
+            return { ...extraOptions, provider: parsed.provider, model: parsed.model };
+          })()
+        : { ...optionsOrModel };
+
+    // Allow `{ model: 'anthropic/claude-sonnet-4-5' }` when `provider` is omitted or 'auto'
+    // (never override an explicit `provider` like `{ provider: 'openrouter', model: 'openai/gpt-4o-mini' }`).
+    if ((!options.provider || options.provider === 'auto') && typeof options.model === 'string' && options.model.trim()) {
+      const parsed = parseModelSpec(options.model);
+      if (parsed.provider && parsed.provider !== 'auto') {
+        options.provider = parsed.provider;
+        options.model = parsed.model;
+      }
+    }
+
     this.options = options;
     this.config = loadConfig(options);
     this.config.model = OMAgent.normalizeModel(this.config.model);
@@ -256,57 +316,70 @@ export class OMAgent extends EventEmitter {
    */
   checkProviderCredentials(providerName: string) {
     const pName = OMAgent.normalizeProvider(providerName);
-    const checks: Record<string, { key?: string; envVar: string; label: string }> = {
-      anthropic: { key: this.config.providers?.anthropic?.apiKey || process.env.ANTHROPIC_API_KEY, envVar: 'ANTHROPIC_API_KEY', label: 'Anthropic (Claude)' },
-      openai: { key: this.config.providers?.openai?.apiKey || process.env.OPENAI_API_KEY, envVar: 'OPENAI_API_KEY', label: 'OpenAI (GPT)' },
-      gemini: { key: this.config.providers?.gemini?.apiKey || process.env.GEMINI_API_KEY, envVar: 'GEMINI_API_KEY', label: 'Google' },
-      deepseek: { key: this.config.providers?.deepseek?.apiKey || process.env.DEEPSEEK_API_KEY, envVar: 'DEEPSEEK_API_KEY', label: 'DeepSeek' },
-      kimi: { key: this.config.providers?.kimi?.apiKey || process.env.KIMI_API_KEY || process.env.MOONSHOT_API_KEY, envVar: 'KIMI_API_KEY', label: 'Kimi (Moonshot)' },
-      qwen: { key: this.config.providers?.qwen?.apiKey || process.env.QWEN_API_KEY || process.env.DASHSCOPE_API_KEY, envVar: 'QWEN_API_KEY', label: 'Qwen (DashScope)' },
-      glm: { key: this.config.providers?.glm?.apiKey || process.env.GLM_API_KEY || process.env.ZHIPU_API_KEY, envVar: 'GLM_API_KEY', label: 'GLM (Zhipu)' },
-      huggingface: { key: this.config.providers?.huggingface?.apiKey || process.env.HF_TOKEN || process.env.HUGGINGFACE_API_KEY || process.env.HUGGINGFACEHUB_API_TOKEN, envVar: 'HF_TOKEN', label: 'Hugging Face Inference Router' },
-      openrouter: { key: this.config.providers?.openrouter?.apiKey || process.env.OPENROUTER_API_KEY, envVar: 'OPENROUTER_API_KEY', label: 'OpenRouter' }
-    };
-    const entry = checks[pName];
-    if (entry && !entry.key) {
-      return { ok: false, envVar: entry.envVar, label: entry.label };
+    const info = PROVIDER_CATALOG[pName];
+    if (!info || info.isLocal || !info.envVar || pName === 'openai-compatible') {
+      return { ok: true };
+    }
+    const keys = resolveProviderApiKeys(pName, this.config);
+    if (keys.length === 0) {
+      return { ok: false, envVar: info.envVar, label: info.displayName };
     }
     return { ok: true };
+  }
+
+  /**
+   * One-line model/provider switcher accepting either `"provider/model"` (e.g. `agent.useModel('mistral/mistral-small-latest')`)
+   * or a bare model ID (`agent.useModel('claude-sonnet-4-5')`). Returns `this` for chaining.
+   */
+  useModel(modelSpec: string, persist = false): this {
+    const parsed = parseModelSpec(modelSpec, this.config.provider);
+    this.setProvider(parsed.provider, parsed.model, persist);
+    return this;
   }
 
   /**
    * Switch the active LLM provider and/or model dynamically at runtime and persist it
    */
   setProvider(providerName: string, modelOverride?: string, persist = true) {
-    const pName = OMAgent.normalizeProvider(providerName);
+    let rawProvider = providerName;
+    let resolvedModelOverride = modelOverride;
+    if (!modelOverride && (providerName.includes('/') || /^hf:/i.test(providerName))) {
+      const parsed = parseModelSpec(providerName);
+      rawProvider = parsed.provider;
+      resolvedModelOverride = parsed.model;
+    }
+
+    const pName = OMAgent.normalizeProvider(rawProvider);
     if (!SUPPORTED_PROVIDERS.has(pName)) {
-      throw new Error(`Unknown provider '${providerName}'. Supported providers: ollama, local, huggingface (hf), openrouter, openai-compatible, gemini, openai (gpt), anthropic (claude), deepseek, kimi (moonshot), qwen (dashscope), glm (zhipu), lmstudio, vllm.`);
+      const suggestion = suggestClosestProvider(rawProvider);
+      const supported = Object.keys(PROVIDER_CATALOG).filter((k) => k !== 'mock').join(', ');
+      throw new Error(
+        `Unknown provider '${providerName}'.${suggestion ? ` Did you mean '${suggestion}'?` : ''} Supported providers: ${supported}.`
+      );
     }
 
     const credCheck = this.checkProviderCredentials(pName);
     if (!credCheck.ok) {
-      throw new Error(`Cannot switch to ${credCheck.label}${modelOverride ? ` (${modelOverride})` : ''}: ${credCheck.envVar} is not set in your .env file.`);
+      throw new Error(
+        formatProviderError({
+          provider: pName,
+          model: resolvedModelOverride,
+          apiKeyEnv: credCheck.envVar,
+          code: 'MISSING_API_KEY'
+        })
+      );
     }
 
-    const defaultModels: Record<string, string> = {
-      gemini: this.config.providers?.gemini?.model || 'gemini-3.5-flash',
-      openai: this.config.providers?.openai?.model || 'gpt-4o',
-      anthropic: this.config.providers?.anthropic?.model || 'claude-3-5-sonnet-20241022',
-      deepseek: this.config.providers?.deepseek?.model || 'deepseek-chat',
-      kimi: this.config.providers?.kimi?.model || 'kimi-k2-0711-preview',
-      qwen: this.config.providers?.qwen?.model || 'qwen-plus',
-      glm: this.config.providers?.glm?.model || 'glm-4.5-flash',
-      local: this.config.providers?.local?.model || 'auto',
-      ollama: process.env.OLLAMA_MODEL || this.config.providers?.ollama?.model || 'qwen3:8b',
-      openrouter: this.config.providers?.openrouter?.model || 'openrouter/free',
-      'openai-compatible': this.config.providers?.['openai-compatible']?.model || 'default',
-      lmstudio: process.env.LMSTUDIO_MODEL || this.config.providers?.lmstudio?.model || 'local-model',
-      vllm: process.env.VLLM_MODEL || this.config.providers?.vllm?.model || 'default',
-      mock: this.config.providers?.mock?.model || 'mock-turbo'
-    };
+    const catalogDefault = PROVIDER_CATALOG[pName]?.defaultModel;
+    const configuredModel =
+      (pName === 'ollama' ? process.env.OLLAMA_MODEL : undefined) ||
+      (pName === 'lmstudio' ? process.env.LMSTUDIO_MODEL : undefined) ||
+      (pName === 'vllm' ? process.env.VLLM_MODEL : undefined) ||
+      this.config.providers?.[pName]?.model ||
+      catalogDefault;
 
     this.config.provider = pName;
-    this.config.model = OMAgent.normalizeModel(modelOverride || defaultModels[pName] || this.config.model);
+    this.config.model = OMAgent.normalizeModel(resolvedModelOverride || configuredModel || this.config.model);
     // Clear any sticky session pin so an explicit mid-session model switch is strictly honored
     this.router?.clearSessionPin?.(this.sessionId);
     this.provider = createProvider({
@@ -877,9 +950,12 @@ export class OMAgent extends EventEmitter {
     };
   }
 
-  use(hookObj: AgentHook) {
-    if (hookObj && typeof hookObj === 'object') {
-      this.hooks.push(hookObj);
+  use(hookOrModelSpec: AgentHook | string, persist = false): this {
+    if (typeof hookOrModelSpec === 'string') {
+      return this.useModel(hookOrModelSpec, persist);
+    }
+    if (hookOrModelSpec && typeof hookOrModelSpec === 'object') {
+      this.hooks.push(hookOrModelSpec);
     }
     return this;
   }

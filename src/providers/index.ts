@@ -8,6 +8,15 @@ import { GeminiProvider } from './gemini.js';
 import { LocalDirectProvider } from './localDirect.js';
 import { OllamaProvider } from './ollama.js';
 import { ModelRouter } from './router.js';
+import {
+  PROVIDER_CATALOG,
+  parseModelSpec,
+  canonicalizeProviderName,
+  suggestClosestProvider,
+  formatProviderError,
+  listSupportedProviders,
+  inferProviderFromModel
+} from './spec.js';
 
 interface OpenAICompatSpec {
   canonical: string;
@@ -116,6 +125,55 @@ const OPENAI_COMPAT_PROVIDERS: Record<string, OpenAICompatSpec> = {
     defaultBaseUrl: 'https://api.mistral.ai/v1',
     apiKeyEnvs: ['MISTRAL_API_KEY'],
     baseUrlEnvs: ['MISTRAL_BASE_URL']
+  },
+  xai: {
+    canonical: 'xai',
+    defaultModel: 'grok-3-mini',
+    defaultBaseUrl: 'https://api.x.ai/v1',
+    apiKeyEnvs: ['XAI_API_KEY'],
+    baseUrlEnvs: ['XAI_BASE_URL']
+  },
+  grok: {
+    canonical: 'xai',
+    defaultModel: 'grok-3-mini',
+    defaultBaseUrl: 'https://api.x.ai/v1',
+    apiKeyEnvs: ['XAI_API_KEY'],
+    baseUrlEnvs: ['XAI_BASE_URL']
+  },
+  together: {
+    canonical: 'together',
+    defaultModel: 'meta-llama/Llama-3.3-70B-Instruct-Turbo',
+    defaultBaseUrl: 'https://api.together.xyz/v1',
+    apiKeyEnvs: ['TOGETHER_API_KEY'],
+    baseUrlEnvs: ['TOGETHER_BASE_URL']
+  },
+  fireworks: {
+    canonical: 'fireworks',
+    defaultModel: 'accounts/fireworks/models/llama-v3p3-70b-instruct',
+    defaultBaseUrl: 'https://api.fireworks.ai/inference/v1',
+    apiKeyEnvs: ['FIREWORKS_API_KEY'],
+    baseUrlEnvs: ['FIREWORKS_BASE_URL']
+  },
+  perplexity: {
+    canonical: 'perplexity',
+    defaultModel: 'sonar',
+    defaultBaseUrl: 'https://api.perplexity.ai',
+    apiKeyEnvs: ['PERPLEXITY_API_KEY'],
+    baseUrlEnvs: ['PERPLEXITY_BASE_URL']
+  },
+  cohere: {
+    canonical: 'cohere',
+    defaultModel: 'command-a-03-2025',
+    defaultBaseUrl: 'https://api.cohere.ai/compatibility/v1',
+    apiKeyEnvs: ['COHERE_API_KEY'],
+    baseUrlEnvs: ['COHERE_BASE_URL']
+  },
+  nvidia: {
+    canonical: 'nvidia',
+    defaultModel: 'meta/llama-3.3-70b-instruct',
+    defaultBaseUrl: 'https://integrate.api.nvidia.com/v1',
+    apiKeyEnvs: ['NVIDIA_API_KEY'],
+    baseUrlEnvs: ['NVIDIA_BASE_URL']
   },
   sambanova: {
     canonical: 'sambanova',
@@ -282,41 +340,62 @@ export function resolveProviderApiKeys(
 }
 
 export function createProvider(config: Record<string, any> = {}) {
-  const providerName = String(config.provider || '').toLowerCase();
+  let providerName = canonicalizeProviderName(config.provider);
+  let resolvedModel = config.model;
+
+  // Support unified `provider/model` shorthand in `model` ONLY when `provider` is omitted or 'auto'
+  // (preserves multi-provider model IDs like `{ provider: 'openrouter', model: 'openai/gpt-4o-mini' }`).
+  if ((!providerName || providerName === 'auto') && typeof resolvedModel === 'string' && resolvedModel.trim()) {
+    const parsed = parseModelSpec(resolvedModel);
+    if (parsed.provider && parsed.provider !== 'auto') {
+      providerName = parsed.provider;
+      resolvedModel = parsed.model;
+    }
+  } else if (typeof config.provider === 'string' && (config.provider.includes('/') || /^hf:/i.test(config.provider))) {
+    const parsed = parseModelSpec(config.provider);
+    providerName = parsed.provider;
+    resolvedModel = parsed.model;
+  }
+
+  const effectiveConfig: Record<string, any> = {
+    ...config,
+    ...(providerName ? { provider: providerName } : {}),
+    ...(resolvedModel ? { model: resolvedModel } : {})
+  };
 
   const getOptions = (key: string) => {
-    const provCfg = config.providers?.[key] || {};
-    const explicitKey = config.apiKey ? splitApiKeys(config.apiKey)[0] : undefined;
-    const poolKeys = resolveProviderApiKeys(key, config);
+    const provCfg = effectiveConfig.providers?.[key] || {};
+    const explicitKey = effectiveConfig.apiKey ? splitApiKeys(effectiveConfig.apiKey)[0] : undefined;
+    const poolKeys = resolveProviderApiKeys(key, effectiveConfig);
     const resolvedKey = explicitKey || poolKeys[0];
     return {
       ...provCfg,
-      ...config,
-      ...(config.model ? { model: config.model } : {}),
-      ...(config.baseUrl ? { baseUrl: config.baseUrl } : {}),
+      ...effectiveConfig,
+      ...(effectiveConfig.model ? { model: effectiveConfig.model } : {}),
+      ...(effectiveConfig.baseUrl ? { baseUrl: effectiveConfig.baseUrl } : {}),
       ...(resolvedKey ? { apiKey: resolvedKey } : {}),
-      ...(config.contextLength ? { contextLength: config.contextLength } : {})
+      ...(effectiveConfig.contextLength ? { contextLength: effectiveConfig.contextLength } : {})
     };
   };
 
   if (providerName in OPENAI_COMPAT_PROVIDERS) {
     const spec = OPENAI_COMPAT_PROVIDERS[providerName];
-    const provCfg = config.providers?.[spec.canonical] || config.providers?.[providerName] || {};
+    const provCfg = effectiveConfig.providers?.[spec.canonical] || effectiveConfig.providers?.[providerName] || {};
     const apiKeyEnv = provCfg.apiKeyEnv || spec.apiKeyEnvs[0];
-    const explicitKey = config.apiKey ? splitApiKeys(config.apiKey)[0] : undefined;
-    const poolKeys = resolveProviderApiKeys(providerName, config);
+    const explicitKey = effectiveConfig.apiKey ? splitApiKeys(effectiveConfig.apiKey)[0] : undefined;
+    const poolKeys = resolveProviderApiKeys(providerName, effectiveConfig);
     return new OpenAIProvider({
       ...getOptions(spec.canonical),
       name: spec.canonical,
       apiKeyEnv,
-      baseUrl: config.baseUrl || provCfg.baseUrl || firstEnv(spec.baseUrlEnvs) || spec.defaultBaseUrl,
+      baseUrl: effectiveConfig.baseUrl || provCfg.baseUrl || firstEnv(spec.baseUrlEnvs) || spec.defaultBaseUrl,
       apiKey: explicitKey || poolKeys[0] || spec.fallbackApiKey,
-      model: config.model || provCfg.model || spec.defaultModel,
+      model: effectiveConfig.model || provCfg.model || spec.defaultModel,
       allowEmptyApiKey: spec.allowEmptyApiKey ?? provCfg.allowEmptyApiKey,
       headers: {
         ...spec.defaultHeaders,
         ...provCfg.headers,
-        ...config.headers
+        ...effectiveConfig.headers
       }
     });
   }
@@ -338,12 +417,64 @@ export function createProvider(config: Record<string, any> = {}) {
       return new LocalDirectProvider(getOptions('local'));
     case 'mock':
       return new MockProvider(getOptions('mock'));
-    default:
+    default: {
+      const suggestion = providerName ? suggestClosestProvider(providerName) : null;
+      const supported = Object.keys(PROVIDER_CATALOG).filter((k) => k !== 'mock').join(', ');
       throw new Error(
         providerName
-          ? `Unknown model provider "${providerName}".`
-          : 'No model provider configured.'
+          ? `Unknown model provider "${providerName}".${suggestion ? ` Did you mean "${suggestion}"?` : ''} Supported providers: ${supported}.`
+          : `No model provider configured. Pass e.g. --model openai/gpt-4o-mini, --model ollama/qwen3:8b, or run \`om setup\`.`
       );
+    }
+  }
+}
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  provider: string;
+  model: string;
+  latencyMs: number;
+  reply?: string;
+  error?: string;
+}
+
+/**
+ * Run a lightweight 1-turn connectivity probe against any configured provider/model
+ * (accepts `"provider/model"` or a config object) and return a clean diagnostic result.
+ */
+export async function testProviderConnection(
+  specOrConfig: string | Record<string, any>
+): Promise<ConnectionTestResult> {
+  const started = Date.now();
+  const cfg = typeof specOrConfig === 'string'
+    ? (() => {
+        const parsed = parseModelSpec(specOrConfig);
+        return { provider: parsed.provider, model: parsed.model };
+      })()
+    : { ...specOrConfig };
+
+  try {
+    const provider = createProvider(cfg);
+    const res = await provider.chat({
+      messages: [{ role: 'user', content: 'Reply with OK.' }],
+      temperature: 0,
+      maxTokens: 16
+    });
+    return {
+      ok: true,
+      provider: provider.name || cfg.provider || 'unknown',
+      model: provider.model || cfg.model || 'unknown',
+      latencyMs: Date.now() - started,
+      reply: String(res?.content || '').trim().slice(0, 120)
+    };
+  } catch (err: any) {
+    return {
+      ok: false,
+      provider: String(cfg.provider || 'unknown'),
+      model: String(cfg.model || 'unknown'),
+      latencyMs: Date.now() - started,
+      error: err instanceof Error ? err.message : String(err)
+    };
   }
 }
 
@@ -354,5 +485,12 @@ export {
   GeminiProvider,
   LocalDirectProvider,
   OllamaProvider,
-  ModelRouter
+  ModelRouter,
+  PROVIDER_CATALOG,
+  parseModelSpec,
+  canonicalizeProviderName,
+  inferProviderFromModel,
+  suggestClosestProvider,
+  formatProviderError,
+  listSupportedProviders
 };

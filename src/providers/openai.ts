@@ -1,6 +1,7 @@
 import { BaseProvider, normalizeProviderUsage } from './base.js';
 import { ModelService } from '../modelService.js';
 import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs, parseRateLimitHeaders, type RateLimitHeaderSnapshot } from '../utils/http.js';
+import { formatProviderError } from './spec.js';
 
 export class OpenAIProvider extends BaseProvider {
   apiKey?: string;
@@ -35,14 +36,21 @@ export class OpenAIProvider extends BaseProvider {
       options.useResponsesApi ??
       (providerName === 'openai' && process.env.OM_OPENAI_RESPONSES_API === '1')
     );
-    if (!this.apiKey && !this.allowEmptyApiKey) {
+    if (!this.apiKey && !this.allowEmptyApiKey && process.env.OM_LOG_LEVEL === 'debug') {
       console.warn(`[${providerName}] Warning: ${apiKeyEnv} not set.`);
     }
   }
 
   async chat({ messages, tools, systemPrompt, dynamicContext, temperature = 0.2, effort, maxTokens, responseFormat, onToken, onToolCallReady, signal, useResponsesApi, promptCacheKey, previousResponseId }: Record<string, any>): Promise<any> {
     if (!this.apiKey && !this.allowEmptyApiKey) {
-      throw new Error(`${this.apiKeyEnv} environment variable is required for ${this.name} provider`);
+      throw new Error(
+        formatProviderError({
+          provider: this.name,
+          model: this.model,
+          apiKeyEnv: this.apiKeyEnv,
+          code: 'MISSING_API_KEY'
+        })
+      );
     }
 
     if (useResponsesApi ?? this.useResponsesApi) {
@@ -143,21 +151,56 @@ export class OpenAIProvider extends BaseProvider {
       reqHeaders.Authorization = `Bearer ${this.apiKey}`;
     }
 
-    const res = await fetchWithTimeout(
-      `${this.baseUrl}/chat/completions`,
-      {
-        method: 'POST',
-        headers: reqHeaders,
-        body: JSON.stringify(payload),
-        ...(signal ? { signal } : {})
-      },
-      this.timeoutMs
-    );
+    let res: Response;
+    try {
+      res = await fetchWithTimeout(
+        `${this.baseUrl}/chat/completions`,
+        {
+          method: 'POST',
+          headers: reqHeaders,
+          body: JSON.stringify(payload),
+          ...(signal ? { signal } : {})
+        },
+        this.timeoutMs
+      );
+    } catch (fetchErr: any) {
+      if (fetchErr?.name === 'AbortError') throw fetchErr;
+      const err: Error & { status?: number; code?: string } = new Error(
+        formatProviderError({
+          provider: this.name,
+          model: this.model,
+          apiKeyEnv: this.apiKeyEnv,
+          baseUrl: this.baseUrl,
+          status: fetchErr?.name === 'TimeoutError' ? 408 : fetchErr?.status,
+          code: fetchErr?.cause?.code || fetchErr?.code,
+          rawMessage: fetchErr?.message
+        })
+      );
+      if (fetchErr?.name === 'TimeoutError' || fetchErr?.status === 408) {
+        err.name = 'TimeoutError';
+        err.status = 408;
+      }
+      throw err;
+    }
 
     const rateLimit = parseRateLimitHeaders(res.headers);
     if (!res.ok) {
       const errText = await res.text();
-      const err: Error & { status?: number; retryAfterMs?: number; rateLimit?: RateLimitHeaderSnapshot } = new Error(`${this.name} API error [${res.status}]: ${errText}`);
+      let cleanMsg = errText;
+      try {
+        const parsed = JSON.parse(errText);
+        if (parsed?.error?.message) cleanMsg = String(parsed.error.message);
+      } catch (_) {}
+      const err: Error & { status?: number; retryAfterMs?: number; rateLimit?: RateLimitHeaderSnapshot } = new Error(
+        formatProviderError({
+          provider: this.name,
+          model: this.model,
+          status: res.status,
+          apiKeyEnv: this.apiKeyEnv,
+          baseUrl: this.baseUrl,
+          rawMessage: cleanMsg
+        })
+      );
       err.status = res.status;
       const retryAfterMs = parseRetryAfterMs(res.headers);
       if (retryAfterMs) err.retryAfterMs = retryAfterMs;
@@ -389,7 +432,21 @@ export class OpenAIProvider extends BaseProvider {
     const rateLimit = parseRateLimitHeaders(res.headers);
     if (!res.ok) {
       const errText = await res.text();
-      const err: Error & { status?: number; retryAfterMs?: number; rateLimit?: RateLimitHeaderSnapshot } = new Error(`${this.name} Responses API error [${res.status}]: ${errText}`);
+      let cleanMsg = errText;
+      try {
+        const parsed = JSON.parse(errText);
+        if (parsed?.error?.message) cleanMsg = String(parsed.error.message);
+      } catch (_) {}
+      const err: Error & { status?: number; retryAfterMs?: number; rateLimit?: RateLimitHeaderSnapshot } = new Error(
+        formatProviderError({
+          provider: this.name,
+          model: this.model,
+          status: res.status,
+          apiKeyEnv: this.apiKeyEnv,
+          baseUrl: this.baseUrl,
+          rawMessage: cleanMsg
+        })
+      );
       err.status = res.status;
       const retryAfterMs = parseRetryAfterMs(res.headers);
       if (retryAfterMs) err.retryAfterMs = retryAfterMs;

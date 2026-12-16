@@ -1,6 +1,7 @@
 import { BaseProvider, normalizeProviderUsage } from './base.js';
 import { ModelService } from '../modelService.js';
 import { fetchWithTimeout, consumeSSEStream, parseRetryAfterMs, parseRateLimitHeaders, type RateLimitHeaderSnapshot } from '../utils/http.js';
+import { formatProviderError } from './spec.js';
 
 export class AnthropicProvider extends BaseProvider {
   apiKey?: string;
@@ -14,7 +15,7 @@ export class AnthropicProvider extends BaseProvider {
     const cleanBaseUrl = String(rawBaseUrl).trim().replace(/\/+$/, '');
     super({
       name: 'anthropic',
-      model: options.model || process.env.OM_MODEL || 'claude-3-5-sonnet-20241022',
+      model: options.model || process.env.OM_MODEL || 'claude-sonnet-4-5',
       baseUrl: cleanBaseUrl
     });
     this.apiKey = options.apiKey || process.env.ANTHROPIC_API_KEY;
@@ -22,14 +23,21 @@ export class AnthropicProvider extends BaseProvider {
     this.idleTimeoutMs = options.idleTimeoutMs || 25000;
     this.maxTokens = options.maxTokens || 4096;
     this.headers = { ...options.headers };
-    if (!this.apiKey) {
+    if (!this.apiKey && process.env.OM_LOG_LEVEL === 'debug') {
       console.warn('[AnthropicProvider] Warning: ANTHROPIC_API_KEY not set.');
     }
   }
 
   async chat({ messages, tools, systemPrompt, dynamicContext, promptCache = true, temperature = 0.2, effort, maxTokens, onToken, onToolCallReady, signal }: Record<string, any>) {
     if (!this.apiKey) {
-      throw new Error('ANTHROPIC_API_KEY environment variable is required for Anthropic provider');
+      throw new Error(
+        formatProviderError({
+          provider: 'anthropic',
+          model: this.model,
+          apiKeyEnv: 'ANTHROPIC_API_KEY',
+          code: 'MISSING_API_KEY'
+        })
+      );
     }
 
     const formattedMessages = [];
@@ -153,7 +161,21 @@ export class AnthropicProvider extends BaseProvider {
     const rateLimit = parseRateLimitHeaders(res.headers);
     if (!res.ok) {
       const errText = await res.text();
-      const err: Error & { status?: number; retryAfterMs?: number; rateLimit?: RateLimitHeaderSnapshot } = new Error(`Anthropic API error [${res.status}]: ${errText}`);
+      let cleanMsg = errText;
+      try {
+        const parsed = JSON.parse(errText);
+        if (parsed?.error?.message) cleanMsg = String(parsed.error.message);
+      } catch (_) {}
+      const err: Error & { status?: number; retryAfterMs?: number; rateLimit?: RateLimitHeaderSnapshot } = new Error(
+        formatProviderError({
+          provider: 'anthropic',
+          model: this.model,
+          status: res.status,
+          apiKeyEnv: 'ANTHROPIC_API_KEY',
+          baseUrl: this.baseUrl,
+          rawMessage: cleanMsg
+        })
+      );
       err.status = res.status;
       const retryAfterMs = parseRetryAfterMs(res.headers);
       if (retryAfterMs) err.retryAfterMs = retryAfterMs;

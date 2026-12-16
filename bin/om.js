@@ -36,6 +36,8 @@ const loadService = () => import('../dist/service.js');
 const loadTui = () => import('../dist/cli/tui.js');
 const loadKeyVault = () => import('../dist/utils/keyVault.js');
 const loadOnboarding = () => import('../dist/cli/onboarding.js');
+const loadDoctor = () => import('../dist/cli/doctor.js');
+const loadEvalRunner = () => import('../dist/eval/runner.js');
 
 const __cliFilename = fileURLToPath(import.meta.url);
 const __cliDirname = path.dirname(__cliFilename);
@@ -567,28 +569,32 @@ async function main() {
     console.log(`
 OMEGA (omega-harness) v${PKG_VERSION} — Local-First Agent Harness CLI
 Usage:
-  npx omega-harness init [dir]          Scaffold a new OMega project, template skills, and secure .env
-  omega run hf:<org>/<model>            Auto-pull & run a Hugging Face model locally (zero-port)
-  omega run hf:<org>/<model> --cloud    Run via Hugging Face Inference Router (requires HF_TOKEN)
-  omega run hf:<org>/<model> --ui       Pull/select model and launch OMega Web UI Gateway
-  omega pull hf:<org>/<model>           Download a Hugging Face model into OMega's local cache
+  om init [dir]                         Scaffold a new OMega project, template skills, and secure .env
+  om setup                              Interactive 60-second wizard to connect a model & store API keys
+  om doctor [--live] [provider/model]   Check environment, keys, local runtimes, and test live connection
+  om connect <provider/model>           Switch default model in 1 line (e.g. openai/gpt-4o-mini, mistral/mistral-small-latest)
   om [options]                          Start interactive agent REPL
-  om [options] "<instruction>"          Run single task and exit
-  om models [provider]                  List available models (e.g. ollama, local, huggingface, all, openai)
-  om recommend [hf:<org>/<model>]       Recommend best local format (MLX/GGUF/NVFP4), quant & models for this machine
-  om gateway                            Start OM Web UI Gateway dashboard
+  om [options] "<instruction>"          Run single task and exit (e.g. om -m openai/gpt-4o-mini "Summarize README")
+  om gateway                            Start OMega Web UI Gateway dashboard (http://127.0.0.1:3000)
+  om models [provider]                  List available models (e.g. local, ollama, openai, anthropic, mistral, all)
+  om keys <list|set|delete>             Manage encrypted local API keys (~/.omega/keys.enc.json)
+  om pull hf:<org>/<model>              Download a Hugging Face model into OMega's local cache
+  om run hf:<org>/<model> [--cloud|--ui] Auto-pull & run a Hugging Face model locally or via HF Router
+  om recommend [hf:<org>/<model>]       Recommend best local format (MLX/GGUF/NVFP4), quant & models for this PC
+  om eval [--provider <p>] [--model <m>] Run automated task-accuracy eval suite (default: mock)
+  om cleanup                            Clear rollback snapshots & leftover task worktrees
   om heal "<error>" [--test "<cmd>"]    Run explicit self-heal diagnosis & patch (--auto-commit optional)
   om distill                            Distill session memory into MEMORY.md
-  om service <action>                   Manage 24/7 native OS service (install|uninstall|status)
-  om mcp <auth|status|logout> [server]  Authenticate remote MCP servers via OAuth 2.1 PKCE (~/.omega/credentials)
-  om telemetry [--days=7] [--json]      Inspect local dogfooding metrics & tuning recommendations
+  om service <action>                   Manage cross-platform OS service (install|start|stop|restart|uninstall|status)
+  om mcp <auth|status|logout> [server]  Authenticate remote MCP servers via OAuth 2.1 PKCE
+  om telemetry [--days=7] [--json]      Inspect local metrics & tuning recommendations
 
 Launcher & Provider Options:
-  --provider <name>                     Provider (ollama, openai, anthropic, gemini, openrouter, lmstudio, vllm, openai-compatible, local)
-  --model <name>                        Model identifier (e.g. qwen3:8b, gpt-4o, claude-3-5-sonnet-20241022)
+  -m, --model <spec>                    Model or provider/model (e.g. openai/gpt-4o-mini, claude-sonnet-4-5, ollama/qwen3:8b)
+  --provider <name>                     Explicit provider (openai, anthropic, gemini, mistral, deepseek, groq, xai, openrouter, ollama, local, ...)
   --base-url <url>                      Override provider API base URL (env: OM_BASE_URL)
   --api-key <key>                       Override provider API key (env: OM_API_KEY)
-  --config <path>                       Load config JSON file (default layers: ~/.omega/config.json -> ./om.config.json; env: OM_CONFIG_PATH)
+  --config <path>                       Load config JSON file (default: ~/.omega/config.json -> ./om.config.json)
   --context-length, --num-ctx <tokens>  Override model context window size (env: OM_CONTEXT_LENGTH / OLLAMA_NUM_CTX)
   --workspace, --cwd <dir>              Override workspace directory (env: OM_WORKSPACE_DIR)
   --strategy <name>                     Routing strategy (priority, latency, round_robin, fill_first, cost_optimized, context_optimized, quota_weighted, lkgp)
@@ -596,7 +602,7 @@ Launcher & Provider Options:
   --sticky / --no-sticky                Enable or disable session stickiness (prompt cache affinity)
   --no-compression                      Disable tool-output compression & cross-turn dedup
   --no-setup                            Skip automatic first-run onboarding wizard
-  --json                                Emit structured JSON output in single-prompt mode
+  --json                                Emit structured JSON output in single-prompt / doctor / eval mode
   -v, --version                         Print version and exit
   -h, --help                            Show this help
 `);
@@ -658,7 +664,7 @@ Launcher & Provider Options:
     if (flag === '--provider') {
       const val = consumeOption(i, flag, inlineVal);
       if (val !== undefined) { cliOverrides.provider = val; i--; }
-    } else if (flag === '--model') {
+    } else if (flag === '--model' || flag === '-m') {
       const val = consumeOption(i, flag, inlineVal);
       if (val !== undefined) { cliOverrides.model = val; i--; }
     } else if (flag === '--base-url') {
@@ -708,6 +714,96 @@ Launcher & Provider Options:
   if (args[0] === 'setup' || args[0] === 'onboard') {
     const { runOnboardingWizard } = await loadOnboarding();
     await runOnboardingWizard();
+    return;
+  }
+
+  // Subcommand: doctor / check (environment, API keys, local runtimes, and optional --live probe)
+  if (args[0] === 'doctor' || args[0] === 'check') {
+    const { runDoctor } = await loadDoctor();
+    const liveTest = args.includes('--live') || args.includes('--test');
+    const targetSpec = args.slice(1).find((a) => !a.startsWith('-'));
+    if (!jsonOutput && liveTest) {
+      console.log(`${C.dim}Running live model connection test...${C.reset}`);
+    }
+    const report = await runDoctor({ targetSpec, liveTest, configOverrides: cliOverrides });
+    if (jsonOutput) {
+      origConsoleLog(JSON.stringify(report, null, 2));
+    } else {
+      console.log(`\n${C.bold}${C.skyBlue}OMega Doctor${C.reset} ${C.dim}(v${PKG_VERSION})${C.reset}`);
+      for (const c of report.checks) {
+        const icon = c.status === 'ok' ? `${C.green}✓${C.reset}` : c.status === 'warn' ? `${C.yellow}!${C.reset}` : `${C.red}✗${C.reset}`;
+        console.log(`  ${icon} ${C.bold}${c.label}:${C.reset} ${c.detail}`);
+        if (c.fix) {
+          console.log(`    ${C.dim}→ ${c.fix}${C.reset}`);
+        }
+      }
+      console.log('');
+      if (report.ok) {
+        console.log(`${C.green}All checks passed.${C.reset}${!liveTest ? ` ${C.dim}Tip: run \`om doctor --live\` to test an actual model call.${C.reset}` : ''}\n`);
+      } else {
+        console.log(`${C.red}Some checks failed.${C.reset} Follow the → fix hints above and re-run \`om doctor\`.\n`);
+      }
+    }
+    if (!report.ok) process.exitCode = 1;
+    return;
+  }
+
+  // Subcommand: connect <provider/model> (1-line model switch & credential verification)
+  if (args[0] === 'connect') {
+    const spec = args[1];
+    if (!spec) {
+      console.error(`${C.red}Usage: om connect <provider/model>${C.reset}`);
+      console.error(`${C.dim}Examples: om connect openai/gpt-4o-mini | om connect anthropic/claude-sonnet-4-5 | om connect mistral/mistral-small-latest | om connect ollama/qwen3:8b${C.reset}`);
+      process.exit(1);
+    }
+    const { OMAgent } = await loadAgentModule();
+    const agent = new OMAgent({ ...cliOverrides, reloadEnv: true });
+    try {
+      agent.use(spec, true);
+      console.log(`${C.green}✓ Connected default model:${C.reset} ${C.bold}${agent.config.provider}/${agent.config.model}${C.reset}`);
+      if (args.includes('--test') || args.includes('--live')) {
+        const { testProviderConnection } = await import('../dist/providers/index.js');
+        console.log(`${C.dim}Testing connection...${C.reset}`);
+        const probe = await testProviderConnection({ ...agent.config, provider: agent.config.provider, model: agent.config.model });
+        if (probe.ok) {
+          console.log(`${C.green}✓ Live test passed (${probe.latencyMs}ms):${C.reset} ${probe.reply || 'OK'}`);
+        } else {
+          console.error(`${C.red}✗ Live test failed:${C.reset} ${probe.error}`);
+          process.exitCode = 1;
+        }
+      } else {
+        console.log(`${C.dim}Tip: run \`om doctor --live\` or \`om "Hello"\` to test it now.${C.reset}`);
+      }
+    } catch (err) {
+      console.error(`${C.red}✗ ${err.message}${C.reset}`);
+      process.exitCode = 1;
+    } finally {
+      await agent.close();
+    }
+    return;
+  }
+
+  // Subcommand: eval (automated task-accuracy eval suite)
+  if (args[0] === 'eval') {
+    const { runEvalSuite } = await loadEvalRunner();
+    const provider = cliOverrides.provider || 'mock';
+    const model = cliOverrides.model || (provider === 'mock' ? 'mock-eval' : 'auto');
+    if (!jsonOutput) {
+      console.log(`${C.skyBlue}Running OMega Task-Accuracy Eval Suite${C.reset} (${C.bold}${provider}/${model}${C.reset})...`);
+    }
+    const report = await runEvalSuite({ provider, model });
+    if (jsonOutput) {
+      origConsoleLog(JSON.stringify(report, null, 2));
+    } else {
+      for (const r of report.results) {
+        const badge = r.pass ? `${C.green}PASS${C.reset}` : `${C.red}FAIL${C.reset}`;
+        const tools = r.toolCalls.length > 0 ? ` ${C.dim}[${r.toolCalls.join(' -> ')}]${C.reset}` : '';
+        console.log(`  [${badge}] ${r.id.padEnd(20)} ${C.dim}(${r.latencyMs}ms)${C.reset}${tools}`);
+        if (!r.pass) console.log(`         ${C.red}${r.reason}${C.reset}`);
+      }
+      console.log(`\n${C.bold}Score:${C.reset} ${report.passed}/${report.total} (${report.passRate}%) | Avg latency: ${report.avgLatencyMs}ms\n`);
+    }
+    if (report.passed < report.total) process.exitCode = 1;
     return;
   }
 
@@ -996,7 +1092,7 @@ Launcher & Provider Options:
   }
 
   if (args[0] === 'service') {
-    const { installService, uninstallService, getServiceStatus } = await loadService();
+    const { installService, uninstallService, getServiceStatus, startService, stopService, restartService } = await loadService();
     const action = args[1] || 'status';
     const modeIdx = args.indexOf('--mode');
     const mode = modeIdx !== -1 && args[modeIdx + 1] === 'daemon' ? 'daemon' : 'gateway';
@@ -1011,6 +1107,15 @@ Launcher & Provider Options:
 
     if (action === 'install') {
       const res = installService({ ...serviceOpts, dryRun });
+      console.log(JSON.stringify(res, null, 2));
+    } else if (action === 'start') {
+      const res = startService({ ...serviceOpts, dryRun });
+      console.log(JSON.stringify(res, null, 2));
+    } else if (action === 'stop') {
+      const res = stopService({ ...serviceOpts, dryRun });
+      console.log(JSON.stringify(res, null, 2));
+    } else if (action === 'restart') {
+      const res = restartService({ ...serviceOpts, dryRun });
       console.log(JSON.stringify(res, null, 2));
     } else if (action === 'uninstall') {
       const res = uninstallService(serviceOpts);
@@ -1153,8 +1258,38 @@ Launcher & Provider Options:
   await agent.init();
 
   // Setup streaming event listeners for CLI (suppressed in --json mode so stdout stays valid JSON)
+  let activeSpinner = null;
+  const stopSpinner = () => {
+    if (activeSpinner) {
+      clearInterval(activeSpinner);
+      activeSpinner = null;
+      if (output.isTTY) output.write('\r\x1b[2K');
+    }
+  };
+  const startSpinner = (label) => {
+    stopSpinner();
+    if (jsonOutput || !output.isTTY) return;
+    const frames = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+    let idx = 0;
+    const startedAt = Date.now();
+    activeSpinner = setInterval(() => {
+      const elapsed = ((Date.now() - startedAt) / 1000).toFixed(1);
+      output.write(`\r\x1b[2K${C.skyBlue}${frames[idx++ % frames.length]}${C.reset} ${C.dim}${label} (${elapsed}s)${C.reset}`);
+    }, 100);
+    activeSpinner.unref?.();
+  };
+
   if (!jsonOutput) {
+    agent.on('status', (payload) => {
+      const msg = typeof payload === 'string' ? payload : payload?.message || '';
+      if (msg) {
+        stopSpinner();
+        console.log(`${C.dim}[Status] ${msg}${C.reset}`);
+      }
+    });
+
     agent.on('thought', ({ step, content }) => {
+      stopSpinner();
       console.log(`\n${C.magenta}[Step ${step} Thought]:${C.reset} ${C.dim}${content}${C.reset}`);
     });
 
@@ -1165,6 +1300,7 @@ Launcher & Provider Options:
     }
 
     agent.on('tool_start', (payload) => {
+      stopSpinner();
       if (toolTree) {
         toolTree.onStart(payload);
       } else {
@@ -1182,10 +1318,12 @@ Launcher & Provider Options:
     });
 
     agent.on('fallback', ({ fromProvider, fromModel, toProvider, toModel, reasonType }) => {
+      stopSpinner();
       console.log(`\n${C.yellow}[Model Failover]:${C.reset} Handed off from ${C.bold}${fromProvider}/${fromModel}${C.reset} → ${C.skyBlue}${C.bold}${toProvider}/${toModel}${C.reset} (${reasonType})`);
     });
 
     agent.on('all_providers_failed', ({ primaryProvider, primaryModel, errors }) => {
+      stopSpinner();
       console.error(`\n${C.red}[Model Failover Failed]:${C.reset} All providers failed (primary: ${C.bold}${primaryProvider}/${primaryModel}${C.reset}).`);
       if (Array.isArray(errors) && errors.length > 0) {
         for (const e of errors) console.error(`${C.red}  - ${e}${C.reset}`);
@@ -1197,10 +1335,12 @@ Launcher & Provider Options:
   const directPrompt = args.join(' ').trim();
   if (directPrompt) {
     if (!jsonOutput) {
-      console.log(`${C.skyBlue}> Executing task:${C.reset} ${directPrompt}`);
+      console.log(`${C.skyBlue}> Task:${C.reset} ${directPrompt} ${C.dim}[${agent.config.provider}/${agent.config.model}]${C.reset}`);
+      startSpinner(`Thinking with ${agent.config.provider}/${agent.config.model}...`);
     }
     try {
       const res = await agent.run(directPrompt);
+      stopSpinner();
       if (jsonOutput) {
         origConsoleLog(JSON.stringify({
           success: res.success !== false,
@@ -1211,16 +1351,18 @@ Launcher & Provider Options:
           totalSteps: res.totalSteps ?? res.steps?.length ?? 0
         }, null, 2));
       } else {
-        console.log(`\n${C.bold}${C.skyBlue}> Final Answer:${C.reset}\n${res.content}\n`);
+        console.log(`\n${C.bold}${C.skyBlue}> Answer:${C.reset}\n${res.content}\n`);
       }
     } catch (err) {
+      stopSpinner();
       if (jsonOutput) {
         origConsoleLog(JSON.stringify({ success: false, error: err.message }, null, 2));
       } else {
-        console.error(`${C.red}Error:${C.reset} ${err.message}`);
+        console.error(`\n${C.red}Error:${C.reset} ${err.message}`);
       }
       process.exitCode = 1;
     } finally {
+      stopSpinner();
       await agent.close();
     }
     return;

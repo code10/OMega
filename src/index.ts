@@ -37,7 +37,17 @@ export { distillMemory, readDistillState } from './memory/distiller.js';
 export { VectorStore, createHttpEmbedder, embedText, cosineSimilarity } from './vectorStore.js';
 export { OMGitManager } from './git.js';
 export { loadConfig, loadEnv, getGlobalConfigPath } from './config.js';
-export { createProvider, ModelRouter, OllamaProvider } from './providers/index.js';
+export {
+  createProvider,
+  ModelRouter,
+  OllamaProvider,
+  parseModelSpec,
+  formatProviderError,
+  listSupportedProviders,
+  testProviderConnection
+} from './providers/index.js';
+export type { ConnectionTestResult } from './providers/index.js';
+export type { ProviderHelpInfo, ProviderErrorContext } from './providers/spec.js';
 export { BaseProvider } from './providers/base.js';
 export { startGateway } from './gateway/server.js';
 export { ModelService } from './modelService.js';

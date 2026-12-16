@@ -115,7 +115,7 @@ export function initTelemetry() {
     clearWorkspaceArtifactsBtn.addEventListener('click', () => {
       openConfirmModal({
         title: 'Clear snapshots & worktrees',
-        lead: 'Delete all .om_snapshots and leftover .om-worktrees?',
+        lead: 'Delete all snapshots and leftover worktrees?',
         description: 'This permanently removes rollback snapshots, isolated task worktree folders, and orphaned om-wt-run_* branches. Your main branch is untouched.',
         confirmLabel: 'Clear all',
         pendingLabel: 'Cleaning...',
