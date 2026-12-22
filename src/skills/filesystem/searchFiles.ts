@@ -1,6 +1,7 @@
 import path from 'node:path';
 import type { SkillContext } from '../../types.js';
 import { getExecutionBackend } from '../../execution/backend.js';
+import { buildSafeChildEnv } from '../../utils/redact.js';
 import { resolveSafePath } from './pathGuards.js';
 
 export const searchFilesSkill = {
@@ -107,9 +108,10 @@ export const searchFilesSkill = {
         }
         rgArgs.push('--', query, '.');
 
+        const safeEnv = buildSafeChildEnv(process.env);
         const rgRes = await backend.spawn('rg', rgArgs, {
           cwd: targetDir,
-          env: process.env,
+          env: safeEnv,
           timeoutMs: 10000,
           sandbox: { mode: 'off' }
         });
@@ -132,7 +134,7 @@ export const searchFilesSkill = {
         const gitArgs = ['grep', '-n', '-I', '-i', '--untracked', regex ? '-E' : '-F', '--max-count', String(maxResults), '-e', query, '--', '.'];
         const gitRes = await backend.spawn('git', gitArgs, {
           cwd: targetDir,
-          env: process.env,
+          env: buildSafeChildEnv(process.env),
           timeoutMs: 10000,
           sandbox: { mode: 'off' }
         });

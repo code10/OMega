@@ -1,10 +1,13 @@
 import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
+import * as nodeModule from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import * as nodeUrl from 'node:url';
 import type { ExecutionBackend, SkillContext } from '../../types.js';
 import { defaultLocalExecutionBackend } from '../../execution/backend.js';
+import { buildSafeChildEnv } from '../../utils/redact.js';
 
 export const CODE_EXT_RE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs|py|pyi|go|rs|c|h|cc|cpp|cxx|hpp|hh)$/i;
 
@@ -139,7 +142,10 @@ export async function resolveTscExecutable(rootDir: string): Promise<string | nu
       const getExe = path.join(path.dirname(tsPkgPath), 'lib', 'getExePath.js');
       if (fs.existsSync(getExe)) {
         const mod = await import(pathToFileURL(getExe).href);
-        const exe = typeof mod.default === 'function' ? mod.default() : null;
+        // TypeScript 7.1+ requires `{ fs, module, path, url }` injected into getExePath; 7.0 ignores extra args.
+        const exe = typeof mod.default === 'function'
+          ? mod.default({ fs, module: nodeModule, path, url: nodeUrl })
+          : null;
         if (exe && fs.existsSync(exe)) {
           return exe;
         }
@@ -221,26 +227,35 @@ export class GenericLspClient {
         throw new Error(`LSP server for '${this.language}' is not installed in this environment.`);
       }
 
+      const safeEnv = buildSafeChildEnv(process.env);
       const proc = this.execution.spawnInteractive
-        ? this.execution.spawnInteractive(resolved.cmd, resolved.args, { cwd: this.rootDir, env: process.env })
+        ? this.execution.spawnInteractive(resolved.cmd, resolved.args, { cwd: this.rootDir, env: safeEnv })
         : spawn(resolved.cmd, resolved.args, {
             cwd: this.rootDir,
-            stdio: ['pipe', 'pipe', 'pipe']
+            env: safeEnv,
+            stdio: ['pipe', 'pipe', 'pipe'],
+            windowsHide: true
           });
       this.proc = proc;
       this.setStreamsRef(false);
 
+      // Drain stderr so chatty LSP servers (rust-analyzer, clangd, pyright) never deadlock on 64 KB OS pipe buffer
+      proc.stderr?.resume();
       proc.stdout.on('data', (chunk: Buffer) => this.onStdout(chunk));
-      proc.on('exit', () => {
+      const handleTerminate = (reason: string) => {
         for (const entry of this.pending.values()) {
           clearTimeout(entry.timer);
-          entry.reject(new Error('TypeScript LSP process exited'));
+          entry.reject(new Error(reason));
         }
         this.pending.clear();
-        this.proc = null;
-        this.initPromise = null;
-        this.openFiles.clear();
-      });
+        if (this.proc === proc) {
+          this.proc = null;
+          this.initPromise = null;
+          this.openFiles.clear();
+        }
+      };
+      proc.on('error', (err) => handleTerminate(`LSP process error (${this.language}): ${err.message}`));
+      proc.on('exit', () => handleTerminate(`${this.language} LSP process exited`));
 
       await this.request('initialize', {
         processId: process.pid,
@@ -372,6 +387,11 @@ export class GenericLspClient {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
+    for (const entry of this.pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error('LSP client disposed'));
+    }
+    this.pending.clear();
     if (this.proc) {
       try {
         this.proc.stdin?.destroy();

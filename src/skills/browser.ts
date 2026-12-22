@@ -1,6 +1,7 @@
 /**
  * Real-time headless browser / UI preview and visual verification skills (Playwright-backed).
  */
+import dns from 'node:dns';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -60,6 +61,25 @@ export function validateBrowserUrl(rawUrl: string, context: SkillContext = {}): 
   }
   if (net.isIP(host.replace(/^\[|\]$/g, '')) && isNonLoopbackPrivateIp(host)) {
     throw new Error(`SSRF protection: Access to private IP '${host}' is blocked.`);
+  }
+  return parsed;
+}
+
+export async function validateBrowserUrlAsync(rawUrl: string, context: SkillContext = {}): Promise<URL> {
+  const parsed = validateBrowserUrl(rawUrl, context);
+  const security = context.config?.security || {};
+  if (security.allowPrivateNetwork === true) return parsed;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (isLoopbackHost(host) || net.isIP(host)) return parsed;
+  try {
+    const records = await dns.promises.lookup(host, { all: true });
+    for (const rec of records) {
+      if (isNonLoopbackPrivateIp(rec.address)) {
+        throw new Error(`SSRF protection: '${host}' resolved to private IP '${rec.address}'.`);
+      }
+    }
+  } catch (err: any) {
+    if (/SSRF protection/i.test(err?.message || '')) throw err;
   }
   return parsed;
 }
@@ -144,7 +164,7 @@ async function capturePageState(session: BrowserSession) {
   };
 }
 
-export async function closeBrowserSession(): Promise<void> {
+async function closeBrowserSession(): Promise<void> {
   if (activeSession) {
     try {
       await activeSession.browser.close();
@@ -191,7 +211,7 @@ export const browserSkills: SkillDefinition[] = [
     execute: async ({ url, waitForSelector, screenshot = false, fullPage = false, cdpUrl, annotateRefs = false }: Record<string, any>, context: SkillContext = {}) => {
       try {
         if (url) {
-          validateBrowserUrl(String(url), context);
+          await validateBrowserUrlAsync(String(url), context);
         }
         const session = await ensureBrowserSession(cdpUrl);
         if (url) {

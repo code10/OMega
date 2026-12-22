@@ -1,5 +1,13 @@
 #!/usr/bin/env node
-import { runEvalSuite } from '../dist/eval/runner.js';
+const _origEmitWarning = process.emitWarning.bind(process);
+process.emitWarning = (warning, ...args) => {
+  const msg = typeof warning === 'string' ? warning : warning?.message || '';
+  const type = typeof args[0] === 'string' ? args[0] : (args[0]?.type || warning?.name || '');
+  if (type === 'ExperimentalWarning' && /SQLite/i.test(msg)) return;
+  return _origEmitWarning(warning, ...args);
+};
+
+const { runEvalSuite } = await import('../dist/eval/runner.js');
 
 const args = process.argv.slice(2);
 const getFlag = (name, fallback) => {

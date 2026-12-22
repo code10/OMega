@@ -440,18 +440,22 @@ export class ToolExecutionPipeline {
           ? await agent.systemOne.triageToolFailure(tc.name, execErr?.message || String(execErr), effectiveArgs)
           : null;
         if (failureCause === 'transient_network') {
-          if (transientRetryDelayMs > 0) {
-            await new Promise((resolve) => setTimeout(resolve, transientRetryDelayMs));
-          }
-          try {
-            const retryResult = await execOnce(effectiveArgs);
-            result = {
-              success: true,
-              ...(retryResult && typeof retryResult === 'object' ? retryResult : { value: retryResult }),
-              transientRetried: true
-            };
-          } catch (retryErr: any) {
-            result = { success: false, error: retryErr?.message || String(retryErr) };
+          if (ToolExecutionPipeline.isIdempotentTool(agent, tc.name, effectiveArgs)) {
+            if (transientRetryDelayMs > 0) {
+              await new Promise((resolve) => setTimeout(resolve, transientRetryDelayMs));
+            }
+            try {
+              const retryResult = await execOnce(effectiveArgs);
+              result = {
+                success: true,
+                ...(retryResult && typeof retryResult === 'object' ? retryResult : { value: retryResult }),
+                transientRetried: true
+              };
+            } catch (retryErr: any) {
+              result = { success: false, error: retryErr?.message || String(retryErr) };
+            }
+          } else {
+            result = { success: false, error: execErr?.message || String(execErr) };
           }
         } else if (failureCause !== 'bad_tool_args') {
           onSelfHealAttempt();
@@ -502,7 +506,7 @@ export class ToolExecutionPipeline {
     const durationMs = Date.now() - startTime;
     agent.eventBus?.publish('tool_result', {
       toolName: tc.name,
-      args: tc.args,
+      args: effectiveArgs,
       step,
       durationMs,
       success: result?.success !== false,

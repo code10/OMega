@@ -10,10 +10,6 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
-    "./surfaces": {
-      "types": "./dist/surfaces/index.d.ts",
-      "import": "./dist/surfaces/index.js"
-    },
     "./gateway": {
       "types": "./dist/gateway/server.d.ts",
       "import": "./dist/gateway/server.js"
@@ -36,8 +32,6 @@
   "files": [
     "dist/",
     "bin/",
-    "scripts/local_worker.py",
-    "scripts/setup-local-python.mjs",
     "skills/",
     "om.config.json",
     "README.md"
@@ -48,7 +42,6 @@
     "prepare": "npm run build",
     "start": "node bin/om.js",
     "init": "node bin/om.js init",
-    "setup:local": "node scripts/setup-local-python.mjs",
     "gateway": "node bin/om.js gateway",
     "test": "npm run build && node scripts/run-tests.mjs",
     "eval": "npm run build && node scripts/run-evals.mjs",
@@ -58,7 +51,7 @@
     "check:types": "tsc --noEmit && tsc -p tsconfig.public.json --noEmit",
     "docs:check": "node scripts/sync-docs.js --check",
     "docs:sync": "node scripts/sync-docs.js --write",
-    "lint": "oxlint --deny-warnings src tests bin/om.js scripts/run-tests.mjs",
+    "lint": "oxlint --deny-warnings src tests bin/om.js scripts",
     "format": "prettier --write \"src/**/*.ts\" \"*.md\""
   },
   "keywords": [
@@ -89,11 +82,11 @@
     "node": ">=20.19.0"
   },
   "devDependencies": {
-    "@types/node": "^26.6.6",
-    "oxlint": "^1.94.0",
-    "playwright": "^1.65.1",
-    "prettier": "^3.10.1",
-    "typescript": "^7.0.2"
+    "@types/node": "^26.6.12",
+    "oxlint": "^1.98.0",
+    "playwright": "^1.66.1",
+    "prettier": "^3.10.3",
+    "typescript": "^7.1.2"
   },
   "optionalDependencies": {
     "onnxruntime-node": "^1.31.1"

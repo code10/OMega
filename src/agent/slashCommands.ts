@@ -225,9 +225,7 @@ export function handleSlashControl(agent: any, trimmedPrompt: string) {
             }
             lines.push('');
           }
-          if (res.advisories.length > 0) {
-            for (const adv of res.advisories) lines.push(`> ${adv}`);
-          }
+          for (const adv of res.advisories) lines.push(`> ${adv}`);
           md = lines.join('\n').trim();
         } else {
           const report = buildLocalRecommendationReport(hw);

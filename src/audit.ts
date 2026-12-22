@@ -70,12 +70,18 @@ export const DEFAULT_MODEL_PRICING_PER_1M: Record<string, ModelPricing> = {
   'gemini-2.5-flash': { inputUsd: 0.15, outputUsd: 0.60 },
   'gemini-2.0-flash': { inputUsd: 0.10, outputUsd: 0.40 },
   // OpenAI
+  'gpt-5': { inputUsd: 1.25, outputUsd: 10.0 },
+  'gpt-5-mini': { inputUsd: 0.25, outputUsd: 2.00 },
   'gpt-4o': { inputUsd: 2.50, outputUsd: 10.0 },
   'gpt-4o-mini': { inputUsd: 0.15, outputUsd: 0.60 },
   'gpt-4.1': { inputUsd: 2.00, outputUsd: 8.00 },
   'gpt-4.1-mini': { inputUsd: 0.40, outputUsd: 1.60 },
+  'o3': { inputUsd: 2.00, outputUsd: 8.00 },
   'o3-mini': { inputUsd: 1.10, outputUsd: 4.40 },
+  'o4-mini': { inputUsd: 1.10, outputUsd: 4.40 },
   // Anthropic
+  'claude-sonnet-4-5': { inputUsd: 3.00, outputUsd: 15.0 },
+  'claude-opus-4': { inputUsd: 15.0, outputUsd: 75.0 },
   'claude-3-5-sonnet-20241022': { inputUsd: 3.00, outputUsd: 15.0 },
   'claude-3-7-sonnet-20250219': { inputUsd: 3.00, outputUsd: 15.0 },
   'claude-sonnet-4': { inputUsd: 3.00, outputUsd: 15.0 },
@@ -91,6 +97,8 @@ export const DEFAULT_MODEL_PRICING_PER_1M: Record<string, ModelPricing> = {
 const PROVIDER_FALLBACK_PRICING: Record<string, ModelPricing> = {
   mock: { inputUsd: 0, outputUsd: 0 },
   replay: { inputUsd: 0, outputUsd: 0 },
+  local: { inputUsd: 0, outputUsd: 0 },
+  ollama: { inputUsd: 0, outputUsd: 0 },
   lmstudio: { inputUsd: 0, outputUsd: 0 },
   vllm: { inputUsd: 0, outputUsd: 0 },
   gemini: { inputUsd: 0.15, outputUsd: 0.60 },
@@ -184,6 +192,7 @@ export class OMAuditLedger {
   readonly defaultOwnerId: string;
   readonly pricingOverrides: Record<string, ModelPricing>;
   readonly mirrorToStdout: boolean;
+  private _tailCache: { seq: number; hash: string; size: number } | null = null;
 
   constructor(
     ledgerPathOrMemoryDir: string,
@@ -197,24 +206,65 @@ export class OMAuditLedger {
     this.mirrorToStdout = options.mirrorToStdout ?? (process.env.OM_AUDIT_STDOUT === 'true' || process.env.OM_AUDIT_STDOUT === '1');
   }
 
-  private _readTailState(): { seq: number; hash: string } {
+  private _readTailState(): { seq: number; hash: string; size: number } {
     if (!fs.existsSync(this.filePath)) {
-      return { seq: 0, hash: 'GENESIS' };
+      this._tailCache = null;
+      return { seq: 0, hash: 'GENESIS', size: 0 };
     }
     try {
-      const content = fs.readFileSync(this.filePath, 'utf8').trim();
-      if (!content) return { seq: 0, hash: 'GENESIS' };
-      const lines = content.split('\n');
+      const stat = fs.statSync(this.filePath);
+      if (stat.size === 0) {
+        this._tailCache = null;
+        return { seq: 0, hash: 'GENESIS', size: 0 };
+      }
+      if (this._tailCache && this._tailCache.size === stat.size) {
+        return this._tailCache;
+      }
+
+      // Read only the trailing 16 KB window first for O(1) tail lookup on large ledgers
+      const windowBytes = Math.min(stat.size, 16384);
+      const buf = Buffer.alloc(windowBytes);
+      const fd = fs.openSync(this.filePath, 'r');
+      try {
+        fs.readSync(fd, buf, 0, windowBytes, stat.size - windowBytes);
+      } finally {
+        fs.closeSync(fd);
+      }
+      let tailText = buf.toString('utf8');
+      if (windowBytes < stat.size) {
+        const nlIdx = tailText.indexOf('\n');
+        if (nlIdx !== -1) tailText = tailText.slice(nlIdx + 1);
+      }
+      const lines = tailText.trim().split('\n');
       for (let i = lines.length - 1; i >= 0; i--) {
         const line = lines[i].trim();
         if (!line) continue;
+        try {
+          const parsed = JSON.parse(line) as AuditEntry;
+          const res = { seq: Number(parsed.seq || 1), hash: String(parsed.hash || 'GENESIS'), size: stat.size };
+          this._tailCache = res;
+          return res;
+        } catch {
+          // Try full file fallback below if tail window split a multi-16KB entry
+          break;
+        }
+      }
+
+      const content = fs.readFileSync(this.filePath, 'utf8').trim();
+      if (!content) return { seq: 0, hash: 'GENESIS', size: 0 };
+      const allLines = content.split('\n');
+      for (let i = allLines.length - 1; i >= 0; i--) {
+        const line = allLines[i].trim();
+        if (!line) continue;
         const parsed = JSON.parse(line) as AuditEntry;
-        return { seq: Number(parsed.seq || lines.length), hash: String(parsed.hash || 'GENESIS') };
+        const res = { seq: Number(parsed.seq || allLines.length), hash: String(parsed.hash || 'GENESIS'), size: stat.size };
+        this._tailCache = res;
+        return res;
       }
     } catch {
       // Fall through to genesis if unreadable
     }
-    return { seq: 0, hash: 'GENESIS' };
+    return { seq: 0, hash: 'GENESIS', size: 0 };
   }
 
   append(
@@ -244,6 +294,11 @@ export class OMAuditLedger {
     };
     const line = JSON.stringify(entry) + '\n';
     fs.appendFileSync(this.filePath, line, 'utf8');
+    this._tailCache = {
+      seq: entry.seq,
+      hash: entry.hash,
+      size: tail.size + Buffer.byteLength(line, 'utf8')
+    };
     if (this.mirrorToStdout) {
       process.stdout.write(JSON.stringify({ _stream: 'omega_audit', ...entry }) + '\n');
     }
@@ -340,35 +395,6 @@ export class OMAuditLedger {
         runId: params.runId,
         daemonId: params.daemonId
       }
-    );
-  }
-
-  recordDaemonRun(params: {
-    daemonId: string;
-    daemonName?: string;
-    status: string;
-    triggerType?: string;
-    steps?: number;
-    totalTokens?: number;
-    estimatedCostUsd?: number;
-    worktreeBranch?: string;
-    error?: string;
-    ownerId?: string;
-    runId?: string;
-  }): AuditEntry {
-    return this.append(
-      'daemon_run',
-      {
-        daemonName: params.daemonName || params.daemonId,
-        status: params.status,
-        ...(params.triggerType ? { triggerType: params.triggerType } : {}),
-        ...(params.steps !== undefined ? { steps: params.steps } : {}),
-        ...(params.totalTokens !== undefined ? { totalTokens: params.totalTokens } : {}),
-        ...(params.estimatedCostUsd !== undefined ? { estimatedCostUsd: params.estimatedCostUsd } : {}),
-        ...(params.worktreeBranch ? { worktreeBranch: params.worktreeBranch } : {}),
-        ...(params.error ? { error: params.error } : {})
-      },
-      { ownerId: params.ownerId, daemonId: params.daemonId, runId: params.runId }
     );
   }
 

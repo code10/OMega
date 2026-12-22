@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process';
 
 export interface ServiceOptions {
   platform?: NodeJS.Platform;
-  mode?: 'gateway' | 'daemon';
+  mode?: 'gateway';
   nodePath?: string;
   cliPath?: string;
   workspaceDir?: string;
@@ -35,7 +35,7 @@ export function renderSystemdUnit(opts: {
   serviceName: string;
   nodePath: string;
   cliPath: string;
-  mode: 'gateway' | 'daemon';
+  mode: 'gateway';
   workspaceDir: string;
   memoryDir: string;
 }): string {
@@ -75,7 +75,7 @@ export function renderLaunchdPlist(opts: {
   label: string;
   nodePath: string;
   cliPath: string;
-  mode: 'gateway' | 'daemon';
+  mode: 'gateway';
   workspaceDir: string;
   memoryDir: string;
   logDir: string;
@@ -118,7 +118,7 @@ export function buildWindowsTaskArgs(opts: {
   taskName: string;
   nodePath: string;
   cliPath: string;
-  mode: 'gateway' | 'daemon';
+  mode: 'gateway';
 }): string[] {
   const tr = `"${opts.nodePath}" "${opts.cliPath}" ${opts.mode}`;
   return ['/Create', '/F', '/SC', 'ONLOGON', '/TN', opts.taskName, '/TR', tr];
@@ -126,7 +126,7 @@ export function buildWindowsTaskArgs(opts: {
 
 export function getServiceSpec(options: ServiceOptions = {}): ServiceSpec {
   const platform = options.platform || process.platform;
-  const mode = options.mode === 'daemon' ? 'daemon' : 'gateway';
+  const mode = 'gateway' as const;
   const nodePath = options.nodePath || process.execPath;
   const cliPath = options.cliPath || path.resolve(process.cwd(), 'bin', 'om.js');
   const isWinAbs = (p: string) => /^[A-Za-z]:[\\/]/.test(p);

@@ -81,8 +81,13 @@ export class WorkspaceSnapshotManager {
     fs.rmSync(p, { force: true });
   }
 
+  _sanitizeRunId(runId: string): string {
+    const cleaned = String(runId || 'run').replace(/[^a-zA-Z0-9._-]/g, '_');
+    return cleaned === '.' || cleaned === '..' || !cleaned ? 'run' : cleaned;
+  }
+
   _runDir(runId: string) {
-    return path.join(this.snapshotRoot, runId);
+    return path.join(this.snapshotRoot, this._sanitizeRunId(runId));
   }
 
   _manifestPath(runId: string) {
@@ -223,10 +228,17 @@ export class WorkspaceSnapshotManager {
   clearAll(): { removedSnapshots: number } {
     let removedSnapshots = 0;
     try {
-      if (fs.existsSync(this.snapshotRoot)) {
-        const entries = fs.readdirSync(this.snapshotRoot, { withFileTypes: true });
-        removedSnapshots = entries.filter((e) => e.isDirectory()).length || (entries.length > 0 ? 1 : 0);
-        fs.rmSync(this.snapshotRoot, { recursive: true, force: true });
+      if (this._existsSync(this.snapshotRoot)) {
+        const entries = this._readdirSync(this.snapshotRoot);
+        removedSnapshots = entries.filter((e) => e.isDirectory).length || (entries.length > 0 ? 1 : 0);
+        if (typeof this.execution.rm === 'function') {
+          const res = this.execution.rm(this.snapshotRoot, { recursive: true, force: true });
+          if (res instanceof Promise) {
+            fs.rmSync(this.snapshotRoot, { recursive: true, force: true });
+          }
+        } else {
+          fs.rmSync(this.snapshotRoot, { recursive: true, force: true });
+        }
       }
     } catch {
       // Ignore cleanup errors on already-removed paths

@@ -98,7 +98,7 @@ node scripts/run-swebench.js \
 <!-- LIVE_SWEBENCH_SCORECARD_END -->
 
 <!-- LOCAL_THROUGHPUT_SCORECARD_START -->
-## Local Inference Throughput Scorecard (`scripts/local_worker.py`)
+## Local Inference Throughput Scorecard (Native `llama.cpp` / `mistral.rs`)
 
 Reproducible hardware throughput measurements generated directly by `npm run benchmark:local -- --write`:
 

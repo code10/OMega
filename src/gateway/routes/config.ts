@@ -14,6 +14,11 @@ import {
   inspectHuggingFaceRepoForHardware
 } from '../../modelAdvisor.js';
 import { ModelService } from '../../modelService.js';
+import {
+  PROVIDER_CATALOG,
+  canonicalizeProviderName,
+  resolveProviderApiKeys
+} from '../../providers/index.js';
 
 export interface ConfigRouteContext {
   req: http.IncomingMessage;
@@ -390,7 +395,7 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
   if (pathname === '/api/routing' && req.method === 'GET') {
     const routingCfg = agent.router?.routingConfig || agent.config.routing || {};
     const providersCfg: Record<string, any> = agent.config.providers || {};
-    const localProviders = new Set(['mock', 'lmstudio', 'vllm', 'local']);
+    const localProviders = new Set(['mock', 'ollama', 'lmstudio', 'vllm', 'local']);
 
     const maskSecret = (val?: string) => {
       if (!val) return '';
@@ -399,12 +404,11 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
     };
 
     const getProviderKeyEnv = (provName: string): string | null => {
-      const key = provName.toLowerCase();
-      if (providersCfg[key]?.apiKeyEnv) return String(providersCfg[key].apiKeyEnv);
-      if (key === 'gemini' || key === 'google') return 'GEMINI_API_KEY';
-      if (key === 'openai') return 'OPENAI_API_KEY';
-      if (key === 'anthropic') return 'ANTHROPIC_API_KEY';
-      return null;
+      const canonical = canonicalizeProviderName(provName) || provName.toLowerCase();
+      if (providersCfg[canonical]?.apiKeyEnv) return String(providersCfg[canonical].apiKeyEnv);
+      if (providersCfg[provName.toLowerCase()]?.apiKeyEnv) return String(providersCfg[provName.toLowerCase()].apiKeyEnv);
+      const cat = PROVIDER_CATALOG[canonical];
+      return cat?.envVar || null;
     };
 
     const rawChain: Array<{ provider: string; model: string }> = Array.isArray(routingCfg.fallbackChain)
@@ -412,34 +416,48 @@ export async function handleConfigRoutes(ctx: ConfigRouteContext): Promise<boole
       : [];
 
     const fallbackChain = rawChain.map((entry) => {
-      const prov = String(entry.provider || '').toLowerCase();
-      const isLocal = localProviders.has(prov);
+      const prov = canonicalizeProviderName(entry.provider) || String(entry.provider || '').toLowerCase();
+      const cat = PROVIDER_CATALOG[prov];
+      const isLocal = Boolean(cat?.isLocal || localProviders.has(prov));
       const envName = getProviderKeyEnv(prov);
-      const hasKey = envName ? Boolean(process.env[envName]?.trim()) : true;
+      const resolvedKeys = isLocal ? [] : resolveProviderApiKeys(prov, agent.config, entry);
+      const hasKey = isLocal || prov === 'openai-compatible' ? true : resolvedKeys.length > 0;
       return {
         provider: entry.provider,
         model: entry.model,
         isLocal,
         ready: isLocal || hasKey,
-        reason: isLocal ? 'Local' : (hasKey ? 'Ready' : `Missing ${envName}`)
+        reason: isLocal ? 'Local' : (hasKey ? 'Ready' : `Missing ${envName || 'API key'}`)
       };
     });
 
     const providerNames = Array.from(
-      new Set(['gemini', 'openai', 'anthropic', 'local', 'vllm', ...Object.keys(providersCfg)])
+      new Set([
+        'gemini',
+        'openai',
+        'anthropic',
+        'local',
+        'ollama',
+        'vllm',
+        ...Object.keys(PROVIDER_CATALOG).filter((k) => k !== 'mock'),
+        ...Object.keys(providersCfg)
+      ])
     );
     const providers = providerNames.map((id) => {
-      const cfg = providersCfg[id] || {};
-      const isLocal = localProviders.has(id.toLowerCase());
+      const canonical = canonicalizeProviderName(id) || id.toLowerCase();
+      const cfg = providersCfg[id] || providersCfg[canonical] || {};
+      const cat = PROVIDER_CATALOG[canonical];
+      const isLocal = Boolean(cat?.isLocal || localProviders.has(canonical));
       const apiKeyEnv = getProviderKeyEnv(id);
-      const rawKey = apiKeyEnv ? (process.env[apiKeyEnv] || '').trim() : '';
+      const resolvedKeys = isLocal ? [] : resolveProviderApiKeys(canonical, agent.config);
+      const rawKey = resolvedKeys[0] || (apiKeyEnv ? (process.env[apiKeyEnv] || '').trim() : '');
       return {
         id,
-        model: cfg.model || null,
+        model: cfg.model || cat?.defaultModel || null,
         baseUrl: cfg.baseUrl || null,
         isLocal,
         apiKeyEnv,
-        hasKey: isLocal ? true : Boolean(rawKey),
+        hasKey: isLocal || canonical === 'openai-compatible' ? true : Boolean(rawKey),
         maskedKey: rawKey ? maskSecret(rawKey) : ''
       };
     });

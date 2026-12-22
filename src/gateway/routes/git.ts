@@ -43,12 +43,19 @@ export async function handleGitRoutes(ctx: GitRouteContext): Promise<boolean> {
     const baseRef = url.searchParams.get('base') || undefined;
     const file = url.searchParams.get('file') || undefined;
     try {
-      const diff = file
-        ? git._exec(['diff', ...(baseRef ? [baseRef] : []), '--', file])
-        : git.getDiff(baseRef);
-      sendJson(res, 200, { success: true, file: file || null, diff, empty: diff.length === 0 });
+      let safeRelFile: string | undefined;
+      if (file) {
+        const wsDir = agent.config.workspaceDir || process.cwd();
+        const realWsDir = (() => {
+          try { return fs.realpathSync(wsDir); } catch { return path.resolve(wsDir); }
+        })();
+        const safeAbs = resolveSafePath(file, wsDir, { config: agent.config });
+        safeRelFile = path.relative(realWsDir, safeAbs).replace(/\\/g, '/');
+      }
+      const diff = git.getDiff(baseRef, safeRelFile);
+      sendJson(res, 200, { success: true, file: safeRelFile || null, diff, empty: diff.length === 0 });
     } catch (err) {
-      sendJson(res, 500, { success: false, error: getErrMsg(err) });
+      sendJson(res, 400, { success: false, error: getErrMsg(err) });
     }
     return true;
   }
@@ -95,6 +102,10 @@ export async function handleGitRoutes(ctx: GitRouteContext): Promise<boolean> {
       sendJson(res, 400, { success: false, error: 'worktreePath is required' });
       return true;
     }
+    if (!git.isManagedOrRegisteredWorktree(wtPath)) {
+      sendJson(res, 403, { success: false, error: 'Security violation: worktreePath is not a managed git worktree' });
+      return true;
+    }
     try {
       const summary = git.getWorktreeSummary(wtPath);
       sendJson(res, 200, { success: true, ...summary });
@@ -111,11 +122,15 @@ export async function handleGitRoutes(ctx: GitRouteContext): Promise<boolean> {
       sendJson(res, 400, { success: false, error: 'worktreePath and branch are required' });
       return true;
     }
+    if (!git.isManagedOrRegisteredWorktree(String(data.worktreePath))) {
+      sendJson(res, 403, { success: false, error: 'Security violation: worktreePath is not a managed git worktree' });
+      return true;
+    }
     try {
       const result = git.mergeWorktree(String(data.worktreePath), String(data.branch), data.commitMessage ? String(data.commitMessage) : undefined);
       sendJson(res, 200, { success: true, ...result });
     } catch (err: unknown) {
-      sendJson(res, 500, { success: false, error: getErrMsg(err) });
+      sendJson(res, 400, { success: false, error: getErrMsg(err) });
     }
     return true;
   }
@@ -127,11 +142,15 @@ export async function handleGitRoutes(ctx: GitRouteContext): Promise<boolean> {
       sendJson(res, 400, { success: false, error: 'worktreePath is required' });
       return true;
     }
+    if (!git.isManagedOrRegisteredWorktree(String(data.worktreePath))) {
+      sendJson(res, 403, { success: false, error: 'Security violation: worktreePath is not a managed git worktree' });
+      return true;
+    }
     try {
       const result = git.discardWorktree(String(data.worktreePath), data.branch ? String(data.branch) : undefined);
       sendJson(res, 200, { success: true, ...result });
     } catch (err: unknown) {
-      sendJson(res, 500, { success: false, error: getErrMsg(err) });
+      sendJson(res, 400, { success: false, error: getErrMsg(err) });
     }
     return true;
   }

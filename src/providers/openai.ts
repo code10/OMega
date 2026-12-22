@@ -137,7 +137,7 @@ export class OpenAIProvider extends BaseProvider {
       messages: formattedMessages,
       ...(isReasoningModel ? {} : { temperature }),
       ...(supportsEffort && effort ? { reasoning_effort: effort } : isReasoningModel ? { reasoning_effort: 'medium' } : {}),
-      ...(maxTokens ? { max_tokens: maxTokens } : {}),
+      ...(maxTokens ? (isReasoningModel ? { max_completion_tokens: maxTokens } : { max_tokens: maxTokens }) : {}),
       ...(responseFormat ? { response_format: responseFormat } : {}),
       ...(useStream ? { stream: true, stream_options: { include_usage: true } } : {}),
       ...(tools && tools.length > 0 ? { tools, tool_choice: 'auto' } : {})
@@ -240,29 +240,40 @@ export class OpenAIProvider extends BaseProvider {
           return;
         }
         if (chunk.usage) usage = chunk.usage;
-        const delta = chunk.choices?.[0]?.delta;
-        if (!delta) return;
-        if (delta.content) {
-          content += delta.content;
-          onToken(delta.content);
+        const choice0 = chunk.choices?.[0];
+        const delta = choice0?.delta;
+        if (delta) {
+          if (delta.content) {
+            content += delta.content;
+            onToken(delta.content);
+          }
+          if (Array.isArray(delta.tool_calls)) {
+            for (const tc of delta.tool_calls) {
+              const idx = tc.index ?? 0;
+              if (idx > highestIdx && highestIdx >= 0) {
+                tryEmitCompleted(highestIdx);
+              }
+              if (idx > highestIdx) highestIdx = idx;
+              if (!toolCallMap.has(idx)) {
+                toolCallMap.set(idx, { id: tc.id || `call_${idx}`, name: '', argStr: '' });
+              }
+              const entry = toolCallMap.get(idx)!;
+              if (tc.id) entry.id = tc.id;
+              if (tc.function?.name) entry.name += tc.function.name;
+              if (tc.function?.arguments) entry.argStr += tc.function.arguments;
+            }
+          }
         }
-        if (Array.isArray(delta.tool_calls)) {
-          for (const tc of delta.tool_calls) {
-            const idx = tc.index ?? 0;
-            if (idx > highestIdx && highestIdx >= 0) {
-              tryEmitCompleted(highestIdx);
-            }
-            if (idx > highestIdx) highestIdx = idx;
-            if (!toolCallMap.has(idx)) {
-              toolCallMap.set(idx, { id: tc.id || `call_${idx}`, name: '', argStr: '' });
-            }
-            const entry = toolCallMap.get(idx)!;
-            if (tc.id) entry.id = tc.id;
-            if (tc.function?.name) entry.name += tc.function.name;
-            if (tc.function?.arguments) entry.argStr += tc.function.arguments;
+        if (choice0?.finish_reason === 'tool_calls' || choice0?.finish_reason === 'stop') {
+          for (const idxKey of Array.from(toolCallMap.keys()).sort((a, b) => a - b)) {
+            tryEmitCompleted(idxKey);
           }
         }
       }, { idleTimeoutMs: this.idleTimeoutMs, signal });
+
+      for (const idxKey of Array.from(toolCallMap.keys()).sort((a, b) => a - b)) {
+        tryEmitCompleted(idxKey);
+      }
 
       const toolCalls = [];
       for (const [, tc] of Array.from(toolCallMap.entries()).sort((a, b) => a[0] - b[0])) {
@@ -329,8 +340,25 @@ export class OpenAIProvider extends BaseProvider {
     promptCacheKey,
     previousResponseId
   }: Record<string, any>) {
+    // When previousResponseId is supplied, OpenAI Responses API already retains prior items server-side;
+    // send only the delta messages after the last assistant turn so call_ids are never duplicated.
+    const allMsgs = Array.isArray(messages) ? messages : [];
+    let effectiveMsgs = allMsgs;
+    if (previousResponseId && allMsgs.length > 0) {
+      let lastAssistantIdx = -1;
+      for (let i = allMsgs.length - 1; i >= 0; i--) {
+        if (allMsgs[i]?.role === 'assistant') {
+          lastAssistantIdx = i;
+          break;
+        }
+      }
+      if (lastAssistantIdx >= 0 && lastAssistantIdx + 1 < allMsgs.length) {
+        effectiveMsgs = allMsgs.slice(lastAssistantIdx + 1);
+      }
+    }
+
     const input: Array<Record<string, any>> = [];
-    for (const msg of messages || []) {
+    for (const msg of effectiveMsgs) {
       if (msg.role === 'tool') {
         input.push({
           type: 'function_call_output',

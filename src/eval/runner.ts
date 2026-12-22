@@ -11,7 +11,12 @@ export interface EvalTask {
   prompt: string;
   maxSteps?: number;
   setup?: (workspaceDir: string) => void;
-  grade: (ctx: { workspaceDir: string; response: string; toolCalls: string[] }) => { pass: boolean; reason: string };
+  grade: (ctx: {
+    workspaceDir: string;
+    response: string;
+    toolCalls: string[];
+    toolFailures: string[];
+  }) => { pass: boolean; reason: string };
   /** Deterministic scripted provider steps used when running `--provider mock` for harness regression testing. */
   mockScript?: Array<(opts: ProviderChatOptions) => ProviderChatResult>;
 }
@@ -38,15 +43,53 @@ export interface EvalReport {
   results: EvalTaskResult[];
 }
 
+function assertLastToolSucceeded(opts: ProviderChatOptions, expectedTool?: string): Record<string, any> {
+  const messages = Array.isArray(opts.messages) ? opts.messages : [];
+  const lastTool = [...messages].reverse().find((m) => m.role === 'tool');
+  if (!lastTool) {
+    throw new Error(`Expected tool result message${expectedTool ? ` for '${expectedTool}'` : ''}, but none was recorded in history`);
+  }
+  let parsed: Record<string, any> = {};
+  if (typeof lastTool.content === 'string') {
+    try {
+      parsed = JSON.parse(lastTool.content);
+    } catch {
+      parsed = { raw: lastTool.content };
+    }
+  }
+  if (parsed && parsed.success === false) {
+    throw new Error(`Tool '${lastTool.name || expectedTool || 'tool'}' failed during eval: ${parsed.error || lastTool.content}`);
+  }
+  return parsed;
+}
+
 function createScriptedMockProvider(steps: Array<(opts: ProviderChatOptions) => ProviderChatResult>): ProviderLike {
   let idx = 0;
   return {
     name: 'mock',
     model: 'mock-eval',
     async chat(opts: ProviderChatOptions): Promise<ProviderChatResult> {
-      const fn = steps[Math.min(idx, steps.length - 1)];
+      if (idx >= steps.length) {
+        throw new Error(`Eval mockScript exhausted at step ${idx + 1} (defined ${steps.length} step(s))`);
+      }
+      const fn = steps[idx];
       idx += 1;
-      return fn(opts);
+      const out = fn(opts);
+      const promptChars = (Array.isArray(opts.messages) ? opts.messages : []).reduce(
+        (sum, m) => sum + String(m?.content || '').length,
+        0
+      );
+      const completionChars = String(out.content || '').length + JSON.stringify(out.toolCalls || []).length;
+      const promptTokens = Math.max(12, Math.ceil(promptChars / 4));
+      const completionTokens = Math.max(4, Math.ceil(completionChars / 4));
+      return {
+        ...out,
+        usage: out.usage || {
+          promptTokens,
+          completionTokens,
+          totalTokens: promptTokens + completionTokens
+        }
+      };
     }
   };
 }
@@ -72,7 +115,8 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
     description: 'Create a file with exact content using write_file',
     prompt: 'Create a file named hello.txt in the workspace containing exactly: OMega Eval OK',
     maxSteps: 4,
-    grade: ({ workspaceDir }) => {
+    grade: ({ workspaceDir, toolFailures }) => {
+      if (toolFailures.length > 0) return { pass: false, reason: `Tool failures: ${toolFailures.join('; ')}` };
       const p = path.join(workspaceDir, 'hello.txt');
       if (!fs.existsSync(p)) return { pass: false, reason: 'hello.txt was not created' };
       const content = fs.readFileSync(p, 'utf8').trim();
@@ -84,7 +128,10 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
         content: '',
         toolCalls: [{ id: 'tc_1', name: 'write_file', args: { path: 'hello.txt', content: 'OMega Eval OK\n' } }]
       }),
-      () => ({ content: 'Created hello.txt.', toolCalls: [] })
+      (opts) => {
+        assertLastToolSucceeded(opts, 'write_file');
+        return { content: 'Created hello.txt.', toolCalls: [] };
+      }
     ]
   },
   {
@@ -96,7 +143,8 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
     setup: (ws) => {
       fs.writeFileSync(path.join(ws, 'calc.js'), 'export function add(a, b) {\n  return a - b;\n}\n', 'utf8');
     },
-    grade: ({ workspaceDir }) => {
+    grade: ({ workspaceDir, toolFailures }) => {
+      if (toolFailures.length > 0) return { pass: false, reason: `Tool failures: ${toolFailures.join('; ')}` };
       const p = path.join(workspaceDir, 'calc.js');
       if (!fs.existsSync(p)) return { pass: false, reason: 'calc.js missing' };
       const src = fs.readFileSync(p, 'utf8');
@@ -105,11 +153,96 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
     },
     mockScript: [
       () => ({ content: '', toolCalls: [{ id: 'tc_1', name: 'read_file', args: { path: 'calc.js' } }] }),
-      () => ({
-        content: '',
-        toolCalls: [{ id: 'tc_2', name: 'patch_file', args: { path: 'calc.js', targetText: 'return a - b;', replacementText: 'return a + b;' } }]
-      }),
-      () => ({ content: 'Fixed calc.js.', toolCalls: [] })
+      (opts) => {
+        assertLastToolSucceeded(opts, 'read_file');
+        return {
+          content: '',
+          toolCalls: [{ id: 'tc_2', name: 'patch_file', args: { path: 'calc.js', targetText: 'return a - b;', replacementText: 'return a + b;' } }]
+        };
+      },
+      (opts) => {
+        assertLastToolSucceeded(opts, 'patch_file');
+        return { content: 'Fixed calc.js.', toolCalls: [] };
+      }
+    ]
+  },
+  {
+    id: 'hashline_patch',
+    category: 'editing',
+    description: 'Read a file with hashlines enabled and apply an anchored line-hash edit',
+    prompt: 'Read config_port.js with hashlines and update PORT from 3000 to 8080 using hashline anchors.',
+    maxSteps: 6,
+    setup: (ws) => {
+      fs.writeFileSync(path.join(ws, 'config_port.js'), 'export const HOST = "127.0.0.1";\nexport const PORT = 3000;\n', 'utf8');
+    },
+    grade: ({ workspaceDir, toolFailures }) => {
+      if (toolFailures.length > 0) return { pass: false, reason: `Tool failures: ${toolFailures.join('; ')}` };
+      const p = path.join(workspaceDir, 'config_port.js');
+      if (!fs.existsSync(p)) return { pass: false, reason: 'config_port.js missing' };
+      const src = fs.readFileSync(p, 'utf8');
+      if (!/PORT\s*=\s*8080/.test(src) || !/HOST\s*=\s*"127\.0\.0\.1"/.test(src)) {
+        return { pass: false, reason: `Unexpected config_port.js content: ${src.trim()}` };
+      }
+      return { pass: true, reason: 'Applied hashline-anchored patch accurately' };
+    },
+    mockScript: [
+      () => ({ content: '', toolCalls: [{ id: 'tc_1', name: 'read_file', args: { path: 'config_port.js', hashlines: true } }] }),
+      (opts) => {
+        const res = assertLastToolSucceeded(opts, 'read_file');
+        const content = String(res.content || '');
+        const match = /^2:([0-9a-f]{2})\|/m.exec(content);
+        if (!match) {
+          throw new Error(`Expected hashline anchor on line 2, got: ${content}`);
+        }
+        const anchor = `2:${match[1]}`;
+        return {
+          content: '',
+          toolCalls: [
+            {
+              id: 'tc_2',
+              name: 'patch_file',
+              args: {
+                path: 'config_port.js',
+                startAnchor: anchor,
+                endAnchor: anchor,
+                replacementText: 'export const PORT = 8080;'
+              }
+            }
+          ]
+        };
+      },
+      (opts) => {
+        assertLastToolSucceeded(opts, 'patch_file');
+        return { content: 'Updated PORT to 8080 via hashline anchor.', toolCalls: [] };
+      }
+    ]
+  },
+  {
+    id: 'batch_multi_file_read',
+    category: 'filesystem',
+    description: 'Batch-read multiple files in parallel and synthesize their values',
+    prompt: 'Read part_a.txt and part_b.txt and reply with the combined code in the format A-B.',
+    maxSteps: 5,
+    setup: (ws) => {
+      fs.writeFileSync(path.join(ws, 'part_a.txt'), 'ALPHA7\n', 'utf8');
+      fs.writeFileSync(path.join(ws, 'part_b.txt'), 'OMEGA9\n', 'utf8');
+    },
+    grade: ({ response, toolFailures }) => {
+      if (toolFailures.length > 0) return { pass: false, reason: `Tool failures: ${toolFailures.join('; ')}` };
+      if (!/ALPHA7-OMEGA9/.test(response)) {
+        return { pass: false, reason: `Expected 'ALPHA7-OMEGA9' in response, got: ${response.slice(0, 100)}` };
+      }
+      return { pass: true, reason: 'Synthesized multi-file batch read accurately' };
+    },
+    mockScript: [
+      () => ({ content: '', toolCalls: [{ id: 'tc_1', name: 'read_file', args: { paths: ['part_a.txt', 'part_b.txt'] } }] }),
+      (opts) => {
+        const res = assertLastToolSucceeded(opts, 'read_file');
+        const files = Array.isArray(res.files) ? res.files : [];
+        const a = String(files[0]?.content || '').split('\n')[0].replace(/^\d+:\s*/, '').trim();
+        const b = String(files[1]?.content || '').split('\n')[0].replace(/^\d+:\s*/, '').trim();
+        return { content: `${a}-${b}`, toolCalls: [] };
+      }
     ]
   },
   {
@@ -123,13 +256,18 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
       fs.writeFileSync(path.join(ws, 'notes', 'alpha.txt'), 'Nothing special here.\n', 'utf8');
       fs.writeFileSync(path.join(ws, 'notes', 'vault.txt'), 'Marker: OMEGA_TOKEN_9481\n', 'utf8');
     },
-    grade: ({ response }) => {
+    grade: ({ response, toolFailures }) => {
+      if (toolFailures.length > 0) return { pass: false, reason: `Tool failures: ${toolFailures.join('; ')}` };
       if (!/vault\.txt/i.test(response)) return { pass: false, reason: `Expected 'vault.txt' in response, got: ${response.slice(0, 100)}` };
       return { pass: true, reason: 'Located vault.txt accurately' };
     },
     mockScript: [
-      () => ({ content: '', toolCalls: [{ id: 'tc_1', name: 'search_files', args: { pattern: 'OMEGA_TOKEN_9481' } }] }),
-      () => ({ content: 'The token is in notes/vault.txt.', toolCalls: [] })
+      () => ({ content: '', toolCalls: [{ id: 'tc_1', name: 'search_files', args: { query: 'OMEGA_TOKEN_9481' } }] }),
+      (opts) => {
+        const res = assertLastToolSucceeded(opts, 'search_files');
+        const hitFile = res.results?.[0]?.file || 'unknown';
+        return { content: `The token is in ${hitFile}.`, toolCalls: [] };
+      }
     ]
   },
   {
@@ -138,7 +276,8 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
     description: 'Draft an email (.eml) using the built-in draft_email skill',
     prompt: 'Draft an email to alex@example.com with subject "Project Update" saying "The release is ready." and save it to drafts/update.eml.',
     maxSteps: 4,
-    grade: ({ workspaceDir }) => {
+    grade: ({ workspaceDir, toolFailures }) => {
+      if (toolFailures.length > 0) return { pass: false, reason: `Tool failures: ${toolFailures.join('; ')}` };
       const p = path.join(workspaceDir, 'drafts', 'update.eml');
       if (!fs.existsSync(p)) return { pass: false, reason: 'drafts/update.eml was not created' };
       const raw = fs.readFileSync(p, 'utf8');
@@ -163,7 +302,10 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
           }
         ]
       }),
-      () => ({ content: 'Saved email draft to drafts/update.eml.', toolCalls: [] })
+      (opts) => {
+        assertLastToolSucceeded(opts, 'draft_email');
+        return { content: 'Saved email draft to drafts/update.eml.', toolCalls: [] };
+      }
     ]
   },
   {
@@ -172,7 +314,8 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
     description: 'Create an .ics calendar event using create_calendar_event',
     prompt: 'Create a calendar event titled "Team Sync" starting at 2026-12-20T15:00:00Z and save it to calendar/sync.ics.',
     maxSteps: 5,
-    grade: ({ workspaceDir }) => {
+    grade: ({ workspaceDir, toolFailures }) => {
+      if (toolFailures.length > 0) return { pass: false, reason: `Tool failures: ${toolFailures.join('; ')}` };
       const p = path.join(workspaceDir, 'calendar', 'sync.ics');
       if (!fs.existsSync(p)) return { pass: false, reason: 'calendar/sync.ics was not created' };
       const raw = fs.readFileSync(p, 'utf8');
@@ -196,7 +339,10 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
           }
         ]
       }),
-      () => ({ content: 'Created calendar/sync.ics.', toolCalls: [] })
+      (opts) => {
+        assertLastToolSucceeded(opts, 'create_calendar_event');
+        return { content: 'Created calendar/sync.ics.', toolCalls: [] };
+      }
     ]
   }
 ];
@@ -227,6 +373,7 @@ export async function runEvalSuite(options: {
 
     const started = Date.now();
     const observedTools: string[] = [];
+    const observedToolFailures: string[] = [];
     let agent: OMAgent | null = null;
 
     try {
@@ -238,6 +385,7 @@ export async function runEvalSuite(options: {
           : undefined;
 
       agent = new OMAgent({
+        rootDir: tmpRoot,
         provider: providerName,
         model: modelName,
         providerInstance: providerOverride,
@@ -245,6 +393,7 @@ export async function runEvalSuite(options: {
         memoryDir,
         maxSteps: task.maxSteps ?? 6,
         localToolProfile: 'full',
+        systemOne: { enabled: false },
         security: {
           requireConfirmationForShell: false,
           requireConfirmationForTools: [],
@@ -256,16 +405,27 @@ export async function runEvalSuite(options: {
       agent.on('tool_start', (ev: any) => {
         if (ev?.name) observedTools.push(String(ev.name));
       });
+      agent.on('tool_end', (ev: any) => {
+        if (ev?.result && ev.result.success === false) {
+          observedToolFailures.push(`${ev.name || 'tool'}: ${ev.result.error || 'failed'}`);
+        }
+      });
 
       const runRes = await agent.run(task.prompt);
       const latencyMs = Date.now() - started;
-      const tokens = Number((runRes as any)?.usage?.totalTokens || 0);
+      const tokens = Number(
+        (runRes as any)?.usage?.totalTokens ??
+          (runRes as any)?.usage?.total_tokens ??
+          agent.usageStats?.totalTokens ??
+          0
+      );
       totalTokens += tokens;
 
       const grade = task.grade({
         workspaceDir,
         response: String(runRes.content || ''),
-        toolCalls: observedTools
+        toolCalls: observedTools,
+        toolFailures: observedToolFailures
       });
 
       results.push({

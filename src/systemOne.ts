@@ -210,6 +210,9 @@ export class OMSystemOne {
   }
 
   private async _loadPipeline(profile: { model: string; device: string; dtype: string }): Promise<TextEmbedder> {
+    if (process.env.OM_HERMETIC_TEST === '1') {
+      throw new Error('Remote ONNX pipeline downloads are disabled in OM_HERMETIC_TEST mode');
+    }
     const transformers = await import('@huggingface/transformers');
     const extractor = await transformers.pipeline('feature-extraction', profile.model, {
       device: profile.device as any,

@@ -3,7 +3,7 @@ import net from 'node:net';
 import path from 'node:path';
 import tls from 'node:tls';
 import type { SkillContext, SkillDefinition } from '../types.js';
-import { resolveSafePath } from './filesystem/pathGuards.js';
+import { assertWritablePath, resolveSafePath } from './filesystem/pathGuards.js';
 import { openSystemTarget } from '../utils/notify.js';
 import { buildMcpConfigSnippet, getConnectorPreset, listConnectorPresets } from '../mcp/presets.js';
 
@@ -221,7 +221,13 @@ export const assistantSkills: SkillDefinition<any>[] = [
     ) => {
       const slug = sanitizeHeader(subject).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'email';
       const defaultPath = path.join('drafts', `${slug}-${Date.now().toString(36)}.eml`);
-      const target = resolveSafePath(savePath || defaultPath, context.config?.workspaceDir, context);
+      let target: string;
+      try {
+        target = resolveSafePath(savePath || defaultPath, context.config?.workspaceDir, context);
+        assertWritablePath(target, context);
+      } catch (err: any) {
+        return { success: false, error: err?.message || String(err) };
+      }
       const eml = formatRfc2822Email({
         from: process.env.SMTP_FROM || process.env.SMTP_USER,
         to,
@@ -322,6 +328,7 @@ export const assistantSkills: SkillDefinition<any>[] = [
         const ics = formatIcsCalendarEvent({ title, start, end, location, description });
         const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'event';
         const target = resolveSafePath(savePath || path.join('calendar', `${slug}-${Date.now().toString(36)}.ics`), context.config?.workspaceDir, context);
+        assertWritablePath(target, context);
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.writeFileSync(target, ics, 'utf8');
 

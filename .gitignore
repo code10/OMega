@@ -23,8 +23,10 @@ dist/
 *.gguf
 *.safetensors
 *.onnx
+*.uqff
 .omega/bin/
 .omega/llama-cpp/
+.omega/mistralrs/
 
 # Agent Runtime State, Sandboxes & Caches
 /memory/

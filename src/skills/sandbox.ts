@@ -63,7 +63,7 @@ function defaultBinaryProbe(bin: string): boolean {
   return ok;
 }
 
-export function toWslPath(winPath: string): string {
+function toWslPath(winPath: string): string {
   const direct = String(winPath || '').replace(/\\/g, '/');
   const directMatch = direct.match(/^([A-Za-z]):\/(.*)$/);
   if (directMatch) {
@@ -111,10 +111,19 @@ export function detectSandboxBackend(
   return 'none';
 }
 
-const WIN_JOB_HELPER_PATH = path.join(os.tmpdir(), 'om-winjob-v2.exe');
+function resolveWinJobHelperPath(): string {
+  try {
+    const userBinDir = path.join(os.homedir(), '.omega', 'bin');
+    fs.mkdirSync(userBinDir, { recursive: true });
+    return path.join(userBinDir, 'om-winjob-v2.exe');
+  } catch {
+    return path.join(os.tmpdir(), `om-winjob-v2-${os.userInfo().uid ?? 'local'}.exe`);
+  }
+}
 
 function getOrBuildWinJobHelper(): string | null {
-  if (fs.existsSync(WIN_JOB_HELPER_PATH)) return WIN_JOB_HELPER_PATH;
+  const helperPath = resolveWinJobHelperPath();
+  if (fs.existsSync(helperPath)) return helperPath;
   const csharp = [
     'using System;',
     'using System.Runtime.InteropServices;',
@@ -225,7 +234,7 @@ function getOrBuildWinJobHelper(): string | null {
     '}'
   ].join('\n');
 
-  const tmpOut = `${WIN_JOB_HELPER_PATH}.${process.pid}.tmp.exe`;
+  const tmpOut = `${helperPath}.${process.pid}.tmp.exe`;
   const b64 = Buffer.from(csharp, 'utf8').toString('base64');
   const buildCmd = `$src=[System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}')); Add-Type -OutputAssembly '${tmpOut.replace(/'/g, "''")}' -OutputType ConsoleApplication -TypeDefinition $src`;
   try {
@@ -235,11 +244,11 @@ function getOrBuildWinJobHelper(): string | null {
     });
     if (fs.existsSync(tmpOut)) {
       try {
-        fs.renameSync(tmpOut, WIN_JOB_HELPER_PATH);
+        fs.renameSync(tmpOut, helperPath);
       } catch {
-        if (!fs.existsSync(WIN_JOB_HELPER_PATH)) return tmpOut;
+        if (!fs.existsSync(helperPath)) return tmpOut;
       }
-      return WIN_JOB_HELPER_PATH;
+      return helperPath;
     }
   } catch {
     try {

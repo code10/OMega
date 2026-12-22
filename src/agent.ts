@@ -31,7 +31,6 @@ import { OMAuditLedger } from './audit.js';
 import { HarnessRuntime } from './runtime.js';
 import { EmbeddingService } from './embeddingService.js';
 import { RunEventBus } from './eventBus.js';
-import { FastPathRouter, type FastPathRoute } from './agent/fastPath.js';
 import { countTokens, estimateMessagesTokens, getModelContextLimit } from './tokenizer.js';
 import type {
   AgentActivityEntry,
@@ -116,7 +115,6 @@ export class OMAgent extends EventEmitter {
   runtime: HarnessRuntime;
   embeddingService: EmbeddingService;
   eventBus: RunEventBus;
-  fastPath: FastPathRouter;
   private _ownsRuntime: boolean;
   private _routerEventUnsub: (() => void) | null;
   memory: OMMemory;
@@ -131,6 +129,7 @@ export class OMAgent extends EventEmitter {
   activityLog: AgentActivityEntry[];
   sessionId: string;
   _watchers: fs.FSWatcher[];
+  _watchDebounceTimer: NodeJS.Timeout | null = null;
   _ignoreWatchUntil: number;
   _toolsCache: Map<string, any[]>;
   _loadedDeferredTools: Set<string>;
@@ -233,7 +232,6 @@ export class OMAgent extends EventEmitter {
 
     this.embeddingService = this.runtime.embeddingService;
     this.eventBus = this.runtime.eventBus;
-    this.fastPath = this.runtime.fastPath;
     this.memory = this.runtime.memory;
     const sameWorkspace = this.runtime.isSameWorkspace(this.config.workspaceDir);
     this.execution = options.executionBackend
@@ -435,12 +433,13 @@ export class OMAgent extends EventEmitter {
    */
   startWatching() {
     this.stopWatching();
-    let debounceTimer: NodeJS.Timeout | null = null;
 
     const triggerReload = (source: string) => {
       if (source === 'config' && Date.now() < this._ignoreWatchUntil) return;
-      if (debounceTimer) clearTimeout(debounceTimer);
-      debounceTimer = setTimeout(async () => {
+      if (this._watchDebounceTimer) clearTimeout(this._watchDebounceTimer);
+      this._watchDebounceTimer = setTimeout(async () => {
+        this._watchDebounceTimer = null;
+        if (this._watchers.length === 0) return;
         try {
           const prevSkillsCount = this.skills.list().length;
           if (source === 'skills') {
@@ -462,6 +461,7 @@ export class OMAgent extends EventEmitter {
           log.warn(`Hot-reload watcher error (${source}): ${err.message}`);
         }
       }, 150);
+      this._watchDebounceTimer.unref?.();
     };
 
     for (const file of [path.join(this.config.rootDir, '.env'), path.join(this.config.rootDir, 'om.config.json')]) {
@@ -490,6 +490,10 @@ export class OMAgent extends EventEmitter {
   }
 
   stopWatching() {
+    if (this._watchDebounceTimer) {
+      clearTimeout(this._watchDebounceTimer);
+      this._watchDebounceTimer = null;
+    }
     for (const w of this._watchers) {
       try {
         w.close();
@@ -524,14 +528,6 @@ export class OMAgent extends EventEmitter {
   registerSkill(skill: SkillDefinition) {
     this.skills.register(skill, 'custom');
     this._emitConfigUpdate();
-    return this;
-  }
-
-  /**
-   * Register a deterministic zero-token FastPath route evaluated before the LLM loop.
-   */
-  registerFastPath(route: FastPathRoute) {
-    this.fastPath.register(route);
     return this;
   }
 

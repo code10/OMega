@@ -11,9 +11,7 @@ import { createExecutionBackend } from './execution/remote.js';
 import { OMAuditLedger } from './audit.js';
 import { EmbeddingService } from './embeddingService.js';
 import { RunEventBus } from './eventBus.js';
-import { TriggerScheduler } from './scheduler.js';
 import { WorktreePool } from './worktreePool.js';
-import { FastPathRouter } from './agent/fastPath.js';
 import { TerminalSessionManager } from './skills/terminal.js';
 import { LspClientManager } from './skills/codeIntel.js';
 import type { ExecutionBackend, OMAgentOptions, OMConfig } from './types.js';
@@ -39,9 +37,7 @@ export class HarnessRuntime {
   snapshots: WorkspaceSnapshotManager;
   audit: OMAuditLedger;
   eventBus: RunEventBus;
-  scheduler: TriggerScheduler;
   worktreePool: WorktreePool;
-  fastPath: FastPathRouter;
   terminalManager: TerminalSessionManager;
   lspManager: LspClientManager;
   initialized: boolean;
@@ -92,15 +88,10 @@ export class HarnessRuntime {
     });
     this.mcpManager = new MCPManager();
     this.snapshots = new WorkspaceSnapshotManager(this.config.workspaceDir, null, this.execution);
-    this.scheduler = new TriggerScheduler();
     const rawCfg = this.config as unknown as Record<string, unknown>;
     this.worktreePool = new WorktreePool(this.git, {
       maxWarm: Number(rawCfg.worktreePoolSize ?? 0)
     });
-    this.fastPath = new FastPathRouter(
-      options.fastPath || (rawCfg.fastPath as Record<string, unknown> | undefined) || {},
-      { embeddingService: this.embeddingService }
-    );
     this.terminalManager = new TerminalSessionManager();
     this.lspManager = new LspClientManager();
     this.audit = new OMAuditLedger(this.config.memoryDir, {
@@ -212,7 +203,6 @@ export class HarnessRuntime {
     this._closed = true;
     this._auditUnsub?.();
     this._auditUnsub = null;
-    this.scheduler.stopAll();
     this.worktreePool.drain();
     await this.eventBus.flush();
     this.eventBus.clear();

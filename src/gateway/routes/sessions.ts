@@ -33,8 +33,8 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
     return true;
   }
 
-  // POST /api/clear or POST /api/sessions/clear
-  if ((pathname === '/api/clear' || pathname === '/api/sessions/clear') && req.method === 'POST') {
+  // POST /api/clear
+  if (pathname === '/api/clear' && req.method === 'POST') {
     const activeAgent = sessionManager?.getAgent ? sessionManager.getAgent() : agent;
     const cleared = activeAgent.clearCurrentSession();
     sendJson(res, 200, {
@@ -125,8 +125,8 @@ export async function handleSessionRoutes(ctx: SessionRouteContext): Promise<boo
     return true;
   }
 
-  // POST /api/sessions/reset-counter or /api/sessions/clear-all
-  if ((pathname === '/api/sessions/reset-counter' || pathname === '/api/sessions/clear-all') && req.method === 'POST') {
+  // POST /api/sessions/reset-counter
+  if (pathname === '/api/sessions/reset-counter' && req.method === 'POST') {
     try {
       const resetRes = sessionManager?.resetAllSessions
         ? sessionManager.resetAllSessions()

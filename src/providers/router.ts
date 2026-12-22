@@ -58,7 +58,7 @@ export type ExecutionPhase = 'explore' | 'plan' | 'edit' | 'verify' | 'synthesiz
 
 export type RoutingPrivacyMode = 'local_only' | 'cloud_cost_saver' | 'hybrid_opt_in';
 
-export function normalizePrivacyMode(raw?: string): RoutingPrivacyMode {
+function normalizePrivacyMode(raw?: string): RoutingPrivacyMode {
   const v = String(raw || '').trim().toLowerCase().replace(/-/g, '_');
   if (v === 'cloud_cost_saver' || v === 'hybrid_opt_in' || v === 'local_only') return v;
   return 'local_only';
@@ -300,9 +300,23 @@ export class ModelRouter {
     if (this.providerFactory === createProvider && this._providerCache.has(cacheKey)) {
       return this._providerCache.get(cacheKey);
     }
+    // Strip primary-provider-specific top-level overrides (`baseUrl`, `apiKey`, `model`, `headers`)
+    // when instantiating a different provider so credentials and endpoints never leak across providers.
+    const cfgProvider = String(this.config?.provider || '').toLowerCase();
+    const sameProvider = Boolean(cfgProvider && cfgProvider === pName);
+    const sanitizedBaseConfig: Record<string, any> = { ...this.config };
+    if (!sameProvider) {
+      delete sanitizedBaseConfig.provider;
+      delete sanitizedBaseConfig.model;
+      delete sanitizedBaseConfig.baseUrl;
+      delete sanitizedBaseConfig.apiKey;
+      delete sanitizedBaseConfig.headers;
+    }
     const inst = this.providerFactory({
-      ...this.config,
+      ...sanitizedBaseConfig,
       ...target,
+      provider: pName,
+      model: mName,
       ...(chosenKey ? { apiKey: chosenKey } : {})
     });
     if (this.providerFactory === createProvider) {
@@ -431,7 +445,9 @@ export class ModelRouter {
   }
 
   _recordUsage(sessionId: string | undefined, provider: string, model: string, usage: any) {
-    const tok = Number(usage?.total_tokens ?? usage?.totalTokenCount ?? 0) || 0;
+    const promptTok = Number(usage?.promptTokens ?? usage?.prompt_tokens ?? usage?.input_tokens ?? usage?.promptTokenCount ?? 0) || 0;
+    const compTok = Number(usage?.completionTokens ?? usage?.completion_tokens ?? usage?.output_tokens ?? usage?.candidatesTokenCount ?? 0) || 0;
+    const tok = Number(usage?.totalTokens ?? usage?.total_tokens ?? usage?.totalTokenCount ?? (promptTok + compTok)) || (promptTok + compTok);
     const costUsd = ModelRouter.isLocalProvider(provider) ? 0 : ModelRouter.estimateCost(provider, model, usage);
     this.stats.totalTokens += tok;
     this.stats.estimatedCostUsd += costUsd;
@@ -807,22 +823,33 @@ export class ModelRouter {
           if (hedgeErr?.name === 'AbortError' || effectiveChatParams.signal?.aborted) {
             throw hedgeErr;
           }
+          if (hedgeErr?._emittedTokens > 0) {
+            this.onEvent('stream_reset', {
+              provider: activePrimaryName,
+              model: activePrimaryModel,
+              emittedTokens: hedgeErr._emittedTokens,
+              reason: hedgeErr.message
+            });
+          }
+          const primaryKeyId = this._resolveKeyId(activePrimary);
           // Immediate non-retryable errors skip retry loop and fail over directly
           if (ModelRouter.isContextLimitError(hedgeErr)) {
             return this._executeFailover(activePrimary, effectiveChatParams, hedgeErr, 'context_limit', options);
           }
+          if (ModelRouter.isTerminalKeyError(hedgeErr)) {
+            this._handleScopedFailure(activePrimaryName, activePrimaryModel, primaryKeyId, hedgeErr);
+            return this._executeFailover(activePrimary, effectiveChatParams, hedgeErr, 'terminal_key_error', options);
+          }
           if (ModelRouter.isRateLimitError(hedgeErr)) {
-            this.markCooldown(activePrimaryName, activePrimaryModel, hedgeErr.retryAfterMs);
+            this._handleScopedFailure(activePrimaryName, activePrimaryModel, primaryKeyId, hedgeErr);
             return this._executeFailover(activePrimary, effectiveChatParams, hedgeErr, 'rate_limit', options);
           }
           if (hedgeErr.status === 408 || hedgeErr.status === 529 || /overloaded_error/i.test(String(hedgeErr.message || ''))) {
-            this.markCooldown(activePrimaryName, activePrimaryModel, hedgeErr.retryAfterMs || this.routingConfig.overloadCooldownMs || 8000);
+            this._handleScopedFailure(activePrimaryName, activePrimaryModel, primaryKeyId, hedgeErr);
             return this._executeFailover(activePrimary, effectiveChatParams, hedgeErr, 'provider_overload', options);
           }
           if (this._isNonTransientHttpError(hedgeErr)) {
-            if (hedgeErr.status === 401 || hedgeErr.status === 403 || hedgeErr.status === 404) {
-              this.markCooldown(activePrimaryName, activePrimaryModel);
-            }
+            this._handleScopedFailure(activePrimaryName, activePrimaryModel, primaryKeyId, hedgeErr);
             return this._executeFailover(activePrimary, effectiveChatParams, hedgeErr, 'provider_error', options);
           }
           // Transient error already consumed attempt 0 — resume at retry attempt 1 so we don't double-attempt primary

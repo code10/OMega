@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { defaultLocalExecutionBackend } from './execution/backend.js';
 import type { ExecutionBackend } from './types.js';
@@ -92,22 +93,66 @@ export class OMGitManager {
     return { branch, clean: files.length === 0, files };
   }
 
+  validateRef(rawRef: string): string {
+    const cleaned = String(rawRef || '').trim();
+    if (!cleaned || cleaned.startsWith('-') || /[\r\n\0]/.test(cleaned)) {
+      throw new Error(`Invalid git ref '${rawRef}': refs must not start with '-' or contain control characters.`);
+    }
+    return cleaned;
+  }
+
+  /**
+   * Verify that a target worktree path belongs to `.om-worktrees`, an ephemeral `omega-*` temp dir,
+   * or an active git worktree registered with this repository (prevents arbitrary directory deletion).
+   */
+  isManagedOrRegisteredWorktree(worktreePath: string): boolean {
+    const absPath = path.resolve(this.workspaceDir, worktreePath);
+    if (absPath.toLowerCase() === this.workspaceDir.toLowerCase()) return false;
+    const managedRoot = path.join(this.workspaceDir, '.om-worktrees');
+    const relManaged = path.relative(managedRoot, absPath);
+    if (relManaged && !relManaged.startsWith('..') && !path.isAbsolute(relManaged)) {
+      return true;
+    }
+    const tmpRoot = path.resolve(os.tmpdir());
+    const relTmp = path.relative(tmpRoot, absPath);
+    if (
+      relTmp &&
+      !relTmp.startsWith('..') &&
+      !path.isAbsolute(relTmp) &&
+      /^omega-(?:wt|pipe|subagent)-/i.test(relTmp.split(path.sep)[0] || '')
+    ) {
+      return true;
+    }
+    try {
+      const porcelain = this._exec(['worktree', 'list', '--porcelain']);
+      const targetNorm = absPath.replace(/\\/g, '/').toLowerCase();
+      for (const line of porcelain.split(/\r?\n/)) {
+        if (line.startsWith('worktree ')) {
+          const wt = path.resolve(line.slice('worktree '.length).trim()).replace(/\\/g, '/').toLowerCase();
+          if (wt === targetNorm && wt !== this.workspaceDir.replace(/\\/g, '/').toLowerCase()) {
+            return true;
+          }
+        }
+      }
+    } catch {
+      // ignore if git worktree list fails
+    }
+    return false;
+  }
+
   /**
    * Get unified diff for working tree or against a base ref.
    * @param {string} [baseRef]
    * @returns {string}
    */
-  getDiff(baseRef?: string) {
+  getDiff(baseRef?: string, filePath?: string) {
     if (baseRef !== undefined && baseRef !== '') {
-      const cleaned = String(baseRef).trim();
-      if (!cleaned || cleaned.startsWith('-') || /[\r\n\0]/.test(cleaned)) {
-        throw new Error(`Invalid git ref '${baseRef}': refs must not start with '-' or contain control characters.`);
-      }
+      const cleaned = this.validateRef(baseRef);
       // Verify the revision resolves cleanly before passing to git diff
       this._exec(['rev-parse', '--verify', `${cleaned}^{commit}`]);
-      return this._exec(['diff', cleaned, '--']);
+      return this._exec(['diff', cleaned, '--', ...(filePath ? [filePath] : [])]);
     }
-    return this._exec(['diff', '--']);
+    return this._exec(['diff', '--', ...(filePath ? [filePath] : [])]);
   }
 
   /**
@@ -116,12 +161,13 @@ export class OMGitManager {
    * @returns {{ branch: string, created: boolean }}
    */
   createBranch(branchName: string) {
+    const cleanBranch = this.validateRef(branchName);
     try {
-      this._exec(['checkout', '-b', branchName]);
-      return { branch: branchName, created: true };
+      this._exec(['checkout', '-b', cleanBranch]);
+      return { branch: cleanBranch, created: true };
     } catch (_) {
-      this._exec(['checkout', branchName]);
-      return { branch: branchName, created: false };
+      this._exec(['checkout', cleanBranch]);
+      return { branch: cleanBranch, created: false };
     }
   }
 
@@ -132,11 +178,12 @@ export class OMGitManager {
    * @returns {{ worktreePath: string, branch: string }}
    */
   createWorktree(worktreePath: string, branchName = `om-wt-${Date.now().toString(36)}`) {
+    const cleanBranch = this.validateRef(branchName);
     const absPath = path.resolve(this.workspaceDir, worktreePath);
     this.execution.mkdir(path.dirname(absPath), { recursive: true });
-    this._exec(['worktree', 'add', '-b', branchName, absPath]);
+    this._exec(['worktree', 'add', '-b', cleanBranch, absPath]);
     this._linkWorktreeDependencies(absPath);
-    return { worktreePath: absPath, branch: branchName };
+    return { worktreePath: absPath, branch: cleanBranch };
   }
 
   /**
@@ -177,14 +224,15 @@ export class OMGitManager {
    */
   removeWorktree(worktreePath: string, force = true) {
     const absPath = path.resolve(this.workspaceDir, worktreePath);
+    const isSafeManaged = this.isManagedOrRegisteredWorktree(absPath);
     this._unlinkWorktreeDependencies(absPath);
     const args = force ? ['worktree', 'remove', '--force', absPath] : ['worktree', 'remove', absPath];
     try {
       this._exec(args);
     } catch (err: any) {
-      if (!force) throw err;
+      if (!force || !isSafeManaged) throw err;
       // On Windows, NTFS/AV can briefly hold a handle during `git worktree remove --force`.
-      // Fall back to retryable directory removal + `git worktree prune`.
+      // Fall back to retryable directory removal + `git worktree prune` ONLY for verified worktrees.
       try {
         if (this.execution.exists(absPath)) {
           this.execution.rm?.(absPath, { recursive: true, force: true });
@@ -253,33 +301,35 @@ export class OMGitManager {
    * and remove the temporary worktree and branch.
    */
   mergeWorktree(worktreePath: string, branchName: string, commitMessage = `OMega task merge (${branchName})`) {
+    const cleanBranch = this.validateRef(branchName);
     const absPath = path.resolve(this.workspaceDir, worktreePath);
     const wtGit = new OMGitManager(absPath, this.execution);
     const wtStatus = wtGit.getStatus();
     if (!wtStatus.clean) {
       wtGit.commit(commitMessage);
     }
-    this._exec(['merge', '--no-ff', branchName, '-m', commitMessage]);
-    this.discardWorktree(absPath, branchName);
-    return { merged: true, branch: branchName };
+    this._exec(['merge', '--no-ff', cleanBranch, '-m', commitMessage]);
+    this.discardWorktree(absPath, cleanBranch);
+    return { merged: true, branch: cleanBranch };
   }
 
   /**
    * Remove an isolated worktree and optionally delete its temporary branch.
    */
   discardWorktree(worktreePath: string, branchName?: string) {
+    const cleanBranch = branchName ? this.validateRef(branchName) : undefined;
     const absPath = path.resolve(this.workspaceDir, worktreePath);
     if (this.execution.exists(absPath)) {
       this.removeWorktree(absPath, true);
     }
-    if (branchName && branchName !== 'HEAD') {
+    if (cleanBranch && cleanBranch !== 'HEAD') {
       try {
-        this._exec(['branch', '-D', branchName]);
+        this._exec(['branch', '-D', cleanBranch]);
       } catch (_) {
         // Ignore if branch was already deleted or doesn't exist
       }
     }
-    return { discarded: true, branch: branchName || null };
+    return { discarded: true, branch: cleanBranch || null };
   }
 
   /**

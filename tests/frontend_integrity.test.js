@@ -38,6 +38,7 @@ test('Frontend HTML partials, CSS modules, and DOM IDs integrity', async () => {
       'effortLowBtn',
       'effortMedBtn',
       'effortHighBtn',
+      'worktreeToggleBtn',
       'routingControlsSection',
       'machinePermissionsSection',
       'clearWorkspaceArtifactsBtn',

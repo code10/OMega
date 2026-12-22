@@ -117,13 +117,15 @@ async function consumeNDJSONStream(
   const emitLine = (line: string) => {
     const trimmed = line.trim();
     if (!trimmed) return;
+    let parsed: unknown;
     try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object') {
-        onChunk(parsed as Record<string, any>);
-      }
+      parsed = JSON.parse(trimmed);
     } catch {
-      // Ignore malformed trailing fragments
+      // Ignore malformed trailing JSON fragments only
+      return;
+    }
+    if (parsed && typeof parsed === 'object') {
+      onChunk(parsed as Record<string, any>);
     }
   };
 
@@ -186,7 +188,7 @@ export class OllamaProvider extends BaseProvider {
       parsePositiveInt(options.numCtx) ||
       parsePositiveInt(process.env.OM_CONTEXT_LENGTH) ||
       parsePositiveInt(process.env.OLLAMA_NUM_CTX) ||
-      65536;
+      16384;
     this.keepAlive = options.keepAlive ?? process.env.OLLAMA_KEEP_ALIVE;
     this.headers = { ...options.headers };
   }

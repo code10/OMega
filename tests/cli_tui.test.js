@@ -5,10 +5,6 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createTempWorkspace } from './helpers/testHarness.js';
 import {
-  renderColoredDiff,
-  parseDiffHunks,
-  buildSingleHunkPatch,
-  renderHunkBox,
   ToolTreeRenderer,
   renderContextGauge,
   formatStatusHud,
@@ -17,40 +13,7 @@ import {
 } from '../dist/cli/tui.js';
 
 describe('CLI & Interactive TUI Unit Contracts (tui.ts & bin/om.js)', () => {
-  it('1. Parses unified git diffs into standalone hunks and renders ANSI diff/hunk boxes', () => {
-    const sampleDiff = [
-      'diff --git a/src/app.ts b/src/app.ts',
-      'index 1111111..2222222 100644',
-      '--- a/src/app.ts',
-      '+++ b/src/app.ts',
-      '@@ -1,3 +1,3 @@',
-      ' const a = 1;',
-      '-const b = 2;',
-      '+const b = 3;',
-      ' export { a, b };'
-    ].join('\n');
-
-    const colored = renderColoredDiff(sampleDiff);
-    assert.ok(colored.includes('src/app.ts'));
-    assert.ok(colored.includes('+const b = 3;'));
-    assert.ok(renderColoredDiff('').includes('(no diff)'));
-
-    const hunks = parseDiffHunks(sampleDiff);
-    assert.equal(hunks.length, 1);
-    assert.equal(hunks[0].file, 'src/app.ts');
-    assert.equal(hunks[0].oldStart, 1);
-    assert.equal(hunks[0].newStart, 1);
-
-    const patch = buildSingleHunkPatch(hunks[0]);
-    assert.ok(patch.includes('--- a/src/app.ts'));
-    assert.ok(patch.includes('+const b = 3;'));
-
-    const box = renderHunkBox(hunks[0], 0, 1, 'accepted');
-    assert.ok(box.includes('Hunk 1/1'));
-    assert.ok(box.includes('[ACCEPTED]'));
-  });
-
-  it('2. ToolTreeRenderer renders clean non-TTY and TTY trees and stops timers cleanly', () => {
+  it('1. ToolTreeRenderer renders clean non-TTY and TTY trees and stops timers cleanly', () => {
     const chunks = [];
     const fakeStream = {
       isTTY: false,

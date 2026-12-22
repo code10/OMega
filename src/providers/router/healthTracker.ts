@@ -239,8 +239,9 @@ export class ProviderHealthTracker {
       lastSuccessAt: null
     };
     state.consecutiveRateLimits = Math.min(state.consecutiveRateLimits + 1, 6);
+    const hardCapMs = Math.max(maxMs, 3_600_000);
     const duration = retryAfterMs && retryAfterMs > 0
-      ? retryAfterMs
+      ? Math.min(retryAfterMs, hardCapMs)
       : Math.min(baseMs * Math.pow(2, state.consecutiveRateLimits - 1), maxMs);
     state.cooldownUntil = now + duration;
     this.keyStates.set(ck, state);
@@ -613,8 +614,9 @@ export class ProviderHealthTracker {
   }
 
   markCooldown(provider: string, model?: string, retryAfterMs?: number): void {
-    const duration = retryAfterMs || this._getConfig().rateLimitCooldownMs || 60000;
-    if (duration <= 0) return;
+    const rawDuration = retryAfterMs || this._getConfig().rateLimitCooldownMs || 60000;
+    if (rawDuration <= 0) return;
+    const duration = Math.min(rawDuration, 3_600_000);
     const k = this.key(provider, model);
     this._halfOpenProbeInFlight.delete(k);
     const m = this.providerMetrics.get(k);

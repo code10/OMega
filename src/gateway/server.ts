@@ -1,5 +1,4 @@
 import http from 'node:http';
-import https from 'node:https';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,40 +17,14 @@ import { handlePluginRoutes } from './routes/plugins.js';
 import { handleOpenAICompatRoutes } from './routes/openaiCompat.js';
 import { detectSandboxBackend } from '../skills/sandbox.js';
 import {
-  authenticateRequestAsync,
+  authenticateLocalRequest,
   FixedWindowRateLimiter,
-  getRequiredRole,
-  hasRole,
-  JwksKeyCache,
   resolveClientIp,
-  type AuthenticatedUser,
-  type GatewayAuthConfig
+  type AuthenticatedUser
 } from './auth.js';
-import {
-  assertProductionPreflight,
-  formatPrometheusMetrics,
-  isProductionMode
-} from './production.js';
-import { TenantRegistry } from './tenantManager.js';
-import {
-  RedisLockStore,
-  RedisRateLimitStore,
-  type DistributedLockStore,
-  type RateLimitStore
-} from './distributedState.js';
-import { createSecretProvider, type CompositeSecretProvider } from '../utils/secretProvider.js';
 import { createLogger } from '../utils/logger.js';
 
 const gatewayLog = createLogger('Gateway');
-
-function loadPemInput(input?: string | Buffer): string | Buffer | undefined {
-  if (!input) return undefined;
-  if (Buffer.isBuffer(input)) return input;
-  const trimmed = String(input).trim();
-  if (!trimmed) return undefined;
-  if (trimmed.startsWith('-----BEGIN ')) return trimmed;
-  return fs.readFileSync(path.resolve(trimmed));
-}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -61,16 +34,9 @@ const PUBLIC_DIRS = [
 ];
 
 /**
- * Start the OMega HTTP and SSE Server
+ * Start the OMega Local HTTP and SSE Web Gateway
  */
 export async function startGateway(options: Record<string, any> = {}) {
-  const secretProvider: CompositeSecretProvider =
-    options.secretProvider ||
-    createSecretProvider(options.secrets || {});
-  if (secretProvider.providers.some((p) => p.name !== 'env')) {
-    await secretProvider.reloadIntoEnv().catch(() => {});
-  }
-
   const config = loadConfig(options);
   const agent = new OMAgent(config);
   await agent.init();
@@ -78,16 +44,9 @@ export async function startGateway(options: Record<string, any> = {}) {
 
   const port = options.port ?? config.gateway?.port ?? 3000;
   const host = options.host || config.gateway?.host || '127.0.0.1';
-  const redisUrl = String(
-    options.redisUrl || (config.gateway as Record<string, any>)?.redisUrl || process.env.OM_REDIS_URL || ''
-  ).trim();
-  const rateLimitStore: RateLimitStore | null =
-    options.rateLimitStore || (redisUrl ? new RedisRateLimitStore(redisUrl) : null);
-  const lockStore: DistributedLockStore | null =
-    options.lockStore || (redisUrl ? new RedisLockStore(redisUrl) : null);
 
-  const sessionManager = new SessionManager(agent, { lockStore });
-  const sseClients = new Set<{ res: http.ServerResponse; ownerId: string }>();
+  const sessionManager = new SessionManager(agent);
+  const sseClients = new Set<http.ServerResponse>();
   const pluginManager = new PluginManager(config.memoryDir);
   pluginManager.syncInitialState(agent);
 
@@ -97,58 +56,13 @@ export async function startGateway(options: Record<string, any> = {}) {
   const isEphemeralToken = !explicitToken;
   const authToken = explicitToken || crypto.randomBytes(24).toString('hex');
   const allowSkillCreation = Boolean(options.allowSkillCreation ?? config.gateway?.allowSkillCreation ?? false);
-  const trustProxy = Boolean(
-    options.trustProxy ?? (config.gateway as Record<string, any>)?.trustProxy ?? (process.env.OM_TRUST_PROXY === 'true')
-  );
-  const publicMetrics = Boolean(
-    options.publicMetrics ?? (config.gateway as Record<string, any>)?.publicMetrics ?? (process.env.OM_METRICS_PUBLIC === 'true')
-  );
-  const authConfig: GatewayAuthConfig = {
-    mode: 'local',
-    ...config.gateway?.auth,
-    ...options.auth
-  };
-  const isMultiUser = authConfig.mode === 'multiuser';
-  const productionMode = isProductionMode(options, config);
 
-  if (productionMode) {
-    try {
-      const preflight = assertProductionPreflight({
-        host,
-        config,
-        authConfig,
-        isEphemeralToken,
-        sandboxBackend: options.sandboxBackend
-      });
-      for (const w of preflight.warnings) {
-        gatewayLog.warn(w);
-      }
-    } catch (err) {
-      await agent.close?.().catch(() => {});
-      throw err;
-    }
-  }
-
-  const jwksUri = authConfig.jwksUri || process.env.OM_JWKS_URI || '';
-  const jwksCache = jwksUri ? new JwksKeyCache(jwksUri, authConfig.jwksCacheTtlMs) : null;
   const apiRateLimiter = new FixedWindowRateLimiter(
     Number(options.rateLimitPerMinute ?? (config.gateway as Record<string, any>)?.rateLimitPerMinute ?? 300),
-    60_000,
-    rateLimitStore
+    60_000
   );
   const startedAtMs = Date.now();
   let isShuttingDown = false;
-  const httpRequestCounts = new Map<string, number>();
-
-  const rawTls = options.tls || (config.gateway as Record<string, any>)?.tls || {};
-  const tlsCert = loadPemInput(rawTls.cert || process.env.OM_TLS_CERT);
-  const tlsKey = loadPemInput(rawTls.key || process.env.OM_TLS_KEY);
-  const tlsCa = loadPemInput(rawTls.ca || process.env.OM_TLS_CA);
-  const tlsEnabled = Boolean(tlsCert && tlsKey);
-  const mtlsEnabled = Boolean(
-    tlsEnabled && (rawTls.mtls === true || rawTls.requestCert === true || process.env.OM_TLS_MTLS === 'true' || tlsCa)
-  );
-  const protocol = tlsEnabled ? 'https' : 'http';
 
   const getAllowedOrigins = (): string[] => {
     if (Array.isArray(config.gateway?.allowedOrigins)) {
@@ -159,19 +73,16 @@ export async function startGateway(options: Record<string, any> = {}) {
     }
     const addr = server?.address();
     const activePort = typeof addr === 'object' && addr ? addr.port : port;
-    return [`${protocol}://127.0.0.1:${activePort}`, `${protocol}://localhost:${activePort}`];
+    return [`http://127.0.0.1:${activePort}`, `http://localhost:${activePort}`];
   };
 
-  const broadcastSSE = (eventName: string, dataObj: any, targetOwnerId?: string) => {
+  const broadcastSSE = (eventName: string, dataObj: any) => {
     const payload = JSON.stringify(dataObj);
-    for (const client of sseClients) {
-      if (isMultiUser && targetOwnerId && client.ownerId !== targetOwnerId) {
-        continue;
-      }
+    for (const clientRes of sseClients) {
       try {
-        client.res.write(`event: ${eventName}\ndata: ${payload}\n\n`);
+        clientRes.write(`event: ${eventName}\ndata: ${payload}\n\n`);
       } catch (_: any) {
-        sseClients.delete(client);
+        sseClients.delete(clientRes);
       }
     }
   };
@@ -211,17 +122,6 @@ export async function startGateway(options: Record<string, any> = {}) {
   agent.confirmCommand = gatewayConfirmHandler;
   agent.options.confirmCommand = gatewayConfirmHandler;
 
-  const tenantRegistry = isMultiUser
-    ? new TenantRegistry({
-        baseAgent: agent,
-        tenantsRootDir: authConfig.tenantsRootDir,
-        idleTtlMs: authConfig.tenantIdleTtlMs,
-        confirmHandler: gatewayConfirmHandler,
-        lockStore,
-        onActivity: (ownerId, entry) => broadcastSSE('activity', entry, ownerId)
-      })
-    : null;
-
   agent.on('config_updated', (data) => {
     const payloadObj = {
       name: 'OMega',
@@ -257,22 +157,7 @@ export async function startGateway(options: Record<string, any> = {}) {
     });
   };
 
-  const server: http.Server | https.Server = tlsEnabled
-    ? https.createServer(
-        {
-          cert: tlsCert,
-          key: tlsKey,
-          ...(tlsCa ? { ca: tlsCa } : {}),
-          ...(mtlsEnabled
-            ? {
-                requestCert: true,
-                rejectUnauthorized: rawTls.rejectUnauthorized !== false
-              }
-            : {})
-        },
-        requestListener
-      )
-    : http.createServer(requestListener);
+  const server: http.Server = http.createServer(requestListener);
 
   const handleRequest = async (req: http.IncomingMessage, res: http.ServerResponse) => {
     const reqStartMs = Date.now();
@@ -282,8 +167,6 @@ export async function startGateway(options: Record<string, any> = {}) {
     res.setHeader('X-Request-Id', requestId);
 
     res.on('finish', () => {
-      const key = `${req.method || 'GET'}:${res.statusCode || 200}`;
-      httpRequestCounts.set(key, (httpRequestCounts.get(key) || 0) + 1);
       if (process.env.OM_LOG_FORMAT === 'json') {
         gatewayLog.info('http_request', {
           requestId,
@@ -314,9 +197,6 @@ export async function startGateway(options: Record<string, any> = {}) {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    if (tlsEnabled || (trustProxy && String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https')) {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-    }
     res.setHeader(
       'Content-Security-Policy',
       "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
@@ -331,7 +211,7 @@ export async function startGateway(options: Record<string, any> = {}) {
     const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = url.pathname;
 
-    // --- Unauthenticated Operational Probes ---
+    // --- Unauthenticated Health Probe ---
     if (pathname === '/healthz' && req.method === 'GET') {
       const code = isShuttingDown ? 503 : 200;
       res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -345,51 +225,20 @@ export async function startGateway(options: Record<string, any> = {}) {
       return;
     }
 
-    if (pathname === '/readyz' && req.method === 'GET') {
-      const sbMode = agent.config.security?.sandbox?.mode || 'auto';
-      const sbBackend = options.sandboxBackend ?? detectSandboxBackend(sbMode);
-      const sandboxOk = agent.config.security?.sandbox?.strict !== true || sbBackend !== 'none';
-      const providerOk = Boolean(agent.provider);
-      const ready = !isShuttingDown && sandboxOk && providerOk;
-      res.writeHead(ready ? 200 : 503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-      res.end(
-        JSON.stringify({
-          status: ready ? 'ready' : 'not_ready',
-          checks: {
-            draining: isShuttingDown,
-            provider: providerOk,
-            sandbox: sandboxOk,
-            sandboxBackend: sbBackend
-          },
-          timestamp: new Date().toISOString()
-        })
-      );
-      return;
-    }
+    const isProtectedApi = pathname.startsWith('/api/') || pathname.startsWith('/v1/');
 
-    const isMetricsRoute = pathname === '/metrics' && req.method === 'GET';
-    const isProtectedApi =
-      pathname.startsWith('/api/') ||
-      pathname.startsWith('/v1/') ||
-      (isMetricsRoute && !publicMetrics);
-
-    if (isShuttingDown && (isProtectedApi || isMetricsRoute)) {
+    if (isShuttingDown && isProtectedApi) {
       res.writeHead(503, { 'Content-Type': 'application/json', 'Retry-After': '5' });
       res.end(JSON.stringify({ error: 'Service Unavailable: Gateway is shutting down' }));
       return;
     }
 
-    // Authenticate first on protected routes so rate limiting can key by authenticated user behind proxies
     let authUser: AuthenticatedUser | null = null;
-    let reqAgent = agent;
-    let reqSessionManager = sessionManager;
+    const reqAgent = agent;
+    const reqSessionManager = sessionManager;
 
     if (isProtectedApi) {
-      authUser = await authenticateRequestAsync(req, url, authConfig, authToken, jwksCache);
-      const rateLimitKey = authUser
-        ? `user:${authUser.id}`
-        : `ip:${resolveClientIp(req, trustProxy)}`;
-      const rl = await apiRateLimiter.checkAsync(rateLimitKey);
+      const rl = apiRateLimiter.check(`ip:${resolveClientIp(req)}`);
       if (!rl.allowed) {
         res.writeHead(429, {
           'Content-Type': 'application/json',
@@ -399,77 +248,12 @@ export async function startGateway(options: Record<string, any> = {}) {
         return;
       }
 
+      authUser = authenticateLocalRequest(req, url, authToken);
       if (!authUser) {
         res.writeHead(401, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: 'Unauthorized: Valid Bearer token required' }));
         return;
       }
-
-      const requiredRole = getRequiredRole(pathname, req.method || 'GET');
-      if (!hasRole(authUser.role, requiredRole)) {
-        res.writeHead(403, { 'Content-Type': 'application/json' });
-        res.end(
-          JSON.stringify({
-            error: `Forbidden: Role '${authUser.role}' lacks '${requiredRole}' permission`
-          })
-        );
-        return;
-      }
-
-      // Isolate per-tenant memoryDir, workspaceDir, and sessions in multiuser mode
-      if (isMultiUser && tenantRegistry) {
-        const tenant = await tenantRegistry.getOrCreate(authUser.id);
-        reqAgent = tenant.agent;
-        reqSessionManager = tenant.sessionManager;
-      }
-    }
-
-    // --- Admin Hot-Reload Secrets Endpoint (KMS / Vault / Mounted Dir) ---
-    if (pathname === '/api/admin/secrets/reload' && req.method === 'POST') {
-      const result = await secretProvider.reloadIntoEnv();
-      agent.audit?.append(
-        'security_event',
-        {
-          action: 'secrets_reloaded',
-          updatedKeys: result.updated,
-          sources: result.sources,
-          errorCount: result.errors.length
-        },
-        { ownerId: authUser?.id || 'local' }
-      );
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, ...result }));
-      return;
-    }
-
-    // --- Prometheus /metrics Endpoint ---
-    if (isMetricsRoute) {
-      let costUsdTotal: number | undefined;
-      try {
-        const summary = agent.audit?.getCostSummary?.();
-        if (summary && typeof summary.costUsd === 'number') {
-          costUsdTotal = summary.costUsd;
-        }
-      } catch {
-        // Best-effort cost metric
-      }
-      const body = formatPrometheusMetrics({
-        uptimeSec: (Date.now() - startedAtMs) / 1000,
-        shuttingDown: isShuttingDown,
-        activeSessions: sessionManager.sessions.size + (tenantRegistry?.getActiveSessionCount() || 0),
-        activeTenants: tenantRegistry?.size || 0,
-        sseClients: sseClients.size,
-        httpRequests: httpRequestCounts,
-        usage: agent.usageStats || { promptTokens: 0, completionTokens: 0, totalTokens: 0, calls: 0 },
-        costUsdTotal,
-        routerStats: agent.router?.getStats?.()
-      });
-      res.writeHead(200, {
-        'Content-Type': 'text/plain; version=0.0.4; charset=utf-8',
-        'Cache-Control': 'no-store'
-      });
-      res.end(body);
-      return;
     }
 
     // --- OpenAI-Compatible /v1 Gateway Endpoints ---
@@ -500,7 +284,7 @@ export async function startGateway(options: Record<string, any> = {}) {
         routingStats: activeAgent.router?.getStats(),
         usageStats: activeAgent.usageStats,
         contextUsage: typeof activeAgent.getContextUsage === 'function' ? activeAgent.getContextUsage() : undefined,
-        authMode: authConfig.mode || 'local',
+        authMode: 'local',
         user: authUser,
         timestamp: new Date().toISOString()
       };
@@ -520,11 +304,9 @@ export async function startGateway(options: Record<string, any> = {}) {
       });
       res.flushHeaders?.();
       res.write(': connected\n\n');
-      const ownerId = authUser?.id || 'local';
-      const sseClient = { res, ownerId };
-      sseClients.add(sseClient);
+      sseClients.add(res);
       // Replay any pending approvals immediately so reconnects never miss an active HITL prompt
-      for (const pendingPayload of approvals.getPending(isMultiUser ? ownerId : undefined)) {
+      for (const pendingPayload of approvals.getPending()) {
         try {
           res.write(`event: approval_required\ndata: ${JSON.stringify(pendingPayload)}\n\n`);
         } catch (_) {}
@@ -535,14 +317,14 @@ export async function startGateway(options: Record<string, any> = {}) {
             res.write(': keep-alive\n\n');
           } catch (_) {
             clearInterval(eventsHeartbeat);
-            sseClients.delete(sseClient);
+            sseClients.delete(res);
           }
         }
       }, 15000);
       eventsHeartbeat.unref?.();
       req.on('close', () => {
         clearInterval(eventsHeartbeat);
-        sseClients.delete(sseClient);
+        sseClients.delete(res);
       });
       return;
     }
@@ -666,9 +448,7 @@ export async function startGateway(options: Record<string, any> = {}) {
         const onToolEnd = (d: any) => sendEvent('tool_end', d);
         const onRetry = (d: any) => sendEvent('retry', d);
         const onFallback = (d: any) => sendEvent('fallback', d);
-        const streamOwnerId = authUser?.id || 'local';
-        const removeApprovalListener = approvals.addListener((evName, evPayload, evOwnerId) => {
-          if (isMultiUser && evOwnerId && evOwnerId !== streamOwnerId) return;
+        const removeApprovalListener = approvals.addListener((evName, evPayload) => {
           sendEvent(evName, evPayload);
         });
 
@@ -740,10 +520,12 @@ export async function startGateway(options: Record<string, any> = {}) {
     // 5b. POST /api/chat/stop (Abort active in-process chat run)
     if (pathname === '/api/chat/stop' && req.method === 'POST') {
       const data: Record<string, any> = (await readJsonBody(req, res)) || {};
-      const targetSessionId = typeof data.sessionId === 'string' && data.sessionId.trim()
-        ? data.sessionId.trim()
+      const rawSession = data.sessionId || req.headers['x-session-id'];
+      const targetSessionId = typeof rawSession === 'string' && rawSession.trim()
+        ? rawSession.trim()
         : undefined;
-      const aborted = reqSessionManager.abortSession(targetSessionId, 'Stopped by user');
+      const reason = typeof data.reason === 'string' && data.reason.trim() ? data.reason.trim() : 'Stopped by user';
+      const aborted = reqSessionManager.abortSession(targetSessionId, reason);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ success: true, aborted }));
       return;
@@ -803,19 +585,7 @@ export async function startGateway(options: Record<string, any> = {}) {
       return;
     }
 
-    // 6b. POST /api/chat/abort (Abort active agent run)
-    if (pathname === '/api/chat/abort' && req.method === 'POST') {
-      const data: Record<string, any> | null = await readJsonBody(req, res);
-      if (!data) return;
-      const targetSessionId = data.sessionId || req.headers['x-session-id'];
-      const targetAgent = reqSessionManager.getAgent(targetSessionId);
-      const aborted = targetAgent.abort(data.reason || 'Aborted via Gateway');
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ success: true, aborted }));
-      return;
-    }
-
-    // 6c. POST /api/chat/steer (Inject live mid-run steering directive)
+    // 6b. POST /api/chat/steer (Inject live mid-run steering directive)
     if (pathname === '/api/chat/steer' && req.method === 'POST') {
       const data: Record<string, any> | null = await readJsonBody(req, res);
       if (!data) return;
@@ -1034,7 +804,7 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
       const type = url.searchParams.get('type') as any;
       const sessionId = url.searchParams.get('sessionId') || undefined;
       const daemonId = url.searchParams.get('daemonId') || undefined;
-      const ownerFilter = isMultiUser && authUser?.role !== 'admin' ? authUser?.id : (url.searchParams.get('ownerId') || undefined);
+      const ownerFilter = url.searchParams.get('ownerId') || undefined;
       const ledger = reqAgent.audit;
       const entries = ledger.query({
         ownerId: ownerFilter,
@@ -1053,7 +823,7 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
       const sessionId = url.searchParams.get('sessionId') || undefined;
       const daemonId = url.searchParams.get('daemonId') || undefined;
       const since = url.searchParams.get('since') || undefined;
-      const ownerFilter = isMultiUser && authUser?.role !== 'admin' ? authUser?.id : (url.searchParams.get('ownerId') || undefined);
+      const ownerFilter = url.searchParams.get('ownerId') || undefined;
       const summary = reqAgent.audit.getCostSummary({ ownerId: ownerFilter, sessionId, daemonId, since });
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(summary));
@@ -1108,7 +878,7 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
     }
 
     // --- Static Web Dashboard Files ---
-    if (!isMultiUser && (pathname === '/' || pathname === '/index.html') && isEphemeralToken && isLocalHostBind && !reqOrigin) {
+    if ((pathname === '/' || pathname === '/index.html') && isEphemeralToken && isLocalHostBind && !reqOrigin) {
       for (const dir of PUBLIC_DIRS) {
         const indexPath = path.join(dir, 'index.html');
         if (fs.existsSync(indexPath)) {
@@ -1138,10 +908,10 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
     gatewayLog.info('gateway_shutdown_start', { reason, timeoutMs });
 
     shutdownPromise = (async () => {
-      // 1. Close SSE streams so clients reconnect elsewhere
-      for (const client of sseClients) {
+      // 1. Close SSE streams
+      for (const clientRes of sseClients) {
         try {
-          client.res.end();
+          clientRes.end();
         } catch {
           // ignore
         }
@@ -1170,10 +940,7 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
       }
       sessionManager.abortSession(undefined, `Gateway ${reason}`);
 
-      // 4. Drain & close isolated tenant runtimes and root agent
-      if (tenantRegistry) {
-        await tenantRegistry.drainAndClose(Math.min(timeoutMs, 15_000));
-      }
+      // 4. Close root agent
       await agent.close?.().catch(() => {});
       gatewayLog.info('gateway_shutdown_complete', { reason });
     })();
@@ -1203,9 +970,6 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
       process.off('SIGINT', onSigInt);
     }
     if (!shutdownPromise) {
-      if (tenantRegistry) {
-        void tenantRegistry.drainAndClose(5_000).catch(() => {});
-      }
       agent.close?.().catch(() => {});
     }
   });
@@ -1214,8 +978,8 @@ ${prompt && prompt.trim() ? prompt.trim() : `Execute procedure for ${cleanName}.
     server.listen(port, host, () => {
       const addr = server.address();
       const actualPort = typeof addr === 'object' && addr ? addr.port : port;
-      const url = `${protocol}://${host}:${actualPort}`;
-      console.log(`\n[OMega] Running live at: \x1b[36m${url}\x1b[0m${mtlsEnabled ? ' (mTLS enabled)' : tlsEnabled ? ' (TLS enabled)' : ''}`);
+      const url = `http://${host}:${actualPort}`;
+      console.log(`\n[OMega] Running live at: \x1b[36m${url}\x1b[0m`);
       const sbMode = agent.config.security?.sandbox?.mode || 'auto';
       const sbBackend = options.sandboxBackend ?? detectSandboxBackend(sbMode);
       if (sbMode !== 'off' && sbBackend === 'none') {

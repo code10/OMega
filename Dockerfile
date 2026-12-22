@@ -36,7 +36,6 @@ RUN mkdir -p /data/memory /data/workspace \
 USER node
 
 ENV NODE_ENV=production \
-    OM_ENV=production \
     OM_LOG_FORMAT=json \
     OM_AUDIT_STDOUT=true \
     OM_GATEWAY_PORT=3000 \

@@ -5,7 +5,6 @@ import { OMSelfHealer, type SelfHealResult } from '../selfHeal.js';
 import { ToolExecutionPipeline, type ApprovalChannel } from './toolPipeline.js';
 import { markPendingStep, type CheckpointBudgets } from './checkpoint.js';
 import {
-  tryExecuteFastPath,
   runPostEditVerificationGate,
   executeToolBatch,
   isPureConversationalPrompt
@@ -43,17 +42,6 @@ export async function executeAgentRun(
 
   const controlResponse = await agent._handleSlashControl(trimmedPrompt);
   if (controlResponse) return controlResponse;
-
-  // Deterministic FastPathRouter (0 LLM tokens for unambiguous high-confidence routes)
-  const allowFastPath = !options.disableFastPath
-    && !resumeCp
-    && !(Array.isArray(agent.hooks) && agent.hooks.length > 0)
-    && !(Array.isArray(options.attachments) && options.attachments.length > 0)
-    && Boolean(agent.fastPath?.isEnabled?.());
-  if (allowFastPath) {
-    const fpCompletion = await tryExecuteFastPath(agent, trimmedPrompt, options);
-    if (fpCompletion) return fpCompletion;
-  }
 
   // Resolve workflow slash directives (e.g. /state, /no-overthinking, /deepapi)
   let effectivePrompt = prompt || resumeCp?.prompt || '';
@@ -115,6 +103,7 @@ export async function executeAgentRun(
   const runId = resumeCp?.runId || `run_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
   const originalWorkspaceDir = agent.config.workspaceDir;
   let activeWorktree: ActiveWorktreeLease | null = null;
+  let worktreeFinalized = false;
   const useWorktree = options.worktree === true || (agent.config.worktreeIsolation === true && options.worktree !== false);
   if (useWorktree && agent.runtime?.worktreePool?.isAvailable?.()) {
     try {
@@ -199,16 +188,8 @@ export async function executeAgentRun(
     ...(options.budgets && typeof options.budgets === 'object' ? options.budgets : {})
   };
   const maxBudgetTokens = Number(effectiveBudgets.maxTokens || 0);
-  const maxBudgetDurationMs = Number(
-    effectiveBudgets.maxDurationMs !== undefined
-      ? effectiveBudgets.maxDurationMs
-      : options.detached ? 30 * 60 * 1000 : 0
-  );
-  const maxConsecutiveErrors = Number(
-    effectiveBudgets.maxConsecutiveErrors !== undefined
-      ? effectiveBudgets.maxConsecutiveErrors
-      : options.detached ? 4 : 6
-  );
+  const maxBudgetDurationMs = Number(effectiveBudgets.maxDurationMs ?? 0);
+  const maxConsecutiveErrors = Number(effectiveBudgets.maxConsecutiveErrors ?? 6);
   const maxIdenticalToolRepeats = 4;
   let consecutiveErrors = 0;
 
@@ -351,8 +332,11 @@ export async function executeAgentRun(
           deferDiagnostics
         });
         if (pipelineRes.healEvent) healEvents.push(pipelineRes.healEvent);
+        const effectiveTc = pipelineRes.effectiveArgs
+          ? { ...pipelineRes.tc, args: pipelineRes.effectiveArgs }
+          : pipelineRes.tc;
         return {
-          tc: pipelineRes.tc,
+          tc: effectiveTc,
           result: pipelineRes.result,
           durationMs: pipelineRes.durationMs,
           repeated: prevCount >= 1
@@ -740,7 +724,9 @@ export async function executeAgentRun(
     });
 
     persistRunCheckpoint(cpCtx, 'completed', { finishedAt: new Date().toISOString() });
+    agent.config.workspaceDir = originalWorkspaceDir;
     const worktreeResult = finalizeRunWorktree(agent, activeWorktree, Boolean(options.autoMergeWorktree));
+    worktreeFinalized = true;
 
     telemetry.flush({
       runId,
@@ -790,6 +776,14 @@ export async function executeAgentRun(
     await agent.eventBus?.flush?.();
     if (activeWorktree) {
       agent.config.workspaceDir = originalWorkspaceDir;
+      if (!worktreeFinalized) {
+        try {
+          finalizeRunWorktree(agent, activeWorktree, false);
+        } catch {
+          // Non-fatal worktree release on abort/pause/error
+        }
+        worktreeFinalized = true;
+      }
     }
     if (agent._activeAbortController === runAbortController) {
       agent._activeAbortController = null;

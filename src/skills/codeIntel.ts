@@ -2,6 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SkillContext } from '../types.js';
 import { getExecutionBackend } from '../execution/backend.js';
+import { buildSafeChildEnv } from '../utils/redact.js';
 import { resolveSafePath } from './filesystem.js';
 import {
   LspClientManager,
@@ -275,7 +276,7 @@ export const codeIntelSkills = [
 
       const res = await backend.spawn(tscExe, args, {
         cwd: workspaceDir,
-        env: process.env,
+        env: buildSafeChildEnv(process.env),
         timeoutMs: 60000,
         sandbox: { mode: 'off' }
       });

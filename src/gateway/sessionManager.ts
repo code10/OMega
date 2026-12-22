@@ -1,6 +1,5 @@
 import { OMAgent } from '../agent.js';
 import type { ChatMessage } from '../types.js';
-import type { DistributedLockStore } from './distributedState.js';
 
 export interface SessionSnapshot {
   sessionId: string;
@@ -24,18 +23,14 @@ export class SessionManager {
   locks: Map<string, Promise<void>>;
   preferredProvider?: string;
   preferredModel?: string;
-  lockStore?: DistributedLockStore | null;
-  lockTtlMs: number;
 
-  constructor(baseAgent: OMAgent, options: { lockStore?: DistributedLockStore | null; lockTtlMs?: number } = {}) {
+  constructor(baseAgent: OMAgent) {
     this.defaultAgent = baseAgent;
     this.activeSessionId = baseAgent?.sessionId || 'session_1';
     this.sessions = new Map();
     this.locks = new Map();
     this.preferredProvider = baseAgent?.config?.provider;
     this.preferredModel = baseAgent?.config?.model;
-    this.lockStore = options.lockStore || null;
-    this.lockTtlMs = Math.max(5_000, options.lockTtlMs ?? 120_000);
     if (baseAgent?.sessionId) {
       this.sessions.set(baseAgent.sessionId, baseAgent);
     }
@@ -238,26 +233,9 @@ export class SessionManager {
     this.locks.set(resolvedId, tail);
 
     await prev;
-    let distToken: string | null = null;
-    if (this.lockStore) {
-      const deadline = Date.now() + 30_000;
-      while (Date.now() < deadline) {
-        try {
-          distToken = await this.lockStore.acquire(`session:${resolvedId}`, this.lockTtlMs);
-          if (distToken) break;
-        } catch {
-          // Fall back to local in-process lock if distributed store is transiently unavailable
-          break;
-        }
-        await new Promise((r) => setTimeout(r, 100));
-      }
-    }
     try {
       return await taskFn(this.getAgent(resolvedId));
     } finally {
-      if (this.lockStore && distToken) {
-        await this.lockStore.release(`session:${resolvedId}`, distToken).catch(() => {});
-      }
       release();
       if (this.locks.get(resolvedId) === tail) {
         this.locks.delete(resolvedId);

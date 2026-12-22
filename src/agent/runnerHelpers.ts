@@ -1,10 +1,10 @@
 import os from 'node:os';
 import path from 'node:path';
 import { getFileDiagnostics } from '../skills/codeIntel.js';
-import { ToolExecutionPipeline, type ApprovalChannel } from './toolPipeline.js';
+import { ToolExecutionPipeline } from './toolPipeline.js';
 import { buildSafeChildEnv, redactSecrets } from '../utils/redact.js';
 import type { OMAgent } from '../agent.js';
-import type { AgentRunOptions, AgentRunResult, ToolCall } from '../types.js';
+import type { ToolCall } from '../types.js';
 
 export interface ToolExecutionOutcome {
   tc: ToolCall;
@@ -32,72 +32,6 @@ export function isPureConversationalPrompt(prompt: string): boolean {
     return false;
   }
   return /^(?:hi|hey|hello|yo|sup|good\s+(?:morning|afternoon|evening|night)|thanks?(?:\s+you)?|thx|ok(?:ay)?|cool|nice|great|bye|goodbye|how\s+are\s+you|who\s+are\s+you|what(?:'s|\s+is)\s+up)\b/i.test(s);
-}
-
-/**
- * Deterministic FastPathRouter short-circuit (0 LLM tokens for unambiguous routes).
- */
-export async function tryExecuteFastPath(
-  agent: OMAgent,
-  trimmedPrompt: string,
-  options: AgentRunOptions
-): Promise<AgentRunResult | null> {
-  const fastRunId = `fp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`;
-  const fpOutcome = await agent.fastPath.tryHandle(agent, trimmedPrompt, {
-    runId: fastRunId,
-    confirmCommand: options.confirmCommand,
-    approvalChannel: (options as Record<string, any>).approvalChannel as ApprovalChannel | undefined
-  });
-  if (!fpOutcome.handled) return null;
-
-  const answerText = fpOutcome.content || '';
-  const nowIso = new Date().toISOString();
-  agent.history.push({ role: 'user', content: trimmedPrompt });
-  agent.history.push({
-    role: 'assistant',
-    content: answerText,
-    provider: 'fast-path',
-    model: fpOutcome.routeId || 'deterministic',
-    target: 'local',
-    timestamp: nowIso
-  });
-  agent.answers.push({
-    prompt: trimmedPrompt,
-    answer: answerText,
-    provider: 'fast-path',
-    model: fpOutcome.routeId || 'deterministic',
-    timestamp: nowIso
-  });
-  const fpCompletion: AgentRunResult = {
-    content: answerText,
-    answer: answerText,
-    provider: 'fast-path',
-    model: fpOutcome.routeId || 'deterministic',
-    target: 'local',
-    usage: { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-    steps: [],
-    totalSteps: 0,
-    sessionId: agent.sessionId,
-    runId: fastRunId,
-    fastPathUsed: true,
-    fastPathRouteId: fpOutcome.routeId,
-    fastPathConfidence: fpOutcome.confidence,
-    zeroToken: true,
-    answers: agent.answers,
-    success: fpOutcome.success !== false
-  };
-  agent.emit('done', fpCompletion);
-  agent._recordActivity('fast_path_hit', {
-    sessionId: agent.sessionId,
-    runId: fastRunId,
-    routeId: fpOutcome.routeId,
-    strategy: fpOutcome.strategy,
-    confidence: fpOutcome.confidence,
-    durationMs: fpOutcome.durationMs,
-    zeroToken: true
-  });
-  await agent.eventBus?.flush?.();
-  return fpCompletion;
 }
 
 /**

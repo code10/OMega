@@ -13,13 +13,31 @@ export interface RateLimitHeaderSnapshot {
   retryAfterMs?: number;
 }
 
+const MAX_RETRY_AFTER_MS = 3_600_000; // Cap Retry-After / reset headers at 1 hour
+
+function clampRetryMs(ms: number | undefined): number | undefined {
+  if (ms === undefined || !Number.isFinite(ms) || ms <= 0) return undefined;
+  return Math.min(Math.round(ms), MAX_RETRY_AFTER_MS);
+}
+
 function parseDurationStringMs(raw: string): number | undefined {
   const trimmed = raw.trim();
   if (!trimmed) return undefined;
-  // Pure numeric seconds (e.g. "12" or "1.5")
+  // Pure numeric value: either relative seconds (e.g. "12", "1.5") or Unix epoch timestamp (10-digit s / 13-digit ms)
   if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
-    const sec = Number(trimmed);
-    return Number.isFinite(sec) && sec > 0 ? Math.round(sec * 1000) : undefined;
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0) return undefined;
+    // 13-digit Unix epoch milliseconds (e.g. >= 2001-09-09 in ms)
+    if (num >= 100_000_000_000) {
+      const delta = num - Date.now();
+      return delta > 0 ? clampRetryMs(delta) : undefined;
+    }
+    // 10-digit Unix epoch seconds (e.g. >= 2001-09-09 in seconds)
+    if (num >= 1_000_000_000) {
+      const delta = num * 1000 - Date.now();
+      return delta > 0 ? clampRetryMs(delta) : undefined;
+    }
+    return clampRetryMs(num * 1000);
   }
   // Duration tokens like "1h2m3s", "15s", "450ms"
   let totalMs = 0;
@@ -35,12 +53,12 @@ function parseDurationStringMs(raw: string): number | undefined {
     else if (unit === 'm') totalMs += val * 60_000;
     else if (unit === 'h') totalMs += val * 3_600_000;
   }
-  if (matched && totalMs > 0) return Math.round(totalMs);
+  if (matched && totalMs > 0) return clampRetryMs(totalMs);
   // RFC 9110 HTTP-date / ISO-8601 timestamp
   const parsedDate = Date.parse(trimmed);
   if (Number.isFinite(parsedDate)) {
     const delta = parsedDate - Date.now();
-    return delta > 0 ? delta : undefined;
+    return delta > 0 ? clampRetryMs(delta) : undefined;
   }
   return undefined;
 }
@@ -64,7 +82,10 @@ export function parseRetryAfterMs(headers?: Headers | { get?: (name: string) => 
   const rawMs = candidates[0];
   if (rawMs && /^\d+(?:\.\d+)?$/.test(rawMs.trim())) {
     const ms = Number(rawMs.trim());
-    if (Number.isFinite(ms) && ms > 0) return Math.round(ms);
+    if (Number.isFinite(ms) && ms > 0) {
+      const resolved = ms >= 100_000_000_000 ? ms - Date.now() : ms;
+      return resolved > 0 ? clampRetryMs(resolved) : undefined;
+    }
   }
 
   for (let i = 1; i < candidates.length; i++) {
@@ -203,10 +224,13 @@ export async function fetchWithTimeout(
     return await runFetch(timeoutMs);
   } catch (err: any) {
     const isTimeout = (err?.name === 'TimeoutError' || err?.name === 'AbortError') && !externalSignal?.aborted;
+    const method = String(rest.method || 'GET').toUpperCase();
+    const isIdempotentMethod = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
     const bodyBytes = typeof rest.body === 'string' ? Buffer.byteLength(rest.body, 'utf8') : 0;
     const remainingBudgetMs = totalMaxTimeoutMs - timeoutMs;
-    // Only extend once for very large prompts (>= 32KB) and cap the retry window so failover stays responsive
-    if (isTimeout && bodyBytes >= 32768 && timeoutMs > 0 && remainingBudgetMs > 0) {
+    // Never auto-retry non-idempotent POST/PUT/PATCH/DELETE calls here (prevents duplicate LLM billing);
+    // ModelRouter owns retry and failover policy for provider chat requests.
+    if (isTimeout && isIdempotentMethod && bodyBytes >= 32768 && timeoutMs > 0 && remainingBudgetMs > 0) {
       try {
         return await runFetch(Math.min(remainingBudgetMs, timeoutMs));
       } catch (retryErr: any) {

@@ -8,9 +8,6 @@ import {
   OMAgent,
   EmbeddingService,
   RunEventBus,
-  TriggerScheduler,
-  RunQueue,
-  matchesCron,
   WorktreePool,
   OMGitManager,
   ToolExecutionPipeline,
@@ -89,7 +86,7 @@ test('3. ToolExecutionPipeline unifies PolicyApprovalChannel and SystemOne trans
     memoryDir: path.join(dir, 'memory'),
     provider: 'mock',
     security: { requireConfirmationForTools: ['guarded_tool'] },
-    systemOne: { enabled: true, selfHealTriage: true, riskGating: false }
+    systemOne: { enabled: true, selfHealTriage: true, riskGating: false, toolShortlisting: false }
   });
 
   let execCount = 0;
@@ -270,39 +267,7 @@ test('4. codeIntel tools route existence checks through ExecutionBackend', async
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test('5. TriggerScheduler bounds concurrency via RunQueue and WorktreePool recycles warm worktrees', async () => {
-  // RunQueue bounded concurrency check
-  const queue = new RunQueue(2);
-  let inFlight = 0;
-  let peak = 0;
-  await Promise.all(
-    Array.from({ length: 6 }, () =>
-      queue.enqueue(async () => {
-        inFlight++;
-        peak = Math.max(peak, inFlight);
-        await new Promise((r) => setTimeout(r, 15));
-        inFlight--;
-      })
-    )
-  );
-  assert.equal(peak, 2, 'RunQueue must enforce maxConcurrency=2');
-
-  // TriggerScheduler cron tick check
-  const scheduler = new TriggerScheduler({ maxConcurrency: 2 });
-  const fired = [];
-  scheduler.register({
-    id: 'every_min',
-    kind: 'cron',
-    cron: '* * * * *',
-    handler: ({ triggerId }) => { fired.push(triggerId); }
-  });
-  assert.equal(matchesCron('*/5 * * * *', new Date(2026, 0, 1, 10, 15)), true);
-  const matched = scheduler.tickCron(new Date(2026, 0, 1, 10, 15));
-  assert.deepEqual(matched, ['every_min']);
-  // Same minute should not double-fire
-  assert.deepEqual(scheduler.tickCron(new Date(2026, 0, 1, 10, 15)), []);
-  scheduler.stopAll();
-
+test('5. WorktreePool recycles warm worktrees', async () => {
   // WorktreePool warm reuse on a real temp git repo
   const repoDir = makeTmpDir('om-wtpool-');
   execFileSync('git', ['init'], { cwd: repoDir, stdio: 'ignore' });

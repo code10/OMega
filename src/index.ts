@@ -5,8 +5,6 @@ export { EmbeddingService } from './embeddingService.js';
 export type { EmbeddingServiceOptions, EmbeddingServiceStats, AsyncTextEmbedder } from './embeddingService.js';
 export { RunEventBus } from './eventBus.js';
 export type { RunEvent, RunEventType, RunEventSubscriber, RunEventBusStats } from './eventBus.js';
-export { TriggerScheduler, RunQueue, matchesCron } from './scheduler.js';
-export type { ScheduledTriggerKind, ScheduledTriggerSpec } from './scheduler.js';
 export { WorktreePool } from './worktreePool.js';
 export type { WorktreeLease, WorktreePoolOptions, WorktreePoolStats } from './worktreePool.js';
 export {
@@ -21,16 +19,6 @@ export type {
   ToolPipelineExecuteParams,
   ToolPipelineResult
 } from './agent/toolPipeline.js';
-export { FastPathRouter } from './agent/fastPath.js';
-export type {
-  FastPathRoute,
-  FastPathConfig,
-  FastPathExecuteContext,
-  FastPathExecuteResult,
-  FastPathMatchResult,
-  FastPathRejectionReason,
-  FastPathRunOutcome
-} from './agent/fastPath.js';
 export { SkillRegistry } from './skills/index.js';
 export { OMMemory } from './memory.js';
 export { distillMemory, readDistillState } from './memory/distiller.js';
@@ -52,6 +40,24 @@ export { BaseProvider } from './providers/base.js';
 export { startGateway } from './gateway/server.js';
 export { ModelService } from './modelService.js';
 export {
+  detectLocalModelRuntimeFormat,
+  detectModelFileMagic,
+  discoverLocalModelsOnDisk,
+  inspectLocalModelPath,
+  isGgufWeightFile,
+  scanHuggingFaceHubCache,
+  scanOfflineOllamaModels
+} from './modelService.js';
+export type { BinaryMagicFormat, DetectedLocalModelFormat, ModelCatalogEntry, ModelHardwareFit } from './modelService.js';
+export {
+  MistralRsRuntimeManager,
+  sharedMistralRsRuntime,
+  selectMistralRsAssetPlan,
+  resolveMistralRsModelArgs,
+  normalizeCudaSmCode
+} from './providers/mistralRsRuntime.js';
+export type { MistralRsAssetPlan } from './providers/mistralRsRuntime.js';
+export {
   parseHuggingFaceModelRef,
   pullHuggingFaceModel,
   findExistingLocalHfModel,
@@ -62,7 +68,7 @@ export type { HuggingFaceModelRef, HuggingFacePullProgress, HuggingFacePullResul
 export { runInitCommand } from './cli/init.js';
 export { WorkspaceSnapshotManager } from './snapshot.js';
 export type * from './types.js';
-export { saveCheckpoint, loadCheckpoint, listCheckpoints, forkCheckpoint } from './agent/checkpoint.js';
+export { saveCheckpoint, loadCheckpoint } from './agent/checkpoint.js';
 export { OMSystemOne } from './systemOne.js';
 export { collectDeviceSpecs, classifyHardwareProfile, detectSystemHardware } from './deviceSpecs.js';
 export type {
@@ -94,16 +100,7 @@ export type {
 export { OMSelfHealer } from './selfHeal.js';
 export { LocalExecutionBackend, defaultLocalExecutionBackend, getExecutionBackend } from './execution/backend.js';
 export { DockerExecutionBackend, SSHExecutionBackend, RemoteShellExecutionBackend, createExecutionBackend } from './execution/remote.js';
-export { TerminalSessionManager, defaultTerminalManager } from './skills/terminal.js';
-export {
-  OPTIONAL_SURFACES,
-  listOptionalSurfaces,
-  isOptionalSurfaceAvailable,
-  loadGatewaySurface,
-  loadDesktopAutomationSurface,
-  loadLocalPythonWorkerSurface
-} from './surfaces/index.js';
-export type { OptionalSurfaceId, OptionalSurfaceDescriptor } from './surfaces/index.js';
+export { TerminalSessionManager } from './skills/terminal.js';
 export { OMAuditLedger, estimateCostUsd, DEFAULT_MODEL_PRICING_PER_1M } from './audit.js';
 export type {
   AuditEventType,

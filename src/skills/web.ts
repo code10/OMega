@@ -11,7 +11,7 @@ import { resolveSafePath } from './filesystem.js';
 
 const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024; // 10MB cap to prevent OOM on huge responses
 
-export async function readResponseBufferBounded(res: Response, maxBytes = DEFAULT_MAX_RESPONSE_BYTES): Promise<Buffer> {
+async function readResponseBufferBounded(res: Response, maxBytes = DEFAULT_MAX_RESPONSE_BYTES): Promise<Buffer> {
   const contentLength = Number(res.headers?.get?.('content-length') || 0);
   if (Number.isFinite(contentLength) && contentLength > maxBytes) {
     throw new Error(`Response body (${contentLength} bytes) exceeds maximum allowed size (${maxBytes} bytes).`);
@@ -130,7 +130,7 @@ export async function validateExternalUrl(rawUrl: string, context: SkillContext 
 /**
  * Perform fetch() with redirect:'manual' and SSRF re-validation on every redirect hop.
  */
-export async function safeExternalFetch(
+async function safeExternalFetch(
   rawUrl: string,
   init: RequestInit = {},
   context: SkillContext = {},

@@ -12,6 +12,7 @@ import { validateExternalUrl } from '../dist/skills/web.js';
 import { TerminalSessionManager } from '../dist/skills/terminal.js';
 import { startGateway } from '../dist/gateway/server.js';
 import { loadConfig } from '../dist/config.js';
+import { readShippedDefaultConfig } from './helpers/testHarness.js';
 
 test('Finding 1: Write guard blocks .js, .mjs, .cjs, and .ts inside skillsDir', () => {
   const root = path.resolve(os.tmpdir(), 'omega-f1');
@@ -31,7 +32,7 @@ test('Findings 2, 3, 7 & Hardening 7: RBAC admin routes and ?token= restriction'
   assert.equal(getRequiredRole('/api/git/diff', 'GET'), 'admin');
   assert.equal(getRequiredRole('/api/git/worktree/diff', 'GET'), 'admin');
   assert.equal(getRequiredRole('/api/providers/keys', 'POST'), 'admin');
-  assert.equal(getRequiredRole('/api/webhooks/nightly', 'POST'), 'admin');
+  assert.equal(getRequiredRole('/api/system-prompt', 'POST'), 'admin');
 
   // ?token= only allowed on /api/events (SSE)
   const fakeReq = { headers: {} };
@@ -180,7 +181,7 @@ test('Hardening 8: Catastrophic command regex patterns and chained deny-rule enf
 
 test('Hardening 9: External repo src/ edits allowed while harness root & external .git/.env stay protected, safe maxSteps default, bounded optional surfaces', async () => {
   const { PACKAGE_ROOT_DIR } = await import('../dist/config.js');
-  const { OPTIONAL_SURFACES, isOptionalSurfaceAvailable, SkillRegistry } = await import('../dist/index.js');
+  const { SkillRegistry } = await import('../dist/index.js');
 
   const externalRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'om-ext-repo-'));
   try {
@@ -225,15 +226,10 @@ test('Hardening 9: External repo src/ edits allowed while harness root & externa
   }
 
   // Shipped om.config.json uses a finite safe maxSteps ceiling
-  const shippedCfg = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT_DIR, 'om.config.json'), 'utf8'));
+  const shippedCfg = readShippedDefaultConfig(PACKAGE_ROOT_DIR);
   assert.ok(Number.isInteger(shippedCfg.maxSteps) && shippedCfg.maxSteps > 0, `expected finite positive maxSteps, got ${shippedCfg.maxSteps}`);
 
-  // Optional surfaces manifest and opt-out SkillRegistry
-  assert.ok(OPTIONAL_SURFACES['gateway-ui']);
-  assert.ok(OPTIONAL_SURFACES['desktop-automation']);
-  assert.ok(OPTIONAL_SURFACES['local-python-worker']);
-  assert.equal(isOptionalSurfaceAvailable('local-python-worker'), true);
-
+  // Opt-out SkillRegistry optional surfaces
   const minimalRegistry = new SkillRegistry({ optionalSurfaces: { desktop: false, browser: false } });
   assert.equal(minimalRegistry.get('desktop_click'), undefined);
   assert.equal(minimalRegistry.get('browser_inspect'), undefined);

@@ -3,7 +3,7 @@ import path from 'node:path';
 import type http from 'node:http';
 import { PACKAGE_VERSION } from '../config.js';
 
-export const MIME_TYPES: Record<string, string> = {
+const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
@@ -16,7 +16,7 @@ export const MIME_TYPES: Record<string, string> = {
   '.webp': 'image/webp'
 };
 
-export const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2MB payload ceiling
+const MAX_BODY_BYTES = 2 * 1024 * 1024; // 2MB payload ceiling
 
 /**
  * Send a JSON response with status code.

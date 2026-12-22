@@ -74,10 +74,13 @@ export class GeminiProvider extends BaseProvider {
       if (Array.isArray(tools) && tools.length > 0) body.tools = tools;
 
       const res = await fetchWithTimeout(
-        `${this.baseUrl}/cachedContents?key=${this.apiKey}`,
+        `${this.baseUrl}/cachedContents`,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': this.apiKey
+          },
           body: JSON.stringify(body),
           ...(signal ? { signal } : {})
         },
@@ -155,7 +158,9 @@ export class GeminiProvider extends BaseProvider {
               parts.push(fcPart);
             }
           }
-          contents.push({ role: 'model', parts });
+          if (parts.length > 0) {
+            contents.push({ role: 'model', parts });
+          }
         }
       } else {
         const parts: Array<Record<string, any>> = [{ text: msg.content }];
@@ -229,13 +234,16 @@ export class GeminiProvider extends BaseProvider {
     const useStream = typeof onToken === 'function';
     const sendRequest = async (modelName: string, timeoutMs = this.timeoutMs, stream = false) => {
       const cleanModel = (modelName || '').replace(/^models\//, '');
-      const action = stream ? 'streamGenerateContent?alt=sse&' : 'generateContent?';
-      const url = `${this.baseUrl}/models/${cleanModel}:${action}key=${this.apiKey}`;
+      const action = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+      const url = `${this.baseUrl}/models/${cleanModel}:${action}`;
       return fetchWithTimeout(
         url,
         {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': this.apiKey!
+          },
           body: JSON.stringify(payload),
           ...(signal ? { signal } : {})
         },

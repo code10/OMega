@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
-import { resolveSafePath } from './filesystem.js';
+import { assertWritablePath, resolveSafePath } from './filesystem.js';
 import type { SkillContext, SkillDefinition } from '../types.js';
 
 function getErrMsg(err: unknown): string {
@@ -179,6 +179,7 @@ export const documentSkills: SkillDefinition[] = [
       let target: string;
       try {
         target = resolveSafePath(outputPath, context.config?.workspaceDir, context);
+        assertWritablePath(target, context);
       } catch (err: unknown) {
         return { success: false, error: getErrMsg(err) };
       }

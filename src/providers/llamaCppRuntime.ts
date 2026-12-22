@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { detectSystemHardware, type HardwareProfile } from '../deviceSpecs.js';
+import { isGgufWeightFile } from '../modelService/localScanner.js';
 import { normalizeProviderUsage } from './base.js';
 import type { ProviderChatResult } from '../types.js';
 
@@ -133,12 +134,12 @@ export function hasGgufWeights(modelPath: string): boolean {
   try {
     const stat = fs.statSync(modelPath);
     if (stat.isFile()) {
-      const low = path.basename(modelPath).toLowerCase();
-      return low.endsWith('.gguf') && !low.includes('mmproj');
+      return isGgufWeightFile(modelPath);
     }
     if (stat.isDirectory()) {
-      return fs.readdirSync(modelPath).some((f) => {
-        const low = f.toLowerCase();
+      return fs.readdirSync(modelPath, { withFileTypes: true }).some((d) => {
+        if (!d.isFile()) return false;
+        const low = d.name.toLowerCase();
         return low.endsWith('.gguf') && !low.includes('mmproj');
       });
     }
@@ -158,11 +159,13 @@ export function findMmprojFile(modelPath: string): string | null {
     const stat = fs.statSync(modelPath);
     const dir = stat.isDirectory() ? modelPath : path.dirname(modelPath);
     const candidates = fs
-      .readdirSync(dir)
-      .filter((f) => {
-        const low = f.toLowerCase();
+      .readdirSync(dir, { withFileTypes: true })
+      .filter((d) => {
+        if (!d.isFile()) return false;
+        const low = d.name.toLowerCase();
         return low.endsWith('.gguf') && low.includes('mmproj');
-      });
+      })
+      .map((d) => d.name);
     if (candidates.length === 0) return null;
     const rank = (name: string): number => {
       const up = name.toUpperCase();
@@ -192,17 +195,18 @@ export function selectBestGgufFile(
   try {
     const stat = fs.statSync(modelPath);
     if (stat.isFile()) {
-      const low = path.basename(modelPath).toLowerCase();
-      return low.endsWith('.gguf') && !low.includes('mmproj') ? modelPath : null;
+      return isGgufWeightFile(modelPath) ? modelPath : null;
     }
     if (!stat.isDirectory()) return null;
 
     const candidates = fs
-      .readdirSync(modelPath)
-      .filter((f) => {
-        const low = f.toLowerCase();
+      .readdirSync(modelPath, { withFileTypes: true })
+      .filter((d) => {
+        if (!d.isFile()) return false;
+        const low = d.name.toLowerCase();
         return low.endsWith('.gguf') && !low.includes('mmproj');
       })
+      .map((d) => d.name)
       .sort();
 
     if (candidates.length === 0) return null;
@@ -780,9 +784,15 @@ export class LlamaCppRuntimeManager {
     this.activeCtxSize = ctxSize;
     this.jinjaEnabled = enableJinja;
 
-    proc.stderr?.on('data', (chunk: Buffer) => {
+    const appendOutput = (chunk: Buffer) => {
       this.lastStderr += chunk.toString('utf8');
       if (this.lastStderr.length > 4000) this.lastStderr = this.lastStderr.slice(-4000);
+    };
+    // Drain BOTH stdout and stderr so llama-server never deadlocks on a full 64 KB OS pipe buffer
+    proc.stderr?.on('data', appendOutput);
+    proc.stdout?.on('data', appendOutput);
+    proc.on('error', (err) => {
+      this.lastStderr += `\n[spawn error: ${err.message}]`;
     });
     proc.on('exit', () => {
       if (this.proc === proc) {
@@ -796,7 +806,12 @@ export class LlamaCppRuntimeManager {
     const deadline = Date.now() + 90_000;
     while (Date.now() < deadline) {
       if (!this.proc || this.proc.exitCode !== null) {
-        throw new Error(`llama-server exited prematurely (code ${proc.exitCode}): ${this.lastStderr.trim().slice(-300)}`);
+        const errLines = this.lastStderr
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean);
+        const detail = errLines.slice(-6).join(' | ') || this.lastStderr.trim().slice(-600);
+        throw new Error(`llama-server exited prematurely (code ${proc.exitCode}): ${detail}`);
       }
       try {
         const r = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(1500) });
@@ -822,46 +837,61 @@ export class LlamaCppRuntimeManager {
     onStatus?: RuntimeStatusCallback
   ): Promise<number> {
     if (
-      this.proc &&
-      !this.proc.killed &&
       this.activeGgufPath === ggufPath &&
-      this.activePort > 0 &&
-      this.startPromise
+      this.startPromise &&
+      (!this.proc || (!this.proc.killed && this.proc.exitCode === null))
     ) {
       return this.startPromise;
     }
 
     this.shutdown();
-    const { binPath, plan } = await this.ensureBinary(hw, onStatus);
+    this.activeGgufPath = ggufPath;
 
-    this.startPromise = (async () => {
+    let pending!: Promise<number>;
+    pending = (async () => {
+      const { binPath, plan } = await this.ensureBinary(hw, onStatus);
       try {
         return await this.spawnAndWait(binPath, ggufPath, mmprojPath, hw, plan, onStatus, true);
       } catch (err) {
         // Retry without --mmproj if vision projector failed, or without --jinja if binary/template rejected it
         if (mmprojPath) {
           this.shutdown();
+          this.activeGgufPath = ggufPath;
+          this.startPromise = pending;
           onStatus?.(`Retrying ${path.basename(ggufPath)} without vision projector...`);
           try {
             return await this.spawnAndWait(binPath, ggufPath, null, hw, plan, onStatus, true);
           } catch {
             this.shutdown();
+            this.activeGgufPath = ggufPath;
+            this.startPromise = pending;
             return await this.spawnAndWait(binPath, ggufPath, null, hw, plan, onStatus, false);
           }
         }
         if (/jinja|chat template|unknown argument/i.test(String((err as Error)?.message || ''))) {
           this.shutdown();
+          this.activeGgufPath = ggufPath;
+          this.startPromise = pending;
           return await this.spawnAndWait(binPath, ggufPath, null, hw, plan, onStatus, false);
         }
         throw err;
       }
     })();
+    this.startPromise = pending;
 
-    return this.startPromise;
+    try {
+      return await pending;
+    } catch (err) {
+      if (this.startPromise === pending) {
+        this.startPromise = null;
+      }
+      throw err;
+    }
   }
 
   async chat(params: {
     modelPath: string;
+    mmprojPath?: string | null;
     modelId: string;
     messages: Array<{ role: string; content: string | Array<Record<string, any>> }>;
     tools?: any[];
@@ -877,7 +907,10 @@ export class LlamaCppRuntimeManager {
     if (!ggufPath) {
       throw new Error(`No runnable .gguf model file found at '${params.modelPath}'.`);
     }
-    const mmprojPath = findMmprojFile(params.modelPath);
+    const mmprojPath =
+      params.mmprojPath && fs.existsSync(params.mmprojPath)
+        ? params.mmprojPath
+        : findMmprojFile(params.modelPath);
 
     const port = await this.ensureServerRunning(ggufPath, mmprojPath, hw, params.onStatus);
     const wantStream = Boolean(params.stream && params.onDelta);
@@ -995,43 +1028,49 @@ export class LlamaCppRuntimeManager {
     const streamedToolCalls = new Map<number, { id: string; function: { name: string; arguments: string } }>();
     let usage: any = undefined;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const lines = buffer.split(/\r?\n/);
-      buffer = lines.pop() ?? '';
-      for (const raw of lines) {
-        const line = raw.trim();
-        if (!line.startsWith('data:')) continue;
-        const payload = line.slice(5).trim();
-        if (!payload || payload === '[DONE]') continue;
-        try {
-          const parsed = JSON.parse(payload);
-          const deltaObj = parsed?.choices?.[0]?.delta;
-          const delta = deltaObj?.content;
-          if (typeof delta === 'string' && delta.length > 0) {
-            chunks.push(delta);
-            params.onDelta?.(delta);
-          }
-          if (Array.isArray(deltaObj?.tool_calls)) {
-            for (const tcDelta of deltaObj.tool_calls) {
-              const idx = typeof tcDelta?.index === 'number' ? tcDelta.index : 0;
-              const entry = streamedToolCalls.get(idx) || {
-                id: String(tcDelta?.id || `llama_tc_${Date.now()}_${idx}`),
-                function: { name: '', arguments: '' }
-              };
-              if (tcDelta?.id) entry.id = String(tcDelta.id);
-              if (tcDelta?.function?.name) entry.function.name += String(tcDelta.function.name);
-              if (tcDelta?.function?.arguments) entry.function.arguments += String(tcDelta.function.arguments);
-              streamedToolCalls.set(idx, entry);
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const raw of lines) {
+          const line = raw.trim();
+          if (!line.startsWith('data:')) continue;
+          const payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          try {
+            const parsed = JSON.parse(payload);
+            const deltaObj = parsed?.choices?.[0]?.delta;
+            const delta = deltaObj?.content;
+            if (typeof delta === 'string' && delta.length > 0) {
+              chunks.push(delta);
+              params.onDelta?.(delta);
             }
-          }
-          if (parsed?.usage) {
-            usage = parsed.usage;
-          }
-        } catch {}
+            if (Array.isArray(deltaObj?.tool_calls)) {
+              for (const tcDelta of deltaObj.tool_calls) {
+                const idx = typeof tcDelta?.index === 'number' ? tcDelta.index : 0;
+                const entry = streamedToolCalls.get(idx) || {
+                  id: String(tcDelta?.id || `llama_tc_${Date.now()}_${idx}`),
+                  function: { name: '', arguments: '' }
+                };
+                if (tcDelta?.id) entry.id = String(tcDelta.id);
+                if (tcDelta?.function?.name) entry.function.name += String(tcDelta.function.name);
+                if (tcDelta?.function?.arguments) entry.function.arguments += String(tcDelta.function.arguments);
+                streamedToolCalls.set(idx, entry);
+              }
+            }
+            if (parsed?.usage) {
+              usage = parsed.usage;
+            }
+          } catch {}
+        }
       }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {}
     }
 
     const toolCalls = parseLlamaServerToolCalls(
@@ -1059,9 +1098,22 @@ export class LlamaCppRuntimeManager {
     return this.activeMmprojPath;
   }
 
+  getActivePort(): number {
+    return this.activePort;
+  }
+
   shutdown(): void {
     if (this.proc && !this.proc.killed) {
-      try { this.proc.kill(); } catch {}
+      const pid = this.proc.pid;
+      if (process.platform === 'win32' && pid) {
+        try {
+          spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 2500 });
+        } catch {
+          try { this.proc.kill(); } catch {}
+        }
+      } else {
+        try { this.proc.kill(); } catch {}
+      }
     }
     this.proc = null;
     this.activeGgufPath = '';

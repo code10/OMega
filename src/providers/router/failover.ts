@@ -140,8 +140,9 @@ export async function executeFailoverChain(
   const errors = [`${primaryName}/${primaryModel}: ${primaryError.message}`];
 
   for (const candidate of candidates) {
+    let targetProvider: any = null;
     try {
-      const targetProvider = host.getOrCreateProvider(candidate);
+      targetProvider = host.getOrCreateProvider(candidate);
 
       let adaptedTools = chatParams.tools;
       if (options.getToolsForProvider && typeof options.getToolsForProvider === 'function') {
@@ -212,7 +213,7 @@ export async function executeFailoverChain(
       host.handleScopedFailure(
         candidate.provider,
         candidate.model,
-        host.resolveKeyId(candidate.providerInstance, candidate),
+        host.resolveKeyId(targetProvider || candidate.providerInstance, candidate),
         fallbackErr,
         candidate
       );

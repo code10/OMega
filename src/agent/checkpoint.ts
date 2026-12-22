@@ -24,7 +24,6 @@ export interface CheckpointRecord {
   sessionId: string;
   runId: string;
   pid: number | null;
-  detached: boolean;
   status: CheckpointStatus;
   prompt: string;
   systemPrompt?: string;
@@ -110,15 +109,15 @@ export function detectWorkspaceDrift(
   };
 }
 
-export function getCheckpointsDir(memoryDir: string): string {
+function getCheckpointsDir(memoryDir: string): string {
   return path.join(path.resolve(memoryDir), 'checkpoints');
 }
 
-export function sanitizeSessionId(sessionId: string): string {
+function sanitizeSessionId(sessionId: string): string {
   return String(sessionId || 'session').replace(/[^a-zA-Z0-9._-]/g, '_');
 }
 
-export function getCheckpointPath(memoryDir: string, sessionId: string): string {
+function getCheckpointPath(memoryDir: string, sessionId: string): string {
   return path.join(getCheckpointsDir(memoryDir), `${sanitizeSessionId(sessionId)}.json`);
 }
 
@@ -139,7 +138,7 @@ export function markPendingStep(memoryDir: string, sessionId: string, pendingSte
   }
 }
 
-export function clearPendingStep(memoryDir: string, sessionId: string): void {
+function clearPendingStep(memoryDir: string, sessionId: string): void {
   try {
     const p = getPendingStepPath(memoryDir, sessionId);
     if (fs.existsSync(p)) fs.unlinkSync(p);
@@ -159,7 +158,7 @@ function readPendingStepSidecar(memoryDir: string, sessionId: string): number | 
   }
 }
 
-export function isPidAlive(pid: number | null | undefined): boolean {
+function isPidAlive(pid: number | null | undefined): boolean {
   if (!pid || typeof pid !== 'number' || pid <= 0) return false;
   try {
     process.kill(pid, 0);
@@ -225,103 +224,4 @@ export function loadCheckpoint(memoryDir: string, sessionId: string): Checkpoint
     log.warn(`Failed to load checkpoint ${sessionId}: ${err.message}`);
     return null;
   }
-}
-
-export function listCheckpoints(memoryDir: string): CheckpointRecord[] {
-  const dir = getCheckpointsDir(memoryDir);
-  if (!fs.existsSync(dir)) return [];
-  const files = fs.readdirSync(dir).filter((f) => f.endsWith('.json') && !f.endsWith('.job.json'));
-  const records: CheckpointRecord[] = [];
-  for (const f of files) {
-    try {
-      const raw = JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8')) as CheckpointRecord;
-      const sidecarPending = readPendingStepSidecar(memoryDir, raw.sessionId);
-      const pendingStep = typeof sidecarPending === 'number' ? sidecarPending : raw.pendingStep;
-      const alive = raw.status === 'running' ? isPidAlive(raw.pid) : false;
-      const effectiveStatus: CheckpointStatus =
-        raw.status === 'running' && !alive ? 'paused' : raw.status;
-      records.push({
-        ...raw,
-        ...(pendingStep !== undefined ? { pendingStep } : {}),
-        status: effectiveStatus,
-        pidAlive: alive,
-        recoverable: effectiveStatus !== 'completed' && !alive
-      });
-    } catch (_) {
-      // skip corrupt checkpoint
-    }
-  }
-  return records.sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
-}
-
-export function deleteCheckpoint(memoryDir: string, sessionId: string): boolean {
-  const filePath = getCheckpointPath(memoryDir, sessionId);
-  clearPendingStep(memoryDir, sessionId);
-  if (!fs.existsSync(filePath)) return false;
-  fs.unlinkSync(filePath);
-  return true;
-}
-
-/**
- * Fork a checkpointed session (optionally at a specific ReAct step) into a new independent session checkpoint.
- */
-export function forkCheckpoint(
-  memoryDir: string,
-  sourceSessionId: string,
-  options: { step?: number; newSessionId?: string; prompt?: string } = {}
-): CheckpointRecord {
-  const source = loadCheckpoint(memoryDir, sourceSessionId);
-  if (!source) {
-    throw new Error(`Checkpoint '${sourceSessionId}' not found`);
-  }
-
-  const targetStep = typeof options.step === 'number' && options.step >= 0
-    ? Math.min(options.step, source.steps.length)
-    : source.steps.length;
-
-  const forkedSteps = source.steps.slice(0, targetStep).map((s) => ({ ...s }));
-  const newSessionId = options.newSessionId || `${source.sessionId}_fork_${Date.now().toString(36)}`;
-
-  // Reconstruct history cleanly up to targetStep without leaving orphaned tool messages
-  let forkedHistory = Array.isArray(source.history) ? [...source.history] : [];
-  if (targetStep < source.steps.length && forkedSteps.length > 0) {
-    // Count assistant turns corresponding to targetStep
-    let assistantCount = 0;
-    let cutIdx = forkedHistory.length;
-    for (let i = 0; i < forkedHistory.length; i++) {
-      if (forkedHistory[i]?.role === 'assistant') {
-        assistantCount++;
-        if (assistantCount > targetStep) {
-          cutIdx = i;
-          break;
-        }
-      }
-    }
-    forkedHistory = forkedHistory.slice(0, cutIdx);
-  }
-  while (forkedHistory.length > 0 && forkedHistory[forkedHistory.length - 1]?.role === 'tool') {
-    forkedHistory.pop();
-  }
-
-  const forked: CheckpointRecord = {
-    ...source,
-    sessionId: newSessionId,
-    runId: `run_${Date.now().toString(36)}_fork`,
-    pid: null,
-    status: 'paused',
-    prompt: options.prompt || source.prompt,
-    currentStep: targetStep,
-    history: forkedHistory,
-    steps: forkedSteps,
-    answers: Array.isArray(source.answers) ? [...source.answers] : [],
-    error: null,
-    startedAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    finishedAt: null,
-    pidAlive: false,
-    recoverable: true
-  };
-
-  saveCheckpoint(memoryDir, forked);
-  return forked;
 }

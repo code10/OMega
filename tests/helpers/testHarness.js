@@ -1,6 +1,38 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+/**
+ * Read the shipped default `om.config.json` (preferring `OM_ROOT_DEFAULTS_PATH` or committed `HEAD:om.config.json`
+ * outside CI so uncommitted local developer Web UI settings do not false-fail baseline security assertions).
+ */
+export function readShippedDefaultConfig(packageRootDir = path.resolve('.')) {
+  if (process.env.OM_ROOT_DEFAULTS_PATH && fs.existsSync(process.env.OM_ROOT_DEFAULTS_PATH)) {
+    return JSON.parse(fs.readFileSync(process.env.OM_ROOT_DEFAULTS_PATH, 'utf8'));
+  }
+  const diskPath = path.join(packageRootDir, 'om.config.json');
+  let raw = fs.readFileSync(diskPath, 'utf8');
+  if (!process.env.CI) {
+    try {
+      const diff = execFileSync('git', ['diff', '--name-only', '--', 'om.config.json'], {
+        cwd: packageRootDir,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore']
+      }).trim();
+      if (diff === 'om.config.json') {
+        raw = execFileSync('git', ['show', 'HEAD:om.config.json'], {
+          cwd: packageRootDir,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore']
+        });
+      }
+    } catch {
+      // non-git archive — use disk file
+    }
+  }
+  return JSON.parse(raw);
+}
 
 /**
  * Create an isolated temporary directory in the OS temp folder (never inside the repo tree).

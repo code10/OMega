@@ -1,4 +1,6 @@
 import type { RouterProviderLike } from '../router.js';
+import { isLocalProvider } from './classifiers.js';
+import { redactChatParamsForCloudEscalation } from './preRoutes.js';
 
 export interface HedgedChatDeps {
   getOrCreateProvider: (candidate: Record<string, any>) => RouterProviderLike;
@@ -27,6 +29,7 @@ export async function executeHedgedChat(
 ): Promise<Record<string, any>> {
   const externalSignal: AbortSignal | undefined = chatParams.signal;
   const origOnToken = typeof chatParams.onToken === 'function' ? chatParams.onToken : undefined;
+  const origOnToolCallReady = typeof chatParams.onToolCallReady === 'function' ? chatParams.onToolCallReady : undefined;
 
   const makeLinkedController = () => {
     const ctrl = new AbortController();
@@ -50,11 +53,14 @@ export async function executeHedgedChat(
   let winner: 'primary' | 'hedge' | null = null;
   let primaryFirstTokenAt: number | null = null;
   let hedgeFirstTokenAt: number | null = null;
+  let emittedLiveTokens = 0;
   const primaryStart = Date.now();
   let hedgeStart = 0;
 
   const primaryBuf: string[] = [];
   const hedgeBuf: string[] = [];
+  const primaryToolBuf: any[] = [];
+  const hedgeToolBuf: any[] = [];
 
   const claimWinner = (who: 'primary' | 'hedge') => {
     if (winner) return winner === who;
@@ -66,14 +72,32 @@ export async function executeHedgedChat(
     if (who === 'primary') {
       hedgeController?.abort(new Error('Hedge cancelled: primary won'));
       if (origOnToken) {
-        for (const tok of primaryBuf) origOnToken(tok);
+        for (const tok of primaryBuf) {
+          emittedLiveTokens++;
+          origOnToken(tok);
+        }
         primaryBuf.length = 0;
+      }
+      if (origOnToolCallReady) {
+        for (const tc of primaryToolBuf) {
+          try { origOnToolCallReady(tc); } catch { /* non-fatal */ }
+        }
+        primaryToolBuf.length = 0;
       }
     } else {
       primaryLink.controller.abort(new Error('Primary cancelled: hedge won'));
       if (origOnToken) {
-        for (const tok of hedgeBuf) origOnToken(tok);
+        for (const tok of hedgeBuf) {
+          emittedLiveTokens++;
+          origOnToken(tok);
+        }
         hedgeBuf.length = 0;
+      }
+      if (origOnToolCallReady) {
+        for (const tc of hedgeToolBuf) {
+          try { origOnToolCallReady(tc); } catch { /* non-fatal */ }
+        }
+        hedgeToolBuf.length = 0;
       }
     }
     return true;
@@ -88,9 +112,22 @@ export async function executeHedgedChat(
           onToken: (tok: string) => {
             if (primaryFirstTokenAt === null) primaryFirstTokenAt = Date.now() - primaryStart;
             if (winner === 'primary') {
+              emittedLiveTokens++;
               origOnToken(tok);
             } else if (!winner) {
               primaryBuf.push(tok);
+              claimWinner('primary');
+            }
+          }
+        }
+        : {}),
+      ...(origOnToolCallReady
+        ? {
+          onToolCallReady: (tc: any) => {
+            if (winner === 'primary') {
+              try { origOnToolCallReady(tc); } catch { /* non-fatal */ }
+            } else if (!winner) {
+              primaryToolBuf.push(tc);
               claimWinner('primary');
             }
           }
@@ -121,18 +158,34 @@ export async function executeHedgedChat(
     if (options.getToolsForProvider && typeof options.getToolsForProvider === 'function') {
       adaptedTools = options.getToolsForProvider(hedgeCandidate.provider);
     }
+    const crossingLocalToCloud = isLocalProvider(primaryName) && !isLocalProvider(hedgeCandidate.provider);
+    const baseHedgeParams = crossingLocalToCloud
+      ? redactChatParamsForCloudEscalation({ ...chatParams, tools: adaptedTools })
+      : { ...chatParams, tools: adaptedTools };
     const params = {
-      ...chatParams,
-      tools: adaptedTools,
+      ...baseHedgeParams,
       signal: hLink.controller.signal,
       ...(origOnToken
         ? {
           onToken: (tok: string) => {
             if (hedgeFirstTokenAt === null) hedgeFirstTokenAt = Date.now() - hedgeStart;
             if (winner === 'hedge') {
+              emittedLiveTokens++;
               origOnToken(tok);
             } else if (!winner) {
               hedgeBuf.push(tok);
+              claimWinner('hedge');
+            }
+          }
+        }
+        : {}),
+      ...(origOnToolCallReady
+        ? {
+          onToolCallReady: (tc: any) => {
+            if (winner === 'hedge') {
+              try { origOnToolCallReady(tc); } catch { /* non-fatal */ }
+            } else if (!winner) {
+              hedgeToolBuf.push(tc);
               claimWinner('hedge');
             }
           }
@@ -146,7 +199,15 @@ export async function executeHedgedChat(
       deps.recordTelemetry(hedgeCandidate.provider, hedgeModel, latencyMs, hedgeFirstTokenAt);
       deps.recordSuccess(hedgeCandidate.provider, hedgeModel);
       claimWinner('hedge');
-      return { who: 'hedge' as const, response: res, latencyMs, ttftMs: hedgeFirstTokenAt, modelName: hedgeModel };
+      return {
+        who: 'hedge' as const,
+        response: res,
+        latencyMs,
+        ttftMs: hedgeFirstTokenAt,
+        modelName: hedgeModel,
+        providerInstance: targetProvider,
+        redacted: crossingLocalToCloud
+      };
     } finally {
       deps.endRequestLoad(hedgeCandidate.provider, hedgeModel);
     }
@@ -160,11 +221,52 @@ export async function executeHedgedChat(
       let hedgeErr: any = null;
       let pendingCount = 1;
 
-      const finishReject = () => {
+      const makeAbortErr = () => {
+        const err = new Error('The operation was aborted');
+        err.name = 'AbortError';
+        return err;
+      };
+
+      const finishReject = (overrideErr?: any) => {
         if (settled) return;
         settled = true;
-        reject(primaryErr || hedgeErr || new Error('Hedged request failed'));
+        if (hedgeTimer) {
+          clearTimeout(hedgeTimer);
+          hedgeTimer = null;
+        }
+        let chosenErr = overrideErr;
+        if (!chosenErr) {
+          if (externalSignal?.aborted) {
+            chosenErr = primaryErr?.name === 'AbortError' ? primaryErr : hedgeErr?.name === 'AbortError' ? hedgeErr : makeAbortErr();
+          } else if (winner === 'hedge') {
+            chosenErr = hedgeErr || primaryErr;
+          } else if (winner === 'primary') {
+            chosenErr = primaryErr || hedgeErr;
+          } else {
+            // Prefer non-abort errors over synthetic loser cancellation errors
+            const nonAbortPrimary = primaryErr && primaryErr.name !== 'AbortError' ? primaryErr : null;
+            const nonAbortHedge = hedgeErr && hedgeErr.name !== 'AbortError' ? hedgeErr : null;
+            chosenErr = nonAbortPrimary || nonAbortHedge || primaryErr || hedgeErr;
+          }
+        }
+        const finalErr = chosenErr || new Error('Hedged request failed');
+        if (emittedLiveTokens > 0 && finalErr && typeof finalErr === 'object') {
+          finalErr._emittedTokens = emittedLiveTokens;
+        }
+        reject(finalErr);
       };
+
+      const onExternalAbort = () => {
+        finishReject(makeAbortErr());
+      };
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          finishReject(makeAbortErr());
+          return;
+        }
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+        cleanups.push(() => externalSignal.removeEventListener('abort', onExternalAbort));
+      }
 
       const launchHedge = () => {
         if (settled || winner || hedgeStarted || externalSignal?.aborted) return;
@@ -172,15 +274,24 @@ export async function executeHedgedChat(
         pendingCount++;
         runHedge().then(
           (r) => {
+            pendingCount--;
             if (!settled && winner === 'hedge') {
               settled = true;
               resolve(r);
+            } else if (!settled && pendingCount === 0) {
+              finishReject();
             }
           },
           (err) => {
             hedgeErr = err;
             pendingCount--;
-            if (pendingCount === 0) finishReject();
+            if (externalSignal?.aborted) {
+              finishReject();
+              return;
+            }
+            if (winner === 'hedge' || pendingCount === 0) {
+              finishReject();
+            }
           }
         );
       };
@@ -189,25 +300,24 @@ export async function executeHedgedChat(
 
       runPrimary().then(
         (r) => {
+          pendingCount--;
           if (!settled && winner === 'primary') {
             settled = true;
             resolve(r);
+          } else if (!settled && pendingCount === 0) {
+            finishReject();
           }
         },
         (err) => {
           primaryErr = err;
           pendingCount--;
-          if (externalSignal?.aborted || err?.name === 'AbortError') {
-            if (!winner) finishReject();
+          if (externalSignal?.aborted) {
+            finishReject();
             return;
           }
           if (!hedgeStarted && !winner) {
-            if (hedgeTimer) {
-              clearTimeout(hedgeTimer);
-              hedgeTimer = null;
-            }
             finishReject();
-          } else if (pendingCount === 0) {
+          } else if (winner === 'primary' || pendingCount === 0) {
             finishReject();
           }
         }
@@ -225,6 +335,7 @@ export async function executeHedgedChat(
         reasonType: 'hedged_failover',
         reason: `Hedged fallback won (delay ${delayMs}ms)`,
         hedgeDelayMs: delayMs,
+        ...(result.redacted ? { redacted: true } : {}),
         ttftMs: result.ttftMs,
         latencyMs: result.latencyMs,
         timestamp: new Date().toISOString()
@@ -234,10 +345,11 @@ export async function executeHedgedChat(
         ...result.response,
         routedProvider: hedgeCandidate.provider,
         routedModel: result.modelName,
-        routedProviderInstance: deps.getOrCreateProvider(hedgeCandidate),
+        routedProviderInstance: result.providerInstance || deps.getOrCreateProvider(hedgeCandidate),
         fallbackUsed: true,
         fallbackInfo: hedgeEvent,
         hedged: true,
+        ...(result.redacted ? { redactedForCloud: true } : {}),
         ttftMs: result.ttftMs,
         latencyMs: result.latencyMs
       };

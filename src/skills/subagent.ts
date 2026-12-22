@@ -1,4 +1,4 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -7,6 +7,7 @@ import type { SkillContext, SkillDefinition } from '../types.js';
 
 export interface ManagedSubagentRecord {
   id: string;
+  ownerSessionId?: string;
   role: string;
   task: string;
   provider: string;
@@ -238,6 +239,7 @@ export const subagentSkills: SkillDefinition[] = [
         }));
         activeSubagents.set(subagentId, {
           id: subagentId,
+          ownerSessionId: parentAgent.sessionId,
           role,
           task,
           provider: useProvider,
@@ -323,10 +325,13 @@ export const subagentSkills: SkillDefinition[] = [
         }
       }
     },
-    execute: async ({ subagentIds, closeAfter = true }: { subagentIds?: string[]; closeAfter?: boolean }) => {
+    execute: async ({ subagentIds, closeAfter = true }: { subagentIds?: string[]; closeAfter?: boolean }, context: SkillContext = {}) => {
+      const callerSessionId = context.agent?.sessionId;
       const targets = Array.isArray(subagentIds) && subagentIds.length > 0
         ? subagentIds.map((id) => activeSubagents.get(id)).filter((r): r is ManagedSubagentRecord => Boolean(r))
-        : Array.from(activeSubagents.values());
+        : Array.from(activeSubagents.values()).filter(
+            (r) => !callerSessionId || !r.ownerSessionId || r.ownerSessionId === callerSessionId
+          );
       if (targets.length === 0) {
         return { success: true, results: [], message: 'No matching background subagents.' };
       }
@@ -334,6 +339,9 @@ export const subagentSkills: SkillDefinition[] = [
       if (closeAfter) {
         for (const r of targets) {
           await r.child?.close?.().catch(() => {});
+          if (!r.worktreePath) {
+            activeSubagents.delete(r.id);
+          }
         }
       }
       return {
@@ -360,14 +368,18 @@ export const subagentSkills: SkillDefinition[] = [
         return { success: false, error: `Subagent '${subagentId}' does not have an active git worktree.` };
       }
       const repoRoot = context.config?.workspaceDir || process.cwd();
+      if (rec.branch.startsWith('-') || /[\r\n\0]/.test(rec.branch)) {
+        return { success: false, error: `Invalid subagent branch name: '${rec.branch}'` };
+      }
       try {
-        // Stage and commit any uncommitted edits inside the subagent worktree before merging
-        const wtStatus = execSync('git status --porcelain', { cwd: rec.worktreePath, encoding: 'utf8' }).trim();
+        // Stage and commit any uncommitted edits inside the subagent worktree before merging (shell-free execFileSync)
+        const wtStatus = execFileSync('git', ['status', '--porcelain'], { cwd: rec.worktreePath, encoding: 'utf8' }).trim();
         if (wtStatus) {
-          execSync('git add -A', { cwd: rec.worktreePath, stdio: 'pipe' });
-          execSync(`git commit -m "OMega subagent (${rec.role}): ${subagentId}"`, { cwd: rec.worktreePath, stdio: 'pipe' });
+          execFileSync('git', ['add', '-A'], { cwd: rec.worktreePath, stdio: 'pipe' });
+          const safeRole = String(rec.role || 'worker').replace(/[\r\n\0]+/g, ' ').slice(0, 64);
+          execFileSync('git', ['commit', '-m', `OMega subagent (${safeRole}): ${subagentId}`], { cwd: rec.worktreePath, stdio: 'pipe' });
         }
-        execSync(`git merge --no-ff ${rec.branch} -m "Merge subagent branch ${rec.branch}"`, { cwd: repoRoot, stdio: 'pipe' });
+        execFileSync('git', ['merge', '--no-ff', rec.branch, '-m', `Merge subagent branch ${rec.branch}`], { cwd: repoRoot, stdio: 'pipe' });
         if (cleanup) {
           try {
             context.agent?.git?.removeWorktree?.(rec.worktreePath, true);
@@ -376,11 +388,14 @@ export const subagentSkills: SkillDefinition[] = [
           }
           rec.worktreePath = null;
           rec.branch = null;
+          if (rec.status !== 'running') {
+            activeSubagents.delete(subagentId);
+          }
         }
         return { success: true, subagentId, merged: true, cleanedUp: cleanup };
       } catch (err: any) {
         try {
-          execSync('git merge --abort', { cwd: repoRoot, stdio: 'pipe' });
+          execFileSync('git', ['merge', '--abort'], { cwd: repoRoot, stdio: 'pipe' });
         } catch {
           // ignore if no merge in progress
         }
@@ -556,10 +571,10 @@ export const subagentSkills: SkillDefinition[] = [
       const wsDir = parentAgent.config.workspaceDir || process.cwd();
       let diffText = '';
       try {
-        diffText = execSync('git diff HEAD', { cwd: wsDir, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 }).trim();
+        diffText = execFileSync('git', ['diff', 'HEAD'], { cwd: wsDir, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 }).trim();
       } catch {
         try {
-          diffText = execSync('git diff', { cwd: wsDir, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 }).trim();
+          diffText = execFileSync('git', ['diff'], { cwd: wsDir, encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 }).trim();
         } catch {
           diffText = '';
         }

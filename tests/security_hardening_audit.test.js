@@ -8,7 +8,7 @@ import { matchesDenyCommandRule } from '../dist/gateway/approvals.js';
 import { buildSandboxedCommand } from '../dist/skills/sandbox.js';
 import { renderSystemdUnit } from '../dist/service.js';
 import { readResponseTextBounded } from '../dist/skills/web.js';
-import { signJwtHs256, verifyJwtHs256, FixedWindowRateLimiter } from '../dist/gateway/auth.js';
+import { FixedWindowRateLimiter } from '../dist/gateway/auth.js';
 import { ToolExecutionPipeline } from '../dist/agent/toolPipeline.js';
 import { SkillRegistry } from '../dist/skills/index.js';
 import { MCPClient } from '../dist/mcp/client.js';
@@ -102,20 +102,12 @@ describe('OMega Security Hardening Audit Fixes', () => {
     }
   });
 
-  it('4. readResponseTextBounded rejects oversized responses, JWT defaults iat/exp & checks nbf, and rate limiter enforces caps', async () => {
+  it('4. readResponseTextBounded rejects oversized responses and rate limiter enforces caps', async () => {
     const bigRes = new Response('x'.repeat(2048), { status: 200 });
     await assert.rejects(() => readResponseTextBounded(bigRes, 512), /exceed/i);
 
     const okRes = new Response('hello world', { status: 200 });
     assert.equal(await readResponseTextBounded(okRes, 512), 'hello world');
-
-    const secret = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
-    const tok = signJwtHs256({ sub: 'alice', role: 'admin' }, secret);
-    const decoded = verifyJwtHs256(tok, secret);
-    assert.deepEqual(decoded, { id: 'alice', role: 'admin' });
-
-    const futureTok = signJwtHs256({ sub: 'bob', role: 'operator', nbf: Math.floor(Date.now() / 1000) + 3600 }, secret);
-    assert.equal(verifyJwtHs256(futureTok, secret), null);
 
     const limiter = new FixedWindowRateLimiter(2, 60_000);
     assert.equal(limiter.check('127.0.0.1', 1000).allowed, true);

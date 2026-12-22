@@ -48,7 +48,7 @@ const ESTIMATED_INPUT_COST_PER_1M: Array<{ match: RegExp; usd: number }> = [
   { match: /claude.*opus|o3\b|o1\b/i, usd: 10.0 }
 ];
 
-export function estimateCandidateInputCost(cand: { provider: string; model: string; costPer1MInput?: number; free?: boolean }): number {
+function estimateCandidateInputCost(cand: { provider: string; model: string; costPer1MInput?: number; free?: boolean }): number {
   if (cand.free === true) return 0;
   if (typeof cand.costPer1MInput === 'number' && Number.isFinite(cand.costPer1MInput) && cand.costPer1MInput >= 0) {
     return cand.costPer1MInput;
@@ -61,7 +61,7 @@ export function estimateCandidateInputCost(cand: { provider: string; model: stri
   return Number.POSITIVE_INFINITY;
 }
 
-export function normalizeStrategyName(raw?: string): string {
+function normalizeStrategyName(raw?: string): string {
   return String(raw || 'priority').trim().toLowerCase().replace(/-/g, '_');
 }
 

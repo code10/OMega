@@ -2,7 +2,7 @@
  * Resolve gateway bearer token from URL query, meta tag, or sessionStorage,
  * and install a fetch wrapper that attaches the Authorization header to `/api/*` calls.
  */
-export function resolveGatewayToken(): string {
+function resolveGatewayToken(): string {
   const params = new URLSearchParams(window.location.search);
   const urlToken = params.get('token');
   if (urlToken) {

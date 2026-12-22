@@ -79,15 +79,6 @@ export const STARTER_PLUGIN_CATALOG: PluginCatalogEntry[] = [
     accentColor: '#e5a93c'
   },
   {
-    id: 'scheduled-tasks',
-    name: 'Scheduled Tasks',
-    description: 'Run recurring cron jobs, webhooks, and background automations via OMega Daemon.',
-    category: 'builtin',
-    kind: 'builtin',
-    icon: 'clock',
-    accentColor: '#38bfb1'
-  },
-  {
     id: 'github',
     name: 'GitHub',
     description: 'Inspect repositories, issues, pull requests, and code via official GitHub MCP.',

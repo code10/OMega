@@ -50,27 +50,27 @@ export function initRoutingControls(): RoutingControlsHandle {
 
   if (strategyEl) {
     strategyEl.addEventListener('change', () => {
-      savePatch({ strategy: strategyEl.value });
+      void savePatch({ strategy: strategyEl.value });
     });
   }
   if (privacyEl) {
     privacyEl.addEventListener('change', () => {
-      savePatch({ privacyMode: privacyEl.value });
+      void savePatch({ privacyMode: privacyEl.value });
     });
   }
   if (styleEl) {
     styleEl.addEventListener('change', () => {
-      savePatch({ outputStyle: styleEl.value });
+      void savePatch({ outputStyle: styleEl.value });
     });
   }
   if (stickyEl) {
     stickyEl.addEventListener('change', () => {
-      savePatch({ sessionStickiness: stickyEl.checked });
+      void savePatch({ sessionStickiness: stickyEl.checked });
     });
   }
   if (compressionEl) {
     compressionEl.addEventListener('change', () => {
-      savePatch({ toolCompression: compressionEl.checked });
+      void savePatch({ toolCompression: compressionEl.checked });
     });
   }
 

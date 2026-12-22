@@ -84,6 +84,7 @@ export const PACKAGE_VERSION: string = readPackageVersion();
  * @param {boolean} [override=false] - Whether to overwrite existing process.env keys
  */
 export function loadEnv(customPath?: string, override = false) {
+  if (!customPath && process.env.OM_HERMETIC_TEST === '1') return;
   const envPath = customPath || path.join(ROOT_DIR, '.env');
   if (!fs.existsSync(envPath)) return;
 
@@ -119,15 +120,19 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
     : undefined;
   loadEnv(envFilePath, Boolean(overrides.reloadEnv));
 
+  const isHermeticTest = process.env.OM_HERMETIC_TEST === '1';
   const cwdConfigPath = path.join(process.cwd(), 'om.config.json');
-  const rootConfigPath = path.join(ROOT_DIR, 'om.config.json');
+  const rootConfigPath =
+    isHermeticTest && process.env.OM_ROOT_DEFAULTS_PATH
+      ? path.resolve(process.env.OM_ROOT_DEFAULTS_PATH)
+      : path.join(ROOT_DIR, 'om.config.json');
   const explicitRootConfigPath = overrides.rootDir ? path.join(path.resolve(overrides.rootDir), 'om.config.json') : null;
   const explicitConfigPath = overrides.configPath ? path.resolve(overrides.configPath) : null;
   const envConfigPath = process.env.OM_CONFIG_PATH ? path.resolve(process.env.OM_CONFIG_PATH) : null;
   const globalConfigPath = getGlobalConfigPath();
 
   let fileConfig: Record<string, any> = {};
-  let activeConfigPath = rootConfigPath;
+  let activeConfigPath = path.join(ROOT_DIR, 'om.config.json');
 
   if (explicitRootConfigPath) {
     // Isolated rootDir mode (used by tests & multi-workspace callers)
@@ -157,15 +162,17 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
       }
     }
 
-    // Layer 3: Project-local om.config.json (if distinct from root defaults)
-    if (path.resolve(cwdConfigPath) !== path.resolve(rootConfigPath) && fs.existsSync(cwdConfigPath)) {
-      const cwdParsed = readJsonConfig(cwdConfigPath, 'om.config.json');
-      if (cwdParsed) {
-        fileConfig = mergeConfigLayers(fileConfig, cwdParsed);
+    // Layer 3: Project-local om.config.json (if distinct from root defaults and not running hermetic tests)
+    if (!isHermeticTest) {
+      if (path.resolve(cwdConfigPath) !== path.resolve(rootConfigPath) && fs.existsSync(cwdConfigPath)) {
+        const cwdParsed = readJsonConfig(cwdConfigPath, 'om.config.json');
+        if (cwdParsed) {
+          fileConfig = mergeConfigLayers(fileConfig, cwdParsed);
+          activeConfigPath = cwdConfigPath;
+        }
+      } else if (fs.existsSync(cwdConfigPath)) {
         activeConfigPath = cwdConfigPath;
       }
-    } else if (fs.existsSync(cwdConfigPath)) {
-      activeConfigPath = cwdConfigPath;
     }
 
     // Layer 4: Explicit --config <path>
@@ -179,7 +186,7 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
   }
 
   const configBaseDir = path.dirname(
-    explicitRootConfigPath || (fs.existsSync(cwdConfigPath) ? cwdConfigPath : rootConfigPath)
+    explicitRootConfigPath || (!isHermeticTest && fs.existsSync(cwdConfigPath) ? cwdConfigPath : path.join(ROOT_DIR, 'om.config.json'))
   );
 
   // Resolve directory paths relative to active workspace/config directory
@@ -447,7 +454,7 @@ export function persistActiveProvider(provider: string, model?: string, rootDir:
  * back to om.config.json when present.
  */
 export function saveConfigPatch(
-  patch: Partial<Pick<OMConfig, 'provider' | 'model' | 'temperature' | 'effort' | 'maxSteps' | 'systemPrompt' | 'routing' | 'security' | 'daemon'>>,
+  patch: Partial<Pick<OMConfig, 'provider' | 'model' | 'temperature' | 'effort' | 'maxSteps' | 'systemPrompt' | 'routing' | 'security'>>,
   rootDir: string = ROOT_DIR
 ): boolean {
   const configPath = path.join(rootDir, 'om.config.json');
@@ -466,9 +473,6 @@ export function saveConfigPatch(
     }
     if (patch.security !== undefined) {
       fileConfig.security = { ...fileConfig.security, ...patch.security };
-    }
-    if (patch.daemon !== undefined) {
-      fileConfig.daemon = { ...fileConfig.daemon, ...patch.daemon };
     }
 
     atomicWriteFileSync(configPath, JSON.stringify(fileConfig, null, 2) + '\n');

@@ -78,7 +78,17 @@ export function parseHuggingFaceModelRef(
   const parts = cleaned.split('/').filter(Boolean);
   if (parts.length !== 2) return null;
   const [owner, modelName] = parts;
-  if (!/^[a-zA-Z0-9._-]+$/.test(owner) || !/^[a-zA-Z0-9._-]+$/.test(modelName)) {
+  if (
+    owner === '.' ||
+    owner === '..' ||
+    modelName === '.' ||
+    modelName === '..' ||
+    revision === '.' ||
+    revision === '..' ||
+    revision.includes('..') ||
+    !/^[a-zA-Z0-9._-]+$/.test(owner) ||
+    !/^[a-zA-Z0-9._-]+$/.test(modelName)
+  ) {
     return null;
   }
 
@@ -163,23 +173,68 @@ interface HfTreeItem {
   lfs?: { size?: number };
 }
 
+function scoreGgufFilename(filePath: string): number {
+  const low = path.basename(filePath).toLowerCase();
+  if (low.includes('q4_k_m')) return 100;
+  if (low.includes('q4_k_l')) return 95;
+  if (low.includes('q5_k_m')) return 90;
+  if (low.includes('q4_k_s') || low.includes('iq4_xs')) return 85;
+  if (low.includes('q6_k')) return 80;
+  if (low.includes('q8_0')) return 75;
+  if (low.includes('q3_k')) return 65;
+  if (low.includes('f16') || low.includes('bf16')) return 30;
+  return 50;
+}
+
 function selectEssentialRepoFiles(items: HfTreeItem[]): Array<{ path: string; size: number }> {
   const files = items
-    .filter((i) => i.type === 'file' && typeof i.path === 'string' && i.path.length > 0)
+    .filter(
+      (i) =>
+        i.type === 'file' &&
+        typeof i.path === 'string' &&
+        i.path.length > 0 &&
+        !i.path.split('/').some((seg) => seg === '..' || seg === '.')
+    )
     .map((i) => ({
       path: i.path!,
       size: Number(i.lfs?.size ?? i.size ?? 0)
     }));
 
+  const ggufMain = files.filter(
+    (f) => f.path.toLowerCase().endsWith('.gguf') && !path.basename(f.path).toLowerCase().includes('mmproj')
+  );
+  const ggufMmproj = files.filter(
+    (f) => f.path.toLowerCase().endsWith('.gguf') && path.basename(f.path).toLowerCase().includes('mmproj')
+  );
+  const uqffFiles = files.filter((f) => f.path.toLowerCase().endsWith('.uqff'));
   const hasSafetensors = files.some((f) => f.path.endsWith('.safetensors'));
   const hasOnnx = files.some((f) => f.path.endsWith('.onnx'));
 
   const metadataPattern =
     /^(?:config\.json|generation_config\.json|tokenizer\.json|tokenizer_config\.json|tokenizer\.model|special_tokens_map\.json|added_tokens\.json|chat_template\.(?:json|jinja)|preprocessor_config\.json|processor_config\.json|README\.md|model\.safetensors\.index\.json)$/i;
 
+  if (ggufMain.length > 0) {
+    // Pick the single best GGUF quantization (plus any split shards of that same quant and optional mmproj)
+    const ranked = [...ggufMain].sort((a, b) => scoreGgufFilename(b.path) - scoreGgufFilename(a.path));
+    const chosen = ranked[0];
+    const shardStemMatch = chosen.path.match(/^(.*)-\d{5}-of-\d{5}\.gguf$/i);
+    const chosenGgufs = shardStemMatch
+      ? ggufMain.filter((f) => f.path.toLowerCase().startsWith(shardStemMatch[1].toLowerCase() + '-'))
+      : [chosen];
+    const chosenSet = new Set([...chosenGgufs.map((f) => f.path), ...(ggufMmproj[0] ? [ggufMmproj[0].path] : [])]);
+    return files.filter((f) => {
+      const base = path.basename(f.path);
+      if (!f.path.includes('/') && metadataPattern.test(base)) return true;
+      return chosenSet.has(f.path);
+    });
+  }
+
   return files.filter((f) => {
     const base = path.basename(f.path);
     if (!f.path.includes('/') && metadataPattern.test(base)) return true;
+    if (uqffFiles.length > 0) {
+      return f.path.toLowerCase().endsWith('.uqff');
+    }
     if (hasSafetensors) {
       if (f.path.endsWith('.safetensors') || f.path.endsWith('.safetensors.index.json')) return true;
       return false;
@@ -275,13 +330,17 @@ export async function pullHuggingFaceModel(
   const selected = selectEssentialRepoFiles(tree);
   if (selected.length === 0) {
     throw new Error(
-      `No supported local weights (.safetensors, .onnx, or .bin) found in Hugging Face repo '${ref.repoId}'. ` +
+      `No supported local weights (.gguf, .safetensors, .uqff, .onnx, or .bin) found in Hugging Face repo '${ref.repoId}'. ` +
       `You can still run it via Hugging Face Inference Router using --cloud (requires HF_TOKEN).`
     );
   }
 
   const destRoot = options.destRoot ? path.resolve(options.destRoot) : getOmegaHfModelsRoot();
-  const modelDir = path.join(destRoot, ref.modelName);
+  const modelDir = path.resolve(destRoot, ref.modelName);
+  const rootRel = path.relative(destRoot, modelDir);
+  if (rootRel.startsWith('..') || path.isAbsolute(rootRel)) {
+    throw new Error(`Security violation: model destination '${modelDir}' escapes root '${destRoot}'.`);
+  }
   fs.mkdirSync(modelDir, { recursive: true });
 
   const downloadedFiles: string[] = [];
@@ -291,7 +350,11 @@ export async function pullHuggingFaceModel(
 
   for (let idx = 0; idx < selected.length; idx++) {
     const item = selected[idx];
-    const destPath = path.join(modelDir, ...item.path.split('/'));
+    const destPath = path.resolve(modelDir, ...item.path.split('/'));
+    const itemRel = path.relative(modelDir, destPath);
+    if (itemRel.startsWith('..') || path.isAbsolute(itemRel)) {
+      throw new Error(`Security violation: repo file path '${item.path}' escapes model directory.`);
+    }
     fs.mkdirSync(path.dirname(destPath), { recursive: true });
 
     if (!options.force && fs.existsSync(destPath)) {
@@ -338,8 +401,17 @@ export async function pullHuggingFaceModel(
       });
     });
 
-    await pipeline(nodeReadable, fs.createWriteStream(partPath));
-    fs.renameSync(partPath, destPath);
+    try {
+      await pipeline(nodeReadable, fs.createWriteStream(partPath));
+      fs.renameSync(partPath, destPath);
+    } catch (dlErr) {
+      try {
+        if (fs.existsSync(partPath)) fs.unlinkSync(partPath);
+      } catch {
+        // ignore partial file cleanup failure
+      }
+      throw dlErr;
+    }
     downloadedFiles.push(item.path);
   }
 

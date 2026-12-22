@@ -116,9 +116,21 @@ export async function runDoctor(options: {
     probeHttpEndpoint(`${(process.env.LMSTUDIO_BASE_URL || 'http://127.0.0.1:1234/v1').replace(/\/+$/, '')}/models`),
     ModelService.listLocalModels({ config: cfg, includeUnsupported: true }).catch(() => [])
   ]);
-  const diskCount = localModels.filter((m) => m.localPath && fs.existsSync(m.localPath)).length;
+  const diskModels = localModels.filter((m) => m.localPath && fs.existsSync(m.localPath) && m.canGenerate !== false);
+  const diskCount = diskModels.length;
+  const formatCounts = new Map<string, number>();
+  for (const m of diskModels) {
+    const fmt = String(m.format || 'local').toLowerCase();
+    formatCounts.set(fmt, (formatCounts.get(fmt) || 0) + 1);
+  }
+  const formatBreakdown =
+    formatCounts.size > 0
+      ? ` (${Array.from(formatCounts.entries())
+          .map(([fmt, count]) => `${count} ${fmt}`)
+          .join(', ')})`
+      : '';
   const localSummary = [
-    `disk models: ${diskCount}`,
+    `disk models: ${diskCount}${formatBreakdown}`,
     `Ollama: ${ollamaUp ? 'running' : 'offline'}`,
     `LM Studio: ${lmStudioUp ? 'running' : 'offline'}`
   ].join(' · ');

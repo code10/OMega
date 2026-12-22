@@ -20,7 +20,7 @@ export interface OnboardingChoice {
   keyUrl?: string;
 }
 
-export const ONBOARDING_CHOICES: OnboardingChoice[] = [
+const ONBOARDING_CHOICES: OnboardingChoice[] = [
   { id: '1', label: 'Ollama (Local, $0, offline)', provider: 'ollama', defaultModel: 'qwen3:8b', requiresKey: false },
   { id: '2', label: 'LM Studio (Local, $0, offline)', provider: 'lmstudio', defaultModel: 'local-model', requiresKey: false },
   { id: '3', label: 'OpenRouter Free Tier ($0 cloud)', provider: 'openrouter', defaultModel: 'openrouter/free', requiresKey: true, keyUrl: 'https://openrouter.ai/keys' },
@@ -33,7 +33,7 @@ export const ONBOARDING_CHOICES: OnboardingChoice[] = [
 
 const CLOUD_PROVIDERS = ['openrouter', 'groq', 'cerebras', 'gemini', 'openai', 'anthropic', 'deepseek', 'mistral', 'sambanova', 'github'];
 
-export async function probeLocalRuntimes(timeoutMs = 1500): Promise<LocalRuntimeProbe> {
+async function probeLocalRuntimes(timeoutMs = 1500): Promise<LocalRuntimeProbe> {
   const probeOllama = async () => {
     try {
       const host = process.env.OLLAMA_HOST || 'http://127.0.0.1:11434';
@@ -64,11 +64,11 @@ export async function probeLocalRuntimes(timeoutMs = 1500): Promise<LocalRuntime
   return { ollama, lmstudio };
 }
 
-export function detectConfiguredCloudProviders(config: Record<string, any> = {}): string[] {
+function detectConfiguredCloudProviders(config: Record<string, any> = {}): string[] {
   return CLOUD_PROVIDERS.filter((p) => resolveProviderApiKeys(p, config).length > 0);
 }
 
-export function getDefaultGlobalConfigPath(): string {
+function getDefaultGlobalConfigPath(): string {
   return process.env.OM_CONFIG_PATH || path.join(os.homedir(), '.omega', 'config.json');
 }
 

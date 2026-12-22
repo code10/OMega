@@ -595,10 +595,10 @@ Launcher & Provider Options:
   --base-url <url>                      Override provider API base URL (env: OM_BASE_URL)
   --api-key <key>                       Override provider API key (env: OM_API_KEY)
   --config <path>                       Load config JSON file (default: ~/.omega/config.json -> ./om.config.json)
-  --context-length, --num-ctx <tokens>  Override model context window size (env: OM_CONTEXT_LENGTH / OLLAMA_NUM_CTX)
-  --workspace, --cwd <dir>              Override workspace directory (env: OM_WORKSPACE_DIR)
+  --context-length <tokens>             Override model context window size (env: OM_CONTEXT_LENGTH / OLLAMA_NUM_CTX)
+  --workspace <dir>                     Override workspace directory (env: OM_WORKSPACE_DIR)
   --strategy <name>                     Routing strategy (priority, latency, round_robin, fill_first, cost_optimized, context_optimized, quota_weighted, lkgp)
-  --style, --output-style <preset>      Output conciseness style (default, terse, less-code, action-first)
+  --style <preset>                      Output conciseness style (default, terse, less-code, action-first)
   --sticky / --no-sticky                Enable or disable session stickiness (prompt cache affinity)
   --no-compression                      Disable tool-output compression & cross-turn dedup
   --no-setup                            Skip automatic first-run onboarding wizard
@@ -652,7 +652,7 @@ Launcher & Provider Options:
       i--;
       continue;
     }
-    if (raw === '--no-setup' || raw === '--skip-onboarding') {
+    if (raw === '--no-setup') {
       skipOnboarding = true;
       args.splice(i, 1);
       i--;
@@ -676,14 +676,14 @@ Launcher & Provider Options:
     } else if (flag === '--config') {
       const val = consumeOption(i, flag, inlineVal);
       if (val !== undefined) { cliOverrides.configPath = val; i--; }
-    } else if (flag === '--context-length' || flag === '--num-ctx') {
+    } else if (flag === '--context-length') {
       const val = consumeOption(i, flag, inlineVal);
       if (val !== undefined) {
         const parsed = Number(val);
         if (Number.isFinite(parsed) && parsed > 0) cliOverrides.contextLength = Math.floor(parsed);
         i--;
       }
-    } else if (flag === '--workspace' || flag === '--cwd') {
+    } else if (flag === '--workspace') {
       const val = consumeOption(i, flag, inlineVal);
       if (val !== undefined) { cliOverrides.workspaceDir = val; i--; }
     } else if (flag === '--strategy') {
@@ -692,7 +692,7 @@ Launcher & Provider Options:
         cliOverrides.routing = { ...cliOverrides.routing, strategy: val.trim().toLowerCase().replace(/-/g, '_') };
         i--;
       }
-    } else if (flag === '--style' || flag === '--output-style') {
+    } else if (flag === '--style') {
       const val = consumeOption(i, flag, inlineVal);
       if (val !== undefined) {
         cliOverrides.outputStyle = val.trim().toLowerCase();
@@ -702,7 +702,7 @@ Launcher & Provider Options:
   }
 
   // Subcommand: init (npx omega-harness init [dir] [--force])
-  if (args[0] === 'init' || args.includes('--init')) {
+  if (args[0] === 'init') {
     const { runInitCommand } = await loadCliInit();
     const dirArg = args[1] && !args[1].startsWith('-') ? args[1] : process.cwd();
     const force = args.includes('--force') || args.includes('-f');
@@ -710,15 +710,15 @@ Launcher & Provider Options:
     return;
   }
 
-  // Subcommand: setup / onboard (interactive first-run provider & encrypted key wizard)
-  if (args[0] === 'setup' || args[0] === 'onboard') {
+  // Subcommand: setup (interactive first-run provider & encrypted key wizard)
+  if (args[0] === 'setup') {
     const { runOnboardingWizard } = await loadOnboarding();
     await runOnboardingWizard();
     return;
   }
 
-  // Subcommand: doctor / check (environment, API keys, local runtimes, and optional --live probe)
-  if (args[0] === 'doctor' || args[0] === 'check') {
+  // Subcommand: doctor (environment, API keys, local runtimes, and optional --live probe)
+  if (args[0] === 'doctor') {
     const { runDoctor } = await loadDoctor();
     const liveTest = args.includes('--live') || args.includes('--test');
     const targetSpec = args.slice(1).find((a) => !a.startsWith('-'));
@@ -909,8 +909,8 @@ Launcher & Provider Options:
     }
     const useCloudRouter = args.includes('--cloud') || args.includes('--router');
     const forcePull = args.includes('--force') || args.includes('-f');
-    launchGatewayAfterRun = args.includes('--ui') || args.includes('--web') || args.includes('--gateway');
-    for (const flag of ['--cloud', '--router', '--local', '--ui', '--web', '--gateway', '--force', '-f']) {
+    launchGatewayAfterRun = args.includes('--ui');
+    for (const flag of ['--cloud', '--local', '--ui', '--force', '-f']) {
       let idx;
       while ((idx = args.indexOf(flag)) !== -1) args.splice(idx, 1);
     }
@@ -966,14 +966,14 @@ Launcher & Provider Options:
   }
 
   // Subcommand: gateway
-  if (args[0] === 'gateway' || args.includes('--gateway')) {
+  if (args[0] === 'gateway') {
     const { startGateway } = await loadGateway();
     await startGateway(cliOverrides);
     return;
   }
 
-  // Subcommand: cleanup / clean (clear .om_snapshots and .om-worktrees)
-  if (args[0] === 'cleanup' || args[0] === 'clean') {
+  // Subcommand: cleanup (clear .om_snapshots and .om-worktrees)
+  if (args[0] === 'cleanup') {
     const [{ WorkspaceSnapshotManager }, { OMGitManager }] = await Promise.all([
       import('../dist/snapshot.js'),
       import('../dist/git.js')
@@ -989,7 +989,7 @@ Launcher & Provider Options:
   }
 
   // Subcommand: recommend (om recommend [hf:<org>/<model>] [--json])
-  if (args[0] === 'recommend' || args[0] === 'fit') {
+  if (args[0] === 'recommend') {
     const { detectSystemHardware } = await loadDeviceSpecs();
     const { buildLocalRecommendationReport, inspectHuggingFaceRepoForHardware } = await loadModelAdvisor();
     const repoArg = args[1] && !args[1].startsWith('-') ? args[1] : undefined;
@@ -1024,8 +1024,8 @@ Launcher & Provider Options:
     return;
   }
 
-  // Subcommand: models / list-models
-  if (args[0] === 'models' || args[0] === 'list-models' || args[0] === 'listmodels' || args.includes('--models')) {
+  // Subcommand: models
+  if (args[0] === 'models') {
     const { OMAgent } = await loadAgentModule();
     const providerArg = args[1] && !args[1].startsWith('-') ? args[1] : undefined;
     const agent = new OMAgent(cliOverrides);
@@ -1094,12 +1094,10 @@ Launcher & Provider Options:
   if (args[0] === 'service') {
     const { installService, uninstallService, getServiceStatus, startService, stopService, restartService } = await loadService();
     const action = args[1] || 'status';
-    const modeIdx = args.indexOf('--mode');
-    const mode = modeIdx !== -1 && args[modeIdx + 1] === 'daemon' ? 'daemon' : 'gateway';
     const dryRun = args.includes('--dry-run');
     const cliPath = fileURLToPath(import.meta.url);
     const serviceOpts = {
-      mode,
+      mode: 'gateway',
       cliPath,
       workspaceDir: overrides.workspaceDir || process.cwd(),
       memoryDir: overrides.memoryDir || path.join(overrides.workspaceDir || process.cwd(), 'memory')

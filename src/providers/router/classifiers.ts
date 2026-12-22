@@ -52,13 +52,16 @@ export function isOverloadError(err: any): boolean {
 
 export function isRateLimitError(err: any): boolean {
   if (!err) return false;
+  if (isTerminalKeyError(err)) return false;
   const msg = (err.message || String(err)).toLowerCase();
   return (
     err.status === 429 ||
     err.code === 'RATE_LIMIT_EXCEEDED' ||
     /\b429\b/.test(msg) ||
     msg.includes('rate limit') ||
-    msg.includes('quota') ||
+    msg.includes('rate_limit') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('quota limit') ||
     msg.includes('resource_exhausted') ||
     msg.includes('too many requests')
   );
@@ -83,8 +86,8 @@ export function isContextLimitError(err: any): boolean {
 
 export function estimateCost(providerName: string, modelName: string, usage: Record<string, any> = {}): number {
   if (isLocalProvider(providerName)) return 0;
-  const prompt = Number(usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount ?? 0) || 0;
-  const completion = Number(usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount ?? 0) || 0;
+  const prompt = Number(usage.promptTokens ?? usage.prompt_tokens ?? usage.input_tokens ?? usage.promptTokenCount ?? 0) || 0;
+  const completion = Number(usage.completionTokens ?? usage.completion_tokens ?? usage.output_tokens ?? usage.candidatesTokenCount ?? 0) || 0;
   const m = (modelName || '').toLowerCase();
   let inPerM = 0.5;
   let outPerM = 1.5;

@@ -1,8 +1,28 @@
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { loadConfig } from '../config.js';
 import type { HardwareProfile } from '../deviceSpecs.js';
+import {
+  discoverLocalModelsOnDisk,
+  detectLocalModelRuntimeFormat,
+  detectModelFileMagic,
+  inspectLocalModelPath,
+  isGgufWeightFile,
+  scanHuggingFaceHubCache,
+  scanOfflineOllamaModels,
+  type BinaryMagicFormat,
+  type DetectedLocalModelFormat
+} from './localScanner.js';
+
+export {
+  discoverLocalModelsOnDisk,
+  detectLocalModelRuntimeFormat,
+  detectModelFileMagic,
+  inspectLocalModelPath,
+  isGgufWeightFile,
+  scanHuggingFaceHubCache,
+  scanOfflineOllamaModels,
+  type BinaryMagicFormat,
+  type DetectedLocalModelFormat
+};
 
 export interface ModelHardwareFit {
   status: 'optimal' | 'fits' | 'tight' | 'unsupported';
@@ -30,6 +50,7 @@ export interface ModelCatalogEntry {
   provider: string;
   target: 'cloud' | 'local';
   localPath?: string;
+  mmprojPath?: string;
   format?: string;
   quantization?: string;
   capabilities?: string[];
@@ -117,16 +138,18 @@ export async function listGeminiModels({
   let pageToken: string | null = null;
 
   do {
-    let url = `${cleanBase}/models?key=${apiKey}&pageSize=100`;
+    let url = `${cleanBase}/models?pageSize=100`;
     if (pageToken) {
       url += `&pageToken=${encodeURIComponent(pageToken)}`;
     }
 
     let res: Response;
     try {
-      res = await fetch(url);
+      res = await fetch(url, {
+        headers: { 'x-goog-api-key': apiKey }
+      });
     } catch (err: any) {
-      throw new Error(`Failed to connect to Gemini ModelService (${url}): ${err.message}`);
+      throw new Error(`Failed to connect to Gemini ModelService (${cleanBase}/models): ${err.message}`);
     }
 
     if (!res.ok) {
@@ -186,7 +209,7 @@ export async function listGeminiModels({
       const id = m.id.toLowerCase();
       const desc = (m.description || '').toLowerCase();
       const disp = (m.displayName || '').toLowerCase();
-      if (/^(?:models\/)?(?:gemini-[12]\.|gemini-3\.0|gemini-3\.1|gemini-3-flash-preview|gemini-4-argon$|gemini-omni-1\.1|gemma|lyria|aqa|deep-research|antigravity-preview)/i.test(m.name)) {
+      if (/^(?:models\/)?(?:gemini-1\.|gemini-2\.0-flash-thinking-exp|gemini-4-argon$|gemini-omni-1\.1|gemma|lyria|aqa|deep-research|antigravity-preview)/i.test(m.name)) {
         return false;
       }
       if (
@@ -458,272 +481,8 @@ export async function listOllamaModels({
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function normalizeLocalModelId(folderName: string): string {
-  return folderName
-    .trim()
-    .replace(/\.gguf$/i, '')
-    .toLowerCase()
-    .replace(/\s+/g, '-');
-}
-
-function pickPreferredGgufFile(dirPath: string, ggufFiles: string[]): string {
-  const rank = (name: string): number => {
-    const up = name.toUpperCase();
-    if (up.includes('Q4_K_M')) return 0;
-    if (up.includes('Q4_K_S')) return 1;
-    if (up.includes('Q5_K_M')) return 2;
-    if (up.includes('Q6_K')) return 3;
-    if (up.includes('Q8_0')) return 4;
-    if (up.includes('Q3_K')) return 5;
-    if (up.includes('Q2_K')) return 6;
-    if (up.includes('BF16') || up.includes('F16')) return 8;
-    return 7;
-  };
-  return [...ggufFiles].sort((a, b) => {
-    const diff = rank(a) - rank(b);
-    if (diff !== 0) return diff;
-    try {
-      return fs.statSync(path.join(dirPath, a)).size - fs.statSync(path.join(dirPath, b)).size;
-    } catch {
-      return a.localeCompare(b);
-    }
-  })[0];
-}
-
-function detectSafetensorsQuantization(cfg: Record<string, any>, folderName: string): string | undefined {
-  const qcfg = cfg?.quantization_config;
-  const qStr = qcfg && typeof qcfg === 'object' ? JSON.stringify(qcfg).toLowerCase() : '';
-  const nameLower = String(folderName || '').toLowerCase();
-
-  if (qStr.includes('nvfp4') || (qStr.includes('modelopt') && qStr.includes('fp4')) || nameLower.includes('nvfp4')) {
-    return 'NVFP4';
-  }
-  if (qStr.includes('mxfp4') || nameLower.includes('mxfp4')) {
-    return 'MXFP4';
-  }
-  if (qStr.includes('fp8') || qStr.includes('fbgemm_fp8') || qStr.includes('float8') || /(?:^|[-_])fp8(?:$|[-_])/.test(nameLower)) {
-    return 'FP8';
-  }
-  if (qStr.includes('"awq"') || /(?:^|[-_])awq(?:$|[-_])/.test(nameLower)) {
-    return 'AWQ';
-  }
-  if (qStr.includes('"gptq"') || /(?:^|[-_])gptq(?:$|[-_])/.test(nameLower)) {
-    return 'GPTQ';
-  }
-  if (qStr.includes('bitsandbytes')) {
-    return 'BNB4';
-  }
-  return undefined;
-}
-
-function inspectSafetensorsDir(dirPath: string): ModelCatalogEntry | null {
-  if (!dirPath || !fs.existsSync(dirPath)) return null;
-  try {
-    const stat = fs.statSync(dirPath);
-
-    // Support standalone .gguf files directly inside scan roots (skip mmproj vision projectors)
-    if (stat.isFile()) {
-      const baseName = path.basename(dirPath);
-      const lower = baseName.toLowerCase();
-      if (!lower.endsWith('.gguf') || lower.includes('mmproj')) return null;
-      const cleanName = baseName.replace(/\.gguf$/i, '');
-      const id = normalizeLocalModelId(cleanName);
-      const weightGb = stat.size > 0 ? Math.round((stat.size / (1024 ** 3)) * 10) / 10 : 0;
-      const sizeNote = weightGb > 0 ? `, ${weightGb} GB on disk` : '';
-      return {
-        id,
-        name: id,
-        displayName: `${cleanName} (Local GGUF)`,
-        description: `Installed local model (GGUF llama.cpp${sizeNote}) — direct zero-port execution at ${dirPath}`,
-        supportedGenerationMethods: ['generateContent'],
-        canGenerate: true,
-        inputTokenLimit: 32768,
-        outputTokenLimit: 8192,
-        provider: 'local',
-        target: 'local',
-        localPath: dirPath,
-        format: 'gguf',
-        installed: true
-      };
-    }
-
-    if (!stat.isDirectory()) return null;
-    const files = fs.readdirSync(dirPath);
-    const shardFiles = files.filter((f) => f.endsWith('.safetensors'));
-    const ggufFiles = files.filter((f) => {
-      const low = f.toLowerCase();
-      return low.endsWith('.gguf') && !low.includes('mmproj');
-    });
-    const onnxFiles = files.filter((f) => f.endsWith('.onnx'));
-    const onnxSubDir = path.join(dirPath, 'onnx');
-    const hasSubOnnx = fs.existsSync(onnxSubDir) && fs.statSync(onnxSubDir).isDirectory()
-      && fs.readdirSync(onnxSubDir).some((f) => f.endsWith('.onnx'));
-    const isOnnx = onnxFiles.length > 0 || hasSubOnnx;
-    const isGguf = ggufFiles.length > 0;
-    const shardCount = shardFiles.length;
-    if (shardCount === 0 && !isOnnx && !isGguf) return null;
-
-    let totalWeightBytes = 0;
-    let preferredGguf = '';
-    if (isGguf && shardCount === 0 && !isOnnx) {
-      preferredGguf = pickPreferredGgufFile(dirPath, ggufFiles);
-      try {
-        totalWeightBytes = fs.statSync(path.join(dirPath, preferredGguf)).size;
-      } catch {}
-    } else {
-      for (const f of [...shardFiles, ...onnxFiles]) {
-        try {
-          totalWeightBytes += fs.statSync(path.join(dirPath, f)).size;
-        } catch {}
-      }
-    }
-
-    let cfg: Record<string, any> = {};
-    const cfgPath = path.join(dirPath, 'config.json');
-    if (fs.existsSync(cfgPath)) {
-      cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-    }
-
-    const folderName = path.basename(dirPath);
-    const cleanName = folderName.replace(/\.gguf$/i, '');
-    const id = normalizeLocalModelId(cleanName);
-    const arch = cfg.architectures?.[0] || cfg.model_type || (isGguf && shardCount === 0 ? 'gguf' : isOnnx ? 'onnx' : 'safetensors');
-    const maxPos = cfg.text_config?.max_position_embeddings || cfg.max_position_embeddings || (isGguf && shardCount === 0 ? 32768 : 131072);
-    const weightGb = totalWeightBytes > 0 ? Math.round((totalWeightBytes / (1024 ** 3)) * 10) / 10 : 0;
-    const sizeNote = weightGb > 0 ? `, ${weightGb} GB on disk` : '';
-    const quantTag = !isGguf && !isOnnx ? detectSafetensorsQuantization(cfg, folderName) : undefined;
-    const formatNote = isGguf && shardCount === 0 && !isOnnx
-      ? `GGUF llama.cpp${ggufFiles.length > 1 ? ` (${ggufFiles.length} quants, auto-selected)` : ''}`
-      : isOnnx
-        ? 'ONNX in-process'
-        : `${shardCount} safetensors shard${shardCount === 1 ? '' : 's'}${quantTag ? `, ${quantTag}` : ''}`;
-
-    const isMlx =
-      !isOnnx &&
-      !isGguf &&
-      (files.some((f) => f === 'weights.npz' || f === 'mlx_config.json') ||
-        (Boolean(cfg.quantization) && /mlx/i.test(path.basename(dirPath))));
-    const localFormat =
-      isGguf && shardCount === 0 && !isOnnx
-        ? 'gguf'
-        : isOnnx
-          ? 'onnx'
-          : isMlx
-            ? 'mlx'
-            : quantTag === 'NVFP4'
-              ? 'nvfp4'
-              : 'safetensors';
-
-    const localBadge =
-      isGguf && shardCount === 0 && !isOnnx
-        ? ' GGUF'
-        : quantTag
-          ? ` ${quantTag}`
-          : '';
-
-    return {
-      id,
-      name: id,
-      displayName: `${cleanName} (Local${localBadge})`,
-      description: `Installed local model (${formatNote}${sizeNote}, ${arch}) — direct zero-port execution at ${dirPath}`,
-      supportedGenerationMethods: ['generateContent'],
-      canGenerate: true,
-      inputTokenLimit: maxPos,
-      outputTokenLimit: 8192,
-      provider: 'local',
-      target: 'local',
-      localPath: dirPath,
-      format: localFormat,
-      ...(quantTag ? { quantization: quantTag } : {}),
-      installed: true
-    };
-  } catch {
-    return null;
-  }
-}
-
-function getDefaultLocalModelScanRoots(): string[] {
-  const home = os.homedir();
-  const candidates = [
-    path.join(home, 'Desktop'),
-    path.join(home, 'models'),
-    path.join(home, 'Documents', 'models'),
-    path.join(home, '.cache', 'omega', 'models'),
-    path.join(home, '.lmstudio', 'models'),
-    path.join(home, '.cache', 'lm-studio', 'models'),
-    path.join(process.cwd(), 'models')
-  ];
-  const unique: string[] = [];
-  const seen = new Set<string>();
-  for (const dir of candidates) {
-    const resolved = path.resolve(dir);
-    const key = resolved.toLowerCase();
-    if (!seen.has(key) && fs.existsSync(resolved)) {
-      seen.add(key);
-      unique.push(resolved);
-    }
-  }
-  return unique;
-}
-
 export function listLocalSafetensorsModels(options: Record<string, any> = {}): ModelCatalogEntry[] {
-  const seen = new Map<string, ModelCatalogEntry>();
-  const addDir = (dirPath?: string, explicitId?: string) => {
-    if (!dirPath) return;
-    const entry = inspectSafetensorsDir(dirPath);
-    if (!entry) return;
-    if (explicitId) {
-      entry.id = explicitId;
-      entry.name = explicitId;
-    }
-    if (!seen.has(entry.id)) {
-      seen.set(entry.id, entry);
-    }
-  };
-
-  const scanRoot = (rootDir?: string) => {
-    if (!rootDir || !fs.existsSync(rootDir)) return;
-    try {
-      for (const dirent of fs.readdirSync(rootDir, { withFileTypes: true })) {
-        if (dirent.name.startsWith('.') || dirent.name === 'node_modules') continue;
-        if (dirent.isDirectory()) {
-          addDir(path.join(rootDir, dirent.name));
-        } else if (dirent.isFile() && dirent.name.toLowerCase().endsWith('.gguf') && !dirent.name.toLowerCase().includes('mmproj')) {
-          addDir(path.join(rootDir, dirent.name));
-        }
-      }
-    } catch {
-      // Ignore unreadable parent directories
-    }
-  };
-
-  // 1. Explicit single model path (LOCAL_MODEL_PATH)
-  const singlePath = options.localModelPath || process.env.LOCAL_MODEL_PATH;
-  addDir(singlePath);
-
-  // 2. Explicit map in config.providers.vllm.localModels (id -> path)
-  const localModelsMap = options.config?.providers?.vllm?.localModels;
-  if (localModelsMap && typeof localModelsMap === 'object') {
-    for (const [id, dirPath] of Object.entries(localModelsMap)) {
-      if (typeof dirPath === 'string') addDir(dirPath, id);
-    }
-  }
-
-  // 3. Scan configured directory of model folders (LOCAL_MODELS_DIR or options.modelsDir / options.localModelsDir)
-  const explicitModelsRoot = options.localModelsDir || options.modelsDir;
-  if (explicitModelsRoot) {
-    scanRoot(explicitModelsRoot);
-  } else {
-    scanRoot(process.env.LOCAL_MODELS_DIR);
-    // 4. Auto-scan current PC's common model locations unless explicitly disabled
-    if (options.autoScanHost !== false) {
-      for (const rootDir of getDefaultLocalModelScanRoots()) {
-        scanRoot(rootDir);
-      }
-    }
-  }
-
-  return Array.from(seen.values());
+  return discoverLocalModelsOnDisk(options);
 }
 
 export function listMockModels(): ModelCatalogEntry[] {

@@ -11,10 +11,6 @@ import { runDeclarativeHooks } from '../dist/agent/declarativeHooks.js';
 import { defaultLocalExecutionBackend } from '../dist/execution/backend.js';
 import { activeSubagents } from '../dist/skills/subagent.js';
 import {
-  renderColoredDiff,
-  parseDiffHunks,
-  buildSingleHunkPatch,
-  renderHunkBox,
   ToolTreeRenderer,
   renderContextGauge,
   formatStatusHud,
@@ -238,38 +234,10 @@ describe('OMega Ecosystem & Orchestration Upgrades', () => {
     }
   });
 
-  it('5. TUI diff renderer, hunk parser, status HUD, @-autocomplete/expansion, and single-file binary dry-run work', async () => {
+  it('5. TUI tool tree, status HUD, @-autocomplete/expansion, and single-file binary dry-run work', async () => {
     const tmp = makeTempDir('om-tui-bin-');
     try {
       fs.writeFileSync(path.join(tmp, 'hello.ts'), 'export const greeting = "hi";\n', 'utf8');
-
-      // Colored diff + hunk parser
-      const sampleDiff = [
-        'diff --git a/hello.ts b/hello.ts',
-        '--- a/hello.ts',
-        '+++ b/hello.ts',
-        '@@ -1,1 +1,2 @@',
-        '-export const greeting = "hi";',
-        '+export const greeting = "hello";',
-        '+export const count = 1;'
-      ].join('\n');
-      const hunks = parseDiffHunks(sampleDiff);
-      assert.equal(hunks.length, 1);
-      assert.equal(hunks[0].file, 'hello.ts');
-      assert.equal(hunks[0].oldStart, 1);
-      assert.equal(hunks[0].newStart, 1);
-      const singlePatch = buildSingleHunkPatch(hunks[0]);
-      assert.match(singlePatch, /diff --git a\/hello\.ts b\/hello\.ts/);
-      assert.match(singlePatch, /\+export const count = 1;/);
-
-      const box = renderHunkBox(hunks[0], 0, 1, 'pending');
-      assert.match(box, /Hunk 1\/1 · hello\.ts/);
-      assert.match(box, /\[a\].*Accept & stage/);
-      assert.match(box, /\[r\].*Reject & revert/);
-
-      const colored = renderColoredDiff(sampleDiff);
-      assert.ok(colored.includes('\x1b[32m+export const greeting'));
-      assert.ok(colored.includes('\x1b[31m-export const greeting'));
 
       // ToolTreeRenderer (non-TTY stream capture)
       const treeLines = [];

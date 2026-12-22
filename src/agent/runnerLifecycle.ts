@@ -179,14 +179,13 @@ export function persistRunCheckpoint(
 ): void {
   if (ctx.options.checkpoint === false || !ctx.agent.config?.memoryDir) return;
   try {
-    const wsState = ctx.options.detached || status === 'paused'
+    const wsState = status === 'paused'
       ? captureWorkspaceState(ctx.agent.config.workspaceDir || process.cwd())
       : { head: null, dirtyHash: null, isGitRepo: false };
     saveCheckpoint(ctx.agent.config.memoryDir, {
       sessionId: ctx.agent.sessionId,
       runId: ctx.runId,
       pid: process.pid,
-      detached: Boolean(ctx.options.detached),
       status,
       prompt: ctx.prompt || ctx.effectivePrompt,
       systemPrompt: ctx.agent.config.systemPrompt,

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { SkillContext, SkillDefinition } from '../types.js';
+import { assertWritablePath, resolveSafePath } from './filesystem.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -80,10 +81,12 @@ export const desktopSkills: SkillDefinition[] = [
     },
     execute: async (rawArgs: Record<string, unknown>, context: SkillContext = {}) => {
       try {
-        const memDir = context.config?.memoryDir || path.join(context.config?.workspaceDir || process.cwd(), 'memory');
+        const baseWs = context.config?.workspaceDir || process.cwd();
+        const memDir = context.config?.memoryDir || path.join(baseWs, 'memory');
         const outPath = rawArgs.outputPath
-          ? path.resolve(context.config?.workspaceDir || process.cwd(), String(rawArgs.outputPath))
+          ? resolveSafePath(String(rawArgs.outputPath), baseWs, context)
           : path.join(path.resolve(memDir), 'screenshots', `screen-${Date.now()}.png`);
+        assertWritablePath(outPath, context);
         fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
         if (process.platform === 'win32') {

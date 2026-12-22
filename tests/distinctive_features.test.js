@@ -269,7 +269,7 @@ describe('OMega Core Reliability & Distinctive Features', () => {
       const snapRes = await fetch(`${base}/api/snapshots`, { headers: authHeaders });
       assert.equal(snapRes.status, 200);
 
-      const abortRes = await fetch(`${base}/api/chat/abort`, {
+      const abortRes = await fetch(`${base}/api/chat/stop`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({})

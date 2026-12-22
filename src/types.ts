@@ -344,22 +344,6 @@ export interface SecurityConfig {
   [key: string]: unknown;
 }
 
-export interface GatewayAuthConfig {
-  mode?: 'local' | 'multiuser';
-  jwtSecret?: string;
-  jwksUri?: string;
-  jwks?: { keys: Array<Record<string, unknown>> };
-  jwksCacheTtlMs?: number;
-  jwtIssuer?: string;
-  jwtAudience?: string;
-  roleClaim?: string;
-  tokenTtlSeconds?: number;
-  tenantIdleTtlMs?: number;
-  tenantsRootDir?: string;
-  users?: Array<Record<string, unknown>>;
-  [key: string]: unknown;
-}
-
 export interface MCPServerConfig {
   url?: string;
   headers?: Record<string, string>;
@@ -459,11 +443,6 @@ export interface OMConfig {
   localToolProfile?: 'auto' | 'lite' | 'full';
   /** Optional extra tool names to include in the local lite core tool set. */
   localCoreTools?: string[];
-  daemon?: {
-    autoStart?: boolean;
-    triggers?: Array<Record<string, unknown>>;
-    distillation?: Record<string, unknown>;
-  };
   gateway: {
     port: number;
     host: string;
@@ -472,7 +451,6 @@ export interface OMConfig {
     corsOrigins?: string[];
     allowedOrigins?: string[];
     allowSkillCreation?: boolean;
-    auth?: GatewayAuthConfig;
   };
 }
 
@@ -517,14 +495,6 @@ export interface OMAgentOptions extends Partial<Omit<OMConfig, 'selfHeal'>> {
   embeddingService?: EmbeddingService;
   /** Optional shared RunEventBus override. */
   eventBus?: RunEventBus;
-  /** Optional deterministic FastPathRouter configuration. */
-  fastPath?: {
-    enabled?: boolean;
-    maxPromptLength?: number;
-    defaultThreshold?: number;
-    defaultMargin?: number;
-    includeBuiltins?: boolean;
-  };
   providerInstance?: ProviderLike;
   executionBackend?: ExecutionBackend;
   asyncEmbedder?: (text: string) => Promise<number[]>;
@@ -592,13 +562,11 @@ export interface AgentRunOptions {
   selfHeal?: boolean | SelfHealConfig;
   resumeCheckpoint?: CheckpointRecord | null;
   checkpoint?: boolean;
-  detached?: boolean;
   workspaceMode?: 'shared' | 'worktree';
   swarmId?: string | null;
   parentSessionId?: string | null;
   logFile?: string | null;
   stream?: boolean;
-  disableFastPath?: boolean;
   responseFormat?: Record<string, unknown>;
   budgets?: Record<string, unknown>;
   confirmCommand?: ConfirmCommandHandler | null;
@@ -619,10 +587,6 @@ export interface AgentRunResult {
   sessionId?: string;
   runId?: string;
   aborted?: boolean;
-  fastPathUsed?: boolean;
-  fastPathRouteId?: string;
-  fastPathConfidence?: number;
-  zeroToken?: boolean;
   fallbackUsed?: boolean;
   fallbackEvents?: Array<Record<string, unknown>>;
   answers?: unknown[];

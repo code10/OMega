@@ -1,7 +1,13 @@
 import { loadConfig } from './config.js';
 import { detectSystemHardware, type HardwareProfile } from './deviceSpecs.js';
+import { OPENAI_COMPAT_PROVIDERS, resolveProviderApiKeys } from './providers/index.js';
 import {
+  detectLocalModelRuntimeFormat,
+  detectModelFileMagic,
+  discoverLocalModelsOnDisk,
   evaluateModelHardwareFit,
+  inspectLocalModelPath,
+  isGgufWeightFile,
   listAnthropicModels as listAnthropicCatalog,
   listCompatCloudModels as listCompatCloudCatalog,
   listGeminiModels as listGeminiCatalog,
@@ -12,12 +18,26 @@ import {
   listOllamaModels as listOllamaCatalog,
   listOpenAIModels as listOpenAICatalog,
   listVLLMModels as listVLLMCatalog,
+  scanHuggingFaceHubCache,
+  scanOfflineOllamaModels,
+  type BinaryMagicFormat,
+  type DetectedLocalModelFormat,
   type ModelCatalogEntry,
   type ModelHardwareFit
 } from './modelService/catalog.js';
 
-export type { ModelCatalogEntry, ModelHardwareFit };
-export { evaluateModelHardwareFit, listHardwareMatchedLocalModels };
+export type { BinaryMagicFormat, DetectedLocalModelFormat, ModelCatalogEntry, ModelHardwareFit };
+export {
+  detectLocalModelRuntimeFormat,
+  detectModelFileMagic,
+  discoverLocalModelsOnDisk,
+  evaluateModelHardwareFit,
+  inspectLocalModelPath,
+  isGgufWeightFile,
+  listHardwareMatchedLocalModels,
+  scanHuggingFaceHubCache,
+  scanOfflineOllamaModels
+};
 
 /**
  * Service to inspect, discover, and list available LLM models from providers,
@@ -162,7 +182,7 @@ export class ModelService {
       case 'gemini':
       case 'google':
         return ModelService.listGeminiModels({
-          apiKey: options.apiKey || config.providers?.gemini?.apiKey || process.env.GEMINI_API_KEY,
+          apiKey: options.apiKey || resolveProviderApiKeys('gemini', config)[0],
           baseUrl: options.baseUrl || config.providers?.gemini?.baseUrl || 'https://generativelanguage.googleapis.com/v1beta',
           onlyGenerative: options.onlyGenerative
         });
@@ -171,7 +191,7 @@ export class ModelService {
       case 'gpt':
       case 'chatgpt':
         return ModelService.listOpenAIModels({
-          apiKey: options.apiKey || config.providers?.openai?.apiKey || process.env.OPENAI_API_KEY,
+          apiKey: options.apiKey || resolveProviderApiKeys('openai', config)[0],
           baseUrl: options.baseUrl || config.providers?.openai?.baseUrl || 'https://api.openai.com/v1',
           onlyGenerative: options.onlyGenerative
         });
@@ -179,7 +199,7 @@ export class ModelService {
       case 'anthropic':
       case 'claude':
         return ModelService.listAnthropicModels({
-          apiKey: options.apiKey || config.providers?.anthropic?.apiKey || process.env.ANTHROPIC_API_KEY,
+          apiKey: options.apiKey || resolveProviderApiKeys('anthropic', config)[0],
           baseUrl: options.baseUrl || config.providers?.anthropic?.baseUrl || 'https://api.anthropic.com/v1'
         });
 
@@ -213,7 +233,7 @@ export class ModelService {
         return ModelService.listOpenAIModels({
           provider: 'openrouter',
           apiKeyEnv: 'OPENROUTER_API_KEY',
-          apiKey: options.apiKey || config.apiKey || config.providers?.openrouter?.apiKey || process.env.OPENROUTER_API_KEY,
+          apiKey: options.apiKey || config.apiKey || resolveProviderApiKeys('openrouter', config)[0],
           baseUrl: options.baseUrl || config.baseUrl || config.providers?.openrouter?.baseUrl || process.env.OPENROUTER_BASE_URL || 'https://openrouter.ai/api/v1',
           onlyGenerative: options.onlyGenerative
         });
@@ -250,8 +270,22 @@ export class ModelService {
       case 'mock':
         return ModelService.listMockModels();
 
-      default:
+      default: {
+        const compatSpec = OPENAI_COMPAT_PROVIDERS[providerName];
+        if (compatSpec) {
+          const provCfg = config.providers?.[compatSpec.canonical] || config.providers?.[providerName] || {};
+          const envBaseUrl = compatSpec.baseUrlEnvs.map((e) => process.env[e]).find(Boolean);
+          return ModelService.listOpenAIModels({
+            provider: compatSpec.canonical,
+            apiKeyEnv: provCfg.apiKeyEnv || compatSpec.apiKeyEnvs[0],
+            apiKey: options.apiKey || config.apiKey || resolveProviderApiKeys(compatSpec.canonical, config)[0] || compatSpec.fallbackApiKey,
+            baseUrl: options.baseUrl || config.baseUrl || provCfg.baseUrl || envBaseUrl || compatSpec.defaultBaseUrl,
+            onlyGenerative: options.onlyGenerative,
+            allowEmptyApiKey: Boolean(compatSpec.allowEmptyApiKey ?? provCfg.allowEmptyApiKey)
+          });
+        }
         return [];
+      }
     }
   }
 

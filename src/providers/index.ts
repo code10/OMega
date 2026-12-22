@@ -18,7 +18,7 @@ import {
   inferProviderFromModel
 } from './spec.js';
 
-interface OpenAICompatSpec {
+export interface OpenAICompatSpec {
   canonical: string;
   defaultModel: string;
   defaultBaseUrl: string;
@@ -61,7 +61,7 @@ const HUGGINGFACE_SPEC: OpenAICompatSpec = {
   baseUrlEnvs: ['HF_BASE_URL', 'HUGGINGFACE_BASE_URL']
 };
 
-const OPENAI_COMPAT_PROVIDERS: Record<string, OpenAICompatSpec> = {
+export const OPENAI_COMPAT_PROVIDERS: Record<string, OpenAICompatSpec> = {
   deepseek: {
     canonical: 'deepseek',
     defaultModel: 'deepseek-chat',

@@ -45,14 +45,14 @@ test('OS service generators produce valid systemd, launchd, and Windows task spe
     label: 'com.omega.harness',
     nodePath: '/usr/local/bin/node',
     cliPath: '/opt/omega/bin/om.js',
-    mode: 'daemon',
+    mode: 'gateway',
     workspaceDir: '/Users/dev/repo',
     memoryDir: '/Users/dev/repo/memory',
     logDir: '/Users/dev/repo/memory'
   });
   assert.ok(plist.includes('<key>KeepAlive</key>'));
   assert.ok(plist.includes('<key>RunAtLoad</key>'));
-  assert.ok(plist.includes('<string>daemon</string>'));
+  assert.ok(plist.includes('<string>gateway</string>'));
 
   const winArgs = buildWindowsTaskArgs({
     taskName: 'OMegaHarness',

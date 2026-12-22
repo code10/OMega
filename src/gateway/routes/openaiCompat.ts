@@ -156,13 +156,21 @@ export async function handleOpenAICompatRoutes(ctx: OpenAICompatRouteContext): P
           return true;
         }
 
+        const targetAgent = sessionManager?.getAgent?.(sessionId) || activeAgent;
+        const runAgentExclusive = (fn: () => Promise<any>): Promise<any> =>
+          typeof sessionManager?.runExclusive === 'function'
+            ? sessionManager.runExclusive(targetAgent.sessionId || sessionId, fn)
+            : fn();
+
         if (isStream) {
           startSSE();
           writeChunk('omega/agent', { role: 'assistant' }, null);
-          const result = await activeAgent.run(prompt, {
-            signal: abortController.signal,
-            onToken: (tok: string) => writeChunk('omega/agent', { content: tok }, null)
-          });
+          const result = await runAgentExclusive(() =>
+            targetAgent.run(prompt, {
+              signal: abortController.signal,
+              onToken: (tok: string) => writeChunk('omega/agent', { content: tok }, null)
+            })
+          );
           if (!result.content) {
             writeChunk('omega/agent', { content: '' }, 'stop');
           } else {
@@ -173,7 +181,9 @@ export async function handleOpenAICompatRoutes(ctx: OpenAICompatRouteContext): P
           return true;
         }
 
-        const result = await activeAgent.run(prompt, { signal: abortController.signal });
+        const result = await runAgentExclusive(() =>
+          targetAgent.run(prompt, { signal: abortController.signal })
+        );
         sendJson(res, 200, {
           id: completionId,
           object: 'chat.completion',
@@ -204,11 +214,35 @@ export async function handleOpenAICompatRoutes(ctx: OpenAICompatRouteContext): P
         if (msg.role === 'system' || msg.role === 'developer') {
           if (contentStr) systemParts.push(contentStr);
         } else {
+          let mappedToolCalls: Array<{ id: string; name: string; args: Record<string, any> }> | undefined;
+          if (msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+            mappedToolCalls = msg.tool_calls
+              .filter((tc: any) => tc && (tc.function?.name || tc.name))
+              .map((tc: any, idx: number) => {
+                let parsedArgs: Record<string, any> = {};
+                const rawArgs = tc.function?.arguments ?? tc.args;
+                if (rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs)) {
+                  parsedArgs = rawArgs;
+                } else if (typeof rawArgs === 'string' && rawArgs.trim()) {
+                  try {
+                    parsedArgs = JSON.parse(rawArgs);
+                  } catch {
+                    parsedArgs = { raw: rawArgs };
+                  }
+                }
+                return {
+                  id: String(tc.id || `call_${idx}`),
+                  name: String(tc.function?.name || tc.name),
+                  args: parsedArgs
+                };
+              });
+          }
           chatMessages.push({
             role: msg.role || 'user',
             content: contentStr,
             ...(msg.tool_call_id ? { toolCallId: msg.tool_call_id } : {}),
-            ...(msg.name ? { name: msg.name } : {})
+            ...(msg.name ? { name: msg.name } : {}),
+            ...(mappedToolCalls && mappedToolCalls.length > 0 ? { toolCalls: mappedToolCalls } : {})
           });
         }
       }

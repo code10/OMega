@@ -185,7 +185,12 @@ async function queryWindowsAdaptersAndNpu(): Promise<{ gpus: GpuInfo[]; npu: Npu
     Get-ItemProperty 'HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*' -ErrorAction SilentlyContinue | ForEach-Object {
       $desc = $_.'DriverDesc';
       $qw = $_.'HardwareInformation.qwMemorySize';
-      if ($desc -and $qw -is [Int64] -and $qw -gt 0) { $regVram[$desc.ToLower()] = $qw }
+      if ($desc -and $qw) {
+        $bytes = [Int64]0;
+        if ($qw -is [byte[]] -and $qw.Length -ge 8) { $bytes = [BitConverter]::ToInt64($qw, 0) }
+        elseif ($qw -is [Int64] -or $qw -is [UInt64] -or $qw -is [Int32]) { $bytes = [Int64]$qw };
+        if ($bytes -gt 0) { $regVram[$desc.ToLower()] = $bytes }
+      }
     };
     $gpus = @(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object {
       $name = $_.Name;
@@ -387,7 +392,20 @@ export function classifyHardwareProfile(input: {
   });
 
   const unifiedMemory = capableGpus.some((g) => Boolean(g.unifiedMemory));
-  const totalVramMb = capableGpus.reduce((sum, g) => sum + Math.max(0, g.vramTotalMb || 0), 0);
+  const cudaGpus = capableGpus.filter((g) => g.cudaCapable || /nvidia/i.test(g.vendor) || /nvidia/i.test(g.name));
+  const rocmOrAmdDiscrete = capableGpus.filter(
+    (g) => (/amd|radeon/i.test(g.vendor) || /amd|radeon/i.test(g.name)) && !/\bgraphics\b$/i.test(g.name.trim())
+  );
+  // Avoid summing incompatible hybrid laptop iGPU + dGPU pools across different vendors
+  const primaryPool =
+    cudaGpus.length > 0
+      ? cudaGpus
+      : unifiedMemory
+        ? capableGpus
+        : rocmOrAmdDiscrete.length > 0
+          ? rocmOrAmdDiscrete
+          : capableGpus;
+  const totalVramMb = primaryPool.reduce((sum, g) => sum + Math.max(0, g.vramTotalMb || 0), 0);
   const maxGpuVramMb = capableGpus.reduce((max, g) => Math.max(max, g.vramTotalMb || 0), 0);
   const totalVramGb = Math.round((totalVramMb / 1024) * 10) / 10;
   const maxGpuVramGb = Math.round((maxGpuVramMb / 1024) * 10) / 10;

@@ -41,18 +41,20 @@ export function evictStaleFileReads(
     return path.resolve(workspaceDir, raw.trim()).toLowerCase();
   };
 
-  // Map toolCallId -> { name, path, rangeKey }
-  const callMeta = new Map<string, { name: string; filePath: string | null; rangeKey: string }>();
+  // Map toolCallId -> { name, path, secondaryPath, rangeKey }
+  const callMeta = new Map<string, { name: string; filePath: string | null; secondaryPath: string | null; rangeKey: string }>();
   for (const msg of history) {
     if (msg?.role === 'assistant' && Array.isArray(msg.toolCalls)) {
       for (const tc of msg.toolCalls) {
         if (!tc?.id) continue;
         const p = normPath(tc.args?.path || tc.args?.from || tc.args?.to);
+        const secondaryPath = tc.args?.from && tc.args?.to ? normPath(tc.args.to) : null;
         const startLine = tc.args?.startLine ?? '';
         const endLine = tc.args?.endLine ?? '';
         callMeta.set(tc.id, {
           name: tc.name,
           filePath: p,
+          secondaryPath,
           rangeKey: `${startLine}:${endLine}`
         });
       }
@@ -87,6 +89,9 @@ export function evictStaleFileReads(
 
     if (MUTATING_FILE_TOOLS.has(toolName)) {
       latestMutateIdx.set(filePath, i);
+      if (meta?.secondaryPath) {
+        latestMutateIdx.set(meta.secondaryPath, i);
+      }
     } else if (toolName === 'read_file') {
       const rKey = meta?.rangeKey || ':';
       if (rKey === ':') {
@@ -323,20 +328,12 @@ function findCompactionSplit(agent: any): { older: any[]; recent: any[]; totalTo
   };
 }
 
-/**
- * Token-aware history compaction for OMAgent.
- * Preserves assistant/tool message pairs and supports both `compactionThresholdTokens`
- * and legacy `compactionThresholdChars`.
- */
-export function compactHistoryIfNeeded(agent: CompactionAgentLike) {
-  evictStaleFileReads(agent.history, agent.config?.workspaceDir);
-  if (resolveToolCompressionConfig(agent.config?.toolCompression).dedupCrossTurn) {
-    evictDuplicateToolOutputs(agent.history);
-  }
-  const split = findCompactionSplit(agent);
-  if (!split) return;
-  const { older, recent, totalTokens } = split;
-
+function applyHeuristicCompaction(
+  agent: CompactionAgentLike,
+  older: any[],
+  recent: any[],
+  totalTokens: number
+): void {
   const summaryLines: string[] = [];
   const touchedFiles = new Set<string>();
   const recentErrors: string[] = [];
@@ -350,8 +347,9 @@ export function compactHistoryIfNeeded(agent: CompactionAgentLike) {
       }
       if (Array.isArray(msg.toolCalls)) {
         for (const tc of msg.toolCalls) {
-          const p = tc?.args?.path || tc?.args?.from || tc?.args?.to;
-          if (typeof p === 'string' && p.trim()) touchedFiles.add(p.trim());
+          for (const candidate of [tc?.args?.path, tc?.args?.from, tc?.args?.to]) {
+            if (typeof candidate === 'string' && candidate.trim()) touchedFiles.add(candidate.trim());
+          }
         }
       }
     } else if (msg.role === 'tool') {
@@ -374,7 +372,7 @@ export function compactHistoryIfNeeded(agent: CompactionAgentLike) {
   }
   sections.push(summaryLines.slice(-40).join('\n'));
 
-  const compactedMsg = {
+  const compactedMsg: ChatMessage = {
     role: 'user',
     content: sections.join('\n')
   };
@@ -385,26 +383,41 @@ export function compactHistoryIfNeeded(agent: CompactionAgentLike) {
 }
 
 /**
- * Async history compaction that optionally uses the agent's LLM to summarize
- * older turns (`agent.config.llmCompaction` or `options.useLLM`), falling back
- * cleanly to deterministic heuristic compaction on error or when disabled.
- * @param {any} agent
- * @param {{ useLLM?: boolean, model?: string }} [options]
- * @returns {Promise<{ compacted: boolean, mode?: 'llm' | 'heuristic' }>}
+ * Token-aware history compaction for OMAgent.
+ * Preserves assistant/tool message pairs and supports both `compactionThresholdTokens`
+ * and legacy `compactionThresholdChars`.
  */
-export async function compactHistory(
-  agent: CompactionAgentLike,
-  options: { useLLM?: boolean; model?: string } = {}
-): Promise<{ compacted: boolean; mode?: 'llm' | 'heuristic' }> {
+export function compactHistoryIfNeeded(agent: CompactionAgentLike) {
   evictStaleFileReads(agent.history, agent.config?.workspaceDir);
   if (resolveToolCompressionConfig(agent.config?.toolCompression).dedupCrossTurn) {
     evictDuplicateToolOutputs(agent.history);
   }
   const split = findCompactionSplit(agent);
-  if (!split) {
-    return { compacted: false };
+  if (!split) return;
+  applyHeuristicCompaction(agent, split.older, split.recent, split.totalTokens);
+}
+
+/**
+ * Async history compaction that optionally uses the agent's LLM to summarize
+ * older turns (`agent.config.llmCompaction` or `options.useLLM`), falling back
+ * cleanly to deterministic heuristic compaction on error or when disabled.
+ * @param {any} agent
+ * @param {{ useLLM?: boolean, model?: string }} [options]
+ * @returns {Promise<{ compacted: boolean, mode?: 'llm' | 'heuristic', staleEvicted?: number }>}
+ */
+export async function compactHistory(
+  agent: CompactionAgentLike,
+  options: { useLLM?: boolean; model?: string } = {}
+): Promise<{ compacted: boolean; mode?: 'llm' | 'heuristic'; staleEvicted?: number }> {
+  const staleRes = evictStaleFileReads(agent.history, agent.config?.workspaceDir);
+  if (resolveToolCompressionConfig(agent.config?.toolCompression).dedupCrossTurn) {
+    evictDuplicateToolOutputs(agent.history);
   }
-  const { older, recent } = split;
+  const split = findCompactionSplit(agent);
+  if (!split) {
+    return { compacted: false, staleEvicted: staleRes.evictedCount };
+  }
+  const { older, recent, totalTokens } = split;
   const useLLM = options.useLLM ?? Boolean(agent.config?.llmCompaction);
 
   if (useLLM && (agent.router?.chat || agent.provider?.chat)) {
@@ -432,13 +445,13 @@ export async function compactHistory(
         }, ...recent];
         agent.lastContextUsage = null;
         log.debug(`LLM-compacted history from ${older.length + recent.length} to ${agent.history.length} messages`);
-        return { compacted: true, mode: 'llm' };
+        return { compacted: true, mode: 'llm', staleEvicted: staleRes.evictedCount };
       }
     } catch (err: any) {
       log.warn(`LLM compaction failed, falling back to heuristic compaction: ${err.message}`);
     }
   }
 
-  compactHistoryIfNeeded(agent);
-  return { compacted: true, mode: 'heuristic' };
+  applyHeuristicCompaction(agent, older, recent, totalTokens);
+  return { compacted: true, mode: 'heuristic', staleEvicted: staleRes.evictedCount };
 }
