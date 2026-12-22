@@ -1,0 +1,20 @@
+services:
+  omega:
+    image: ghcr.io/code10/omega:latest
+    build: .
+    container_name: omega
+    restart: unless-stopped
+    ports:
+      - "${OM_GATEWAY_PORT:-3000}:3000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      OM_GATEWAY_PORT: "3000"
+      OM_WORKSPACE_DIR: /data/workspace
+      OM_MEMORY_DIR: /data/memory
+    volumes:
+      - omega_data:/data
+
+volumes:
+  omega_data:

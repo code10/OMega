@@ -38,7 +38,11 @@ export function renderSystemdUnit(opts: {
   mode: 'gateway';
   workspaceDir: string;
   memoryDir: string;
+  omegaDir?: string;
+  cacheDir?: string;
 }): string {
+  const omegaDir = opts.omegaDir || '%h/.omega';
+  const cacheDir = opts.cacheDir || '%h/.cache/omega';
   return `[Unit]
 Description=OMega Local-First Agent Harness (${opts.mode})
 After=network.target
@@ -64,7 +68,7 @@ RestrictNamespaces=yes
 LockPersonality=yes
 MemoryMax=2G
 TasksMax=512
-ReadWritePaths=${opts.workspaceDir} ${opts.memoryDir}
+ReadWritePaths=${opts.workspaceDir} ${opts.memoryDir} ${omegaDir} ${cacheDir}
 
 [Install]
 WantedBy=default.target
@@ -187,7 +191,9 @@ export function getServiceSpec(options: ServiceOptions = {}): ServiceSpec {
       cliPath,
       mode,
       workspaceDir,
-      memoryDir
+      memoryDir,
+      omegaDir: path.join(homeDir, '.omega'),
+      cacheDir: path.join(homeDir, '.cache', 'omega')
     })
   };
 }

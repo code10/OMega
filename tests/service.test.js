@@ -35,11 +35,14 @@ test('OS service generators produce valid systemd, launchd, and Windows task spe
     cliPath: '/opt/omega/bin/om.js',
     mode: 'gateway',
     workspaceDir: '/srv/repo',
-    memoryDir: '/srv/repo/memory'
+    memoryDir: '/srv/repo/memory',
+    omegaDir: '/home/dev/.omega',
+    cacheDir: '/home/dev/.cache/omega'
   });
   assert.ok(systemd.includes('Restart=always'));
   assert.ok(systemd.includes('Environment=OM_WORKSPACE_DIR=/srv/repo'));
   assert.ok(systemd.includes('ExecStart="/usr/bin/node" "/opt/omega/bin/om.js" gateway'));
+  assert.ok(systemd.includes('ReadWritePaths=/srv/repo /srv/repo/memory /home/dev/.omega /home/dev/.cache/omega'));
 
   const plist = renderLaunchdPlist({
     label: 'com.omega.harness',
