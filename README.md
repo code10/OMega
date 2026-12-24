@@ -7,7 +7,7 @@
 [![npm version](https://img.shields.io/npm/v/omega-harness.svg)](https://www.npmjs.com/package/omega-harness)
 [![Downloads](https://img.shields.io/npm/dt/omega-harness.svg?label=downloads&color=brightgreen)](https://www.npmjs.com/package/omega-harness)
 [![Node.js Version](https://img.shields.io/badge/node-%3E%3D20.19.0-brightgreen.svg)](https://nodejs.org/)
-[![Tests](https://img.shields.io/badge/tests-324%20passed-success.svg)](tests/)
+[![Tests](https://img.shields.io/badge/tests-325%20passed-success.svg)](tests/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-lightgrey.svg)](README.md)
 
@@ -118,13 +118,13 @@ OM_GATEWAY_PORT=3000
 ```bash
 npm test              # build + hermetic tests
 npm run test:coverage # coverage report
-npm run eval          # 8-task eval suite
+npm run eval          # 11-task eval suite
 npm run check:types   # strict TypeScript check
 npm run lint          # oxlint (--deny-warnings)
 npm run docs:check    # README sync check
 ```
 
-All 324 unit & integration tests pass across Linux, macOS, and Windows CI.
+All 325 unit & integration tests pass across Linux, macOS, and Windows CI.
 
 ## License
 
