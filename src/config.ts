@@ -345,7 +345,7 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
         'desktop_hotkey'
       ],
       allowedCommands: ['git'],
-      deniedCommands: ['format', 'rm -rf /', 'del /f /s /q C:\\*'],
+      deniedCommands: ['format C:', 'rm -rf /', 'del /f /s /q C:\\*'],
       commandRules: { allow: [], deny: [] },
       ...fileConfig.security,
       ...overrides.security

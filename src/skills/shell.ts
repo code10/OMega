@@ -87,6 +87,22 @@ const CATASTROPHIC_COMMAND_PATTERNS: Array<{ label: string; pattern: RegExp }> =
   }
 ];
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesDeniedCommand(commandText: string, deniedEntry: string): boolean {
+  const entry = String(deniedEntry || '').trim();
+  if (!entry) return false;
+  // Single bare command token (e.g. "format", "diskpart"): match only at command position
+  // so identifiers/paths like "src/format.js" or "formatTotal" are never falsely blocked.
+  if (/^[a-z0-9._-]+$/i.test(entry) && !entry.endsWith('.')) {
+    const cmdPosPattern = new RegExp(`(?:^|[;&|]\\s*|\\$\\(\\s*)${escapeRegex(entry)}(?:\\.exe|\\.com)?(?:\\s|$|[;&|)])`, 'i');
+    return cmdPosPattern.test(commandText);
+  }
+  return commandText.toLowerCase().includes(entry.toLowerCase());
+}
+
 /**
  * Shared command security policy validator for exec_command and terminal_start.
  */
@@ -111,10 +127,10 @@ export function validateShellCommandPolicy(
   const defaultDenied = [':(){ :|:& };:', 'rm -rf /', 'mkfs.', 'dd if=/dev/zero'];
   const denied = [...defaultDenied, ...(security.deniedCommands || [])];
   for (const d of denied) {
-    if (d && commandText.toLowerCase().includes(d.toLowerCase())) {
+    if (matchesDeniedCommand(commandText, d)) {
       return {
         allowed: false,
-        error: `Security violation: Command contains blocked substring '${d}'`,
+        error: `Security violation: Command matches blocked rule '${d}'`,
         directExecutable: null,
         directArgs: []
       };

@@ -235,3 +235,24 @@ test('Hardening 9: External repo src/ edits allowed while harness root & externa
   assert.equal(minimalRegistry.get('browser_inspect'), undefined);
   assert.ok(minimalRegistry.get('read_file'));
 });
+
+test('Hardening 10: Single-word deniedCommands match at command position without false positives on identifiers/paths', () => {
+  const sec = {
+    allowAllCommands: true,
+    deniedCommands: ['format', 'diskpart', 'rm -rf /']
+  };
+
+  // Legitimate commands containing "format" or "diskpart" in filenames/args must pass
+  assert.equal(validateShellCommandPolicy('node src/format.js', sec).allowed, true);
+  assert.equal(validateShellCommandPolicy('node -e "console.log(formatTotal([1,2]))"', sec).allowed, true);
+  assert.equal(validateShellCommandPolicy('npm run format', sec).allowed, true);
+
+  // Actual blocked executables at command position (standalone or chained) must be rejected
+  assert.equal(validateShellCommandPolicy('format C:', sec).allowed, false);
+  assert.equal(validateShellCommandPolicy('format D:', sec).allowed, false);
+  assert.equal(validateShellCommandPolicy('format.com C:', sec).allowed, false);
+  assert.equal(validateShellCommandPolicy('echo ok && format', sec).allowed, false);
+  assert.equal(validateShellCommandPolicy('diskpart', sec).allowed, false);
+  assert.equal(validateShellCommandPolicy('echo ok; diskpart /s script.txt', sec).allowed, false);
+  assert.equal(validateShellCommandPolicy('rm -rf /', sec).allowed, false);
+});

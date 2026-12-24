@@ -110,7 +110,7 @@ OM_GATEWAY_PORT=3000
     security: {
       requireConfirmationForShell: false,
       allowedCommands: [],
-      deniedCommands: ['format', 'rm -rf /', 'del /f /s /q C:\\*']
+      deniedCommands: ['format C:', 'rm -rf /', 'del /f /s /q C:\\*']
     },
     gateway: {
       port: 3000,

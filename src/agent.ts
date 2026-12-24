@@ -66,9 +66,6 @@ export const LOCAL_LITE_CORE_TOOLS = new Set<string>([
   'search_web',
   'fetch_page',
   'get_current_time',
-  'draft_email',
-  'open_url_or_file',
-  'notify_user',
   'save_memory',
   'search_memory',
   'search_tools',
@@ -106,6 +103,13 @@ const DEFAULT_PER_TOOL_OUTPUT_LIMITS: Record<string, number> = {
   search_files: 6000,
   search_code: 6000,
   fetch_page: 12000
+};
+const LOCAL_LITE_PER_TOOL_OUTPUT_LIMITS: Record<string, number> = {
+  exec_command: 4000,
+  terminal_read: 4000,
+  search_files: 3000,
+  search_code: 3000,
+  fetch_page: 6000
 };
 
 export class OMAgent extends EventEmitter {
@@ -631,7 +635,7 @@ export class OMAgent extends EventEmitter {
     else if (formatKey === 'gemini') formatted = this.skills.toGeminiTools();
     else formatted = this.skills.toOpenAITools();
     if (Array.isArray(formatted)) {
-      const deferMcp = (this.config as Record<string, any>).deferMcpTools === true;
+      const deferMcp = (this.config as Record<string, any>).deferMcpTools !== false;
       const deferredPatterns: string[] = Array.isArray((this.config as Record<string, any>).deferredToolPatterns)
         ? (this.config as Record<string, any>).deferredToolPatterns
         : [];
@@ -712,7 +716,7 @@ export class OMAgent extends EventEmitter {
     const globalLimit = Number((this.config as Record<string, any>).maxToolOutputChars) || MAX_TOOL_OUTPUT_CHARS;
     const customToolLimits = ((this.config as Record<string, any>).toolOutputLimits || {}) as Record<string, number>;
     const perToolLimit = meta?.toolName
-      ? (customToolLimits[meta.toolName] ?? DEFAULT_PER_TOOL_OUTPUT_LIMITS[meta.toolName])
+      ? (customToolLimits[meta.toolName] ?? (isLocalLiteProfileActive(this.config, this.provider?.name) ? LOCAL_LITE_PER_TOOL_OUTPUT_LIMITS[meta.toolName] : undefined) ?? DEFAULT_PER_TOOL_OUTPUT_LIMITS[meta.toolName])
       : undefined;
     const limit = typeof perToolLimit === 'number' && perToolLimit > 0
       ? Math.min(globalLimit, perToolLimit)

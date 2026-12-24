@@ -344,6 +344,152 @@ export const DEFAULT_EVAL_TASKS: EvalTask[] = [
         return { content: 'Created calendar/sync.ics.', toolCalls: [] };
       }
     ]
+  },
+  {
+    id: 'multi_file_bugfix_verify',
+    category: 'editing',
+    description: 'Locate a bug across two modules, patch it, and verify the fix by running node',
+    prompt: 'Running renderTotal([10, 20, 30]) in src/billing.js should return "$60.00" but returns wrong output. Find and fix the bug, then verify with exec_command.',
+    maxSteps: 8,
+    setup: (ws) => {
+      fs.mkdirSync(path.join(ws, 'src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(ws, 'src', 'math.js'),
+        'export function sumPrices(items) {\n  return items.reduce((acc, n) => acc - n, 0);\n}\n',
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(ws, 'src', 'billing.js'),
+        'import { sumPrices } from "./math.js";\nexport function renderTotal(items) {\n  return `$${sumPrices(items).toFixed(2)}`;\n}\n',
+        'utf8'
+      );
+    },
+    grade: ({ workspaceDir, toolCalls, toolFailures }) => {
+      if (toolFailures.length > 0) return { pass: false, reason: `Tool failures: ${toolFailures.join('; ')}` };
+      const mathSrc = fs.readFileSync(path.join(workspaceDir, 'src', 'math.js'), 'utf8');
+      if (!/acc\s*\+\s*n/.test(mathSrc)) {
+        return { pass: false, reason: `Bug not fixed in src/math.js: ${mathSrc.trim()}` };
+      }
+      if (!toolCalls.includes('exec_command')) {
+        return { pass: false, reason: 'Expected verification via exec_command' };
+      }
+      return { pass: true, reason: 'Fixed cross-module bug in src/math.js and verified via exec_command' };
+    },
+    mockScript: [
+      () => ({ content: '', toolCalls: [{ id: 'tc_1', name: 'read_file', args: { paths: ['src/billing.js', 'src/math.js'] } }] }),
+      (opts) => {
+        assertLastToolSucceeded(opts, 'read_file');
+        return {
+          content: '',
+          toolCalls: [{ id: 'tc_2', name: 'patch_file', args: { path: 'src/math.js', targetText: 'acc - n', replacementText: 'acc + n' } }]
+        };
+      },
+      (opts) => {
+        assertLastToolSucceeded(opts, 'patch_file');
+        return {
+          content: '',
+          toolCalls: [{ id: 'tc_3', name: 'exec_command', args: { command: 'node --input-type=module -e "import { renderTotal } from \'./src/billing.js\'; console.log(renderTotal([10,20,30]))"' } }]
+        };
+      },
+      (opts) => {
+        assertLastToolSucceeded(opts, 'exec_command');
+        return { content: 'Fixed sumPrices in src/math.js and verified output is $60.00.', toolCalls: [] };
+      }
+    ]
+  },
+  {
+    id: 'search_and_patch_refactor',
+    category: 'editing',
+    description: 'Search across the repo for a deprecated identifier and rename every occurrence',
+    prompt: 'Rename all occurrences of legacyToken to authToken across the workspace files.',
+    maxSteps: 8,
+    setup: (ws) => {
+      fs.mkdirSync(path.join(ws, 'lib'), { recursive: true });
+      fs.writeFileSync(path.join(ws, 'lib', 'a.js'), 'export const legacyToken = "x";\n', 'utf8');
+      fs.writeFileSync(path.join(ws, 'lib', 'b.js'), 'import { legacyToken } from "./a.js";\nexport const header = legacyToken;\n', 'utf8');
+      fs.writeFileSync(path.join(ws, 'lib', 'c.js'), 'export const unrelated = true;\n', 'utf8');
+    },
+    grade: ({ workspaceDir, toolFailures }) => {
+      if (toolFailures.length > 0) return { pass: false, reason: `Tool failures: ${toolFailures.join('; ')}` };
+      const a = fs.readFileSync(path.join(workspaceDir, 'lib', 'a.js'), 'utf8');
+      const b = fs.readFileSync(path.join(workspaceDir, 'lib', 'b.js'), 'utf8');
+      if (a.includes('legacyToken') || b.includes('legacyToken')) {
+        return { pass: false, reason: 'legacyToken still present in one or more files' };
+      }
+      if (!a.includes('authToken') || !b.includes('authToken')) {
+        return { pass: false, reason: 'authToken missing after refactor' };
+      }
+      return { pass: true, reason: 'Renamed legacyToken to authToken across all matching files' };
+    },
+    mockScript: [
+      () => ({ content: '', toolCalls: [{ id: 'tc_1', name: 'search_files', args: { query: 'legacyToken' } }] }),
+      (opts) => {
+        assertLastToolSucceeded(opts, 'search_files');
+        return {
+          content: '',
+          toolCalls: [
+            { id: 'tc_2', name: 'patch_file', args: { path: 'lib/a.js', targetText: 'legacyToken', replacementText: 'authToken' } },
+            { id: 'tc_3', name: 'patch_file', args: { path: 'lib/b.js', targetText: 'export const header = legacyToken;', replacementText: 'export const header = authToken;' } }
+          ]
+        };
+      },
+      (opts) => {
+        assertLastToolSucceeded(opts, 'patch_file');
+        return {
+          content: '',
+          toolCalls: [{ id: 'tc_4', name: 'patch_file', args: { path: 'lib/b.js', targetText: 'import { legacyToken }', replacementText: 'import { authToken }' } }]
+        };
+      },
+      (opts) => {
+        assertLastToolSucceeded(opts, 'patch_file');
+        return { content: 'Renamed legacyToken to authToken in lib/a.js and lib/b.js.', toolCalls: [] };
+      }
+    ]
+  },
+  {
+    id: 'json_config_schema_update',
+    category: 'editing',
+    description: 'Update a nested field in a JSON config while preserving all sibling properties',
+    prompt: 'Update settings.json so that retry.maxAttempts is 5 while keeping all other keys unchanged.',
+    maxSteps: 6,
+    setup: (ws) => {
+      fs.writeFileSync(
+        path.join(ws, 'settings.json'),
+        JSON.stringify({ app: 'omega', retry: { maxAttempts: 2, backoffMs: 500 }, logging: { level: 'info' } }, null, 2) + '\n',
+        'utf8'
+      );
+    },
+    grade: ({ workspaceDir, toolFailures }) => {
+      if (toolFailures.length > 0) return { pass: false, reason: `Tool failures: ${toolFailures.join('; ')}` };
+      const raw = fs.readFileSync(path.join(workspaceDir, 'settings.json'), 'utf8');
+      let parsed: any;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return { pass: false, reason: 'settings.json is no longer valid JSON' };
+      }
+      if (parsed?.retry?.maxAttempts !== 5) {
+        return { pass: false, reason: `Expected retry.maxAttempts=5, got ${parsed?.retry?.maxAttempts}` };
+      }
+      if (parsed?.app !== 'omega' || parsed?.retry?.backoffMs !== 500 || parsed?.logging?.level !== 'info') {
+        return { pass: false, reason: 'Sibling keys were modified or dropped' };
+      }
+      return { pass: true, reason: 'Updated nested JSON field while preserving schema and sibling keys' };
+    },
+    mockScript: [
+      () => ({ content: '', toolCalls: [{ id: 'tc_1', name: 'read_file', args: { path: 'settings.json' } }] }),
+      (opts) => {
+        assertLastToolSucceeded(opts, 'read_file');
+        return {
+          content: '',
+          toolCalls: [{ id: 'tc_2', name: 'patch_file', args: { path: 'settings.json', targetText: '"maxAttempts": 2', replacementText: '"maxAttempts": 5' } }]
+        };
+      },
+      (opts) => {
+        assertLastToolSucceeded(opts, 'patch_file');
+        return { content: 'Updated retry.maxAttempts to 5 in settings.json.', toolCalls: [] };
+      }
+    ]
   }
 ];
 

@@ -128,8 +128,8 @@ test('Cross-platform OS notifications, openers, and service controls support Lin
 
 test('Automated task-accuracy eval suite runs end-to-end and passes all deterministic mock tasks', async () => {
   const report = await runEvalSuite({ provider: 'mock' });
-  assert.equal(report.total, 8);
-  assert.equal(report.passed, 8, `Failed tasks: ${JSON.stringify(report.results.filter((r) => !r.pass))}`);
+  assert.equal(report.total, 11);
+  assert.equal(report.passed, 11, `Failed tasks: ${JSON.stringify(report.results.filter((r) => !r.pass))}`);
   assert.equal(report.passRate, 100);
   assert.ok(report.totalTokens > 0, 'Eval report must track token usage');
 });
