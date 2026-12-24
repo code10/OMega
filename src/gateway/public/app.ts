@@ -19,6 +19,7 @@ import { installGatewayFetchInterceptor } from './gatewayFetch.js';
 import { initLiveEvents } from './liveEvents.js';
 import { ACTION_ITEMS, MENTION_ITEMS, initInlineSuggestions } from './inlineSuggestions.js';
 import { initVoiceInput } from './voiceInput.js';
+import { initAttachmentMenus } from './attachments.js';
 
 const { getToken: getGatewayToken } = installGatewayFetchInterceptor();
 
@@ -833,167 +834,24 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function openPlusMenu() {
-    if (!plusPopoverMenu) return;
-    closeModelDropdown();
-    plusPopoverMenu.classList.add('open');
-    if (inputPlusBtn) {
-      inputPlusBtn.classList.add('active');
-      inputPlusBtn.setAttribute('aria-expanded', 'true');
-    }
-    closeInlineSuggestions();
-  }
-
-  function closePlusMenu() {
-    if (!plusPopoverMenu) return;
-    plusPopoverMenu.classList.remove('open');
-    if (inputPlusBtn) {
-      inputPlusBtn.classList.remove('active');
-      inputPlusBtn.setAttribute('aria-expanded', 'false');
-    }
-  }
-
-  // Close menus when clicking outside
-  document.addEventListener('click', (e) => {
-    const target = e.target as Node;
-    if (plusMenuWrap && !plusMenuWrap.contains(target)) {
-      closePlusMenu();
-    }
-    if (inlineSuggestionsPopover && !inlineSuggestionsPopover.contains(target) && promptInput !== target) {
-      closeInlineSuggestions();
-    }
+  const { openPlusMenu, closePlusMenu } = initAttachmentMenus({
+    plusPopoverMenu,
+    inputPlusBtn,
+    plusMenuWrap,
+    menuAddFile,
+    attachFileInput,
+    menuAddFolder,
+    attachFolderInput,
+    menuMentions,
+    menuActions,
+    menuBrowser,
+    promptInput,
+    attachedFiles,
+    renderAttachedChips,
+    updateSendBtnState,
+    closeModelDropdown,
+    getSuggestionHandlers: () => ({ insertTextAtCursor, showSuggestions, closeInlineSuggestions })
   });
-
-  // Add file action
-  if (menuAddFile && attachFileInput) {
-    menuAddFile.addEventListener('click', () => {
-      closePlusMenu();
-      attachFileInput.click();
-    });
-  }
-
-  if (attachFileInput) {
-    const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp|avif)$/i;
-    const BINARY_EXT_RE = /\.(pdf|zip|tar|gz|7z|rar|exe|dll|bin|mp3|mp4|wav|mov|avi|ico|woff2?|ttf|eot|safetensors|onnx|gguf)$/i;
-    const readAsDataUrl = (file: File): Promise<string> =>
-      new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result || ''));
-        reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
-        reader.readAsDataURL(file);
-      });
-
-    attachFileInput.addEventListener('change', async (e) => {
-      const input = e.target as HTMLInputElement;
-      const files = Array.from(input.files || []);
-      for (const file of files) {
-        const isImage = (file.type && file.type.startsWith('image/')) || IMAGE_EXT_RE.test(file.name);
-        const isBinary = isImage || BINARY_EXT_RE.test(file.name);
-        let content = '';
-        let data = '';
-        const mimeType = file.type || (isImage ? 'image/png' : 'application/octet-stream');
-
-        if (isImage && file.size < 10 * 1024 * 1024) {
-          try {
-            const dataUrl = await readAsDataUrl(file);
-            const commaIdx = dataUrl.indexOf(',');
-            data = commaIdx !== -1 ? dataUrl.slice(commaIdx + 1) : dataUrl;
-          } catch (_) { }
-        } else if (!isBinary && file.size < 512 * 1024) {
-          try {
-            content = await file.text();
-          } catch (_) { }
-        }
-        attachedFiles.push({
-          id: Math.random().toString(36).slice(2, 9),
-          name: file.name,
-          size: file.size,
-          type: mimeType,
-          isFolder: false,
-          isImage,
-          data,
-          content
-        });
-      }
-      attachFileInput.value = '';
-      renderAttachedChips();
-    });
-  }
-
-  // Add folder action
-  if (menuAddFolder && attachFolderInput) {
-    menuAddFolder.addEventListener('click', () => {
-      closePlusMenu();
-      attachFolderInput.click();
-    });
-  }
-
-  if (attachFolderInput) {
-    attachFolderInput.addEventListener('change', async (e) => {
-      const input = e.target as HTMLInputElement;
-      const files = Array.from(input.files || []);
-      if (files.length === 0) return;
-
-      const firstPath = files[0].webkitRelativePath || '';
-      const folderName = firstPath.split('/')[0] || 'folder';
-      let totalSize = 0;
-      let textFilesSummary: string[] = [];
-
-      for (const file of files) {
-        totalSize += file.size;
-        if (textFilesSummary.length < 25 && file.size < 256 * 1024) {
-          try {
-            const txt = await file.text();
-            textFilesSummary.push(`File: ${file.webkitRelativePath}\n${txt}`);
-          } catch (_) { }
-        }
-      }
-
-      attachedFiles.push({
-        id: Math.random().toString(36).slice(2, 9),
-        name: folderName,
-        size: totalSize,
-        isFolder: true,
-        filesCount: files.length,
-        content: textFilesSummary.join('\n\n')
-      });
-
-      attachFolderInput.value = '';
-      renderAttachedChips();
-    });
-  }
-
-  // Mentions action
-  if (menuMentions) {
-    menuMentions.addEventListener('click', () => {
-      closePlusMenu();
-      insertTextAtCursor('@');
-      showSuggestions('mentions');
-    });
-  }
-
-  // Actions command
-  if (menuActions) {
-    menuActions.addEventListener('click', () => {
-      closePlusMenu();
-      insertTextAtCursor('/');
-      showSuggestions('actions');
-    });
-  }
-
-  // Browser action
-  if (menuBrowser) {
-    menuBrowser.addEventListener('click', () => {
-      closePlusMenu();
-      if (!promptInput.value.trim()) {
-        promptInput.value = 'Browse ';
-      } else {
-        insertTextAtCursor(' Browse ');
-      }
-      promptInput.focus();
-      updateSendBtnState();
-    });
-  }
 
   const { insertTextAtCursor, showSuggestions, closeInlineSuggestions } = initInlineSuggestions({
     promptInput,

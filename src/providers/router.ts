@@ -22,6 +22,12 @@ import {
 import { executeHedgedChat } from './router/hedging.js';
 import { resolveDefaultModelForProvider, tryPrePrimaryRoutes, type PreRouteHost } from './router/preRoutes.js';
 import { executeFailoverChain, sleepWithSignal, waitAndResumeRateLimit, type FailoverHost } from './router/failover.js';
+import {
+  getOrCreatePooledProvider,
+  resolveProviderKeyId,
+  tryRotateSiblingApiKey,
+  handleScopedProviderFailure
+} from './router/providerPool.js';
 
 export { SessionBudgetLedger, ProviderHealthTracker, CandidateSelector };
 export type { BudgetPolicy, LatencyMetricMode, ProviderHealthMetrics };
@@ -281,56 +287,11 @@ export class ModelRouter {
   }
 
   _getOrCreateProvider(target: Record<string, any>, apiKeyOverride?: string) {
-    if (target.providerInstance && !apiKeyOverride) return target.providerInstance;
-    const pName = String(target.provider || '').toLowerCase();
-    const mName = target.model || this.getDefaultModelForProvider(pName);
-    let chosenKey = apiKeyOverride || target.apiKey;
-    if (!chosenKey && !ModelRouter.isLocalProvider(pName)) {
-      const pool = resolveProviderApiKeys(pName, this.config, target);
-      if (pool.length > 0) {
-        const keyIds = pool.map(hashApiKeyId);
-        const availIdx = this.health.selectAvailableKeyIndex(pName, keyIds);
-        if (availIdx >= 0) {
-          chosenKey = pool[availIdx];
-        }
-      }
-    }
-    const keySuffix = chosenKey ? `#${hashApiKeyId(chosenKey)}` : '';
-    const cacheKey = `${this._cooldownKey(pName, mName)}${keySuffix}`;
-    if (this.providerFactory === createProvider && this._providerCache.has(cacheKey)) {
-      return this._providerCache.get(cacheKey);
-    }
-    // Strip primary-provider-specific top-level overrides (`baseUrl`, `apiKey`, `model`, `headers`)
-    // when instantiating a different provider so credentials and endpoints never leak across providers.
-    const cfgProvider = String(this.config?.provider || '').toLowerCase();
-    const sameProvider = Boolean(cfgProvider && cfgProvider === pName);
-    const sanitizedBaseConfig: Record<string, any> = { ...this.config };
-    if (!sameProvider) {
-      delete sanitizedBaseConfig.provider;
-      delete sanitizedBaseConfig.model;
-      delete sanitizedBaseConfig.baseUrl;
-      delete sanitizedBaseConfig.apiKey;
-      delete sanitizedBaseConfig.headers;
-    }
-    const inst = this.providerFactory({
-      ...sanitizedBaseConfig,
-      ...target,
-      provider: pName,
-      model: mName,
-      ...(chosenKey ? { apiKey: chosenKey } : {})
-    });
-    if (this.providerFactory === createProvider) {
-      this._providerCache.set(cacheKey, inst);
-    }
-    return inst;
+    return getOrCreatePooledProvider(this, target, apiKeyOverride);
   }
 
   _resolveKeyId(providerInstance: any, candidate?: Record<string, any>): string | null {
-    const rawKey = providerInstance?.apiKey || candidate?.apiKey;
-    if (typeof rawKey === 'string' && rawKey.trim()) {
-      return hashApiKeyId(rawKey.trim());
-    }
-    return null;
+    return resolveProviderKeyId(providerInstance, candidate);
   }
 
   _tryRotateSiblingKey(
@@ -339,33 +300,7 @@ export class ModelRouter {
     currentKeyId: string | null,
     candidate?: Record<string, any>
   ): { providerInstance: RouterProviderLike; keyId: string; apiKey: string } | null {
-    const pName = String(providerName || '').toLowerCase();
-    if (ModelRouter.isLocalProvider(pName)) return null;
-    const pool = resolveProviderApiKeys(pName, this.config, candidate);
-    if (pool.length <= 1) return null;
-
-    const keyIds = pool.map(hashApiKeyId);
-    const curIdx = currentKeyId ? keyIds.indexOf(currentKeyId) : -1;
-    const startIdx = curIdx >= 0 ? (curIdx + 1) % pool.length : 0;
-    const nextIdx = this.health.selectAvailableKeyIndex(pName, keyIds, startIdx);
-    if (nextIdx < 0 || keyIds[nextIdx] === currentKeyId) return null;
-
-    const nextApiKey = pool[nextIdx];
-    const nextKeyId = keyIds[nextIdx];
-    const nextInst = this._getOrCreateProvider(
-      { ...candidate, provider: pName, model: modelName, providerInstance: null },
-      nextApiKey
-    );
-    this.stats.keyRotations++;
-    this.onEvent('key_rotated', {
-      provider: pName,
-      model: modelName,
-      fromKeyId: currentKeyId,
-      toKeyId: nextKeyId,
-      poolSize: pool.length,
-      timestamp: new Date().toISOString()
-    });
-    return { providerInstance: nextInst, keyId: nextKeyId, apiKey: nextApiKey };
+    return tryRotateSiblingApiKey(this, providerName, modelName, currentKeyId, candidate);
   }
 
   static isTerminalKeyError(err: any): boolean {
@@ -379,62 +314,7 @@ export class ModelRouter {
     err: any,
     candidate?: Record<string, any>
   ): void {
-    if (err?.rateLimit) {
-      this.health.recordRateLimitHeaders(providerName, modelName, err.rateLimit);
-    }
-    const status = Number(err?.status ?? err?.statusCode ?? 0);
-    const msg = String(err?.message || '');
-
-    // Layer 2 (Terminal): 401 / 402 / revoked / out-of-credits -> quarantine key, do not trip provider breaker
-    if (ModelRouter.isTerminalKeyError(err)) {
-      if (keyId) {
-        this.health.markKeyTerminal(providerName, keyId, status || 401, msg.slice(0, 200));
-        const pool = resolveProviderApiKeys(providerName, this.config, candidate);
-        const keyIds = pool.map(hashApiKeyId);
-        if (pool.length <= 1 || this.health.areAllKeysTerminal(providerName, keyIds)) {
-          this.health.markModelLockout(providerName, modelName, 300_000, status || 401, msg.slice(0, 200));
-        }
-      } else {
-        this.health.markModelLockout(providerName, modelName, 300_000, status || 401, msg.slice(0, 200));
-      }
-      return;
-    }
-
-    // Layer 2 (Rate Limit): bench this key; only cool down model if no sibling keys remain
-    if (ModelRouter.isRateLimitError(err)) {
-      if (keyId) {
-        this.health.markKeyCooldown(providerName, keyId, err.retryAfterMs);
-        const pool = resolveProviderApiKeys(providerName, this.config, candidate);
-        const keyIds = pool.map(hashApiKeyId);
-        if (pool.length <= 1 || this.health.selectAvailableKeyIndex(providerName, keyIds) < 0) {
-          this.markCooldown(providerName, modelName, err.retryAfterMs);
-        }
-      } else {
-        this.markCooldown(providerName, modelName, err.retryAfterMs);
-      }
-      return;
-    }
-
-    // Layer 3 (Model Lockout): 403 / 404 locks only that model, never the whole provider
-    if (status === 403 || status === 404) {
-      this.health.markModelLockout(providerName, modelName, undefined, status, msg.slice(0, 200));
-      return;
-    }
-
-    // Layer 1 (Provider Outage): 408 / 500 / 502 / 503 / 504 / 529
-    if (status === 408 || status === 500 || status === 502 || status === 503 || status === 504 || status === 529 || ModelRouter.isOverloadError(err)) {
-      this.health.recordProviderOutage(providerName, err.retryAfterMs);
-      if (status === 408 || status === 529 || ModelRouter.isOverloadError(err)) {
-        this.markCooldown(providerName, modelName, err.retryAfterMs || this.routingConfig.overloadCooldownMs || 8000);
-      } else {
-        this.recordFailure(providerName, modelName);
-      }
-      return;
-    }
-
-    if (!ModelRouter.isContextLimitError(err) && status !== 400) {
-      this.recordFailure(providerName, modelName);
-    }
+    handleScopedProviderFailure(this, providerName, modelName, keyId, err, candidate);
   }
 
   /**

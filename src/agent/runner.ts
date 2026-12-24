@@ -23,6 +23,7 @@ import {
   checkRepeatLoopBreaker,
   processToolExecutionResults
 } from './runnerStep.js';
+import { finalizeCompletedRun } from './runnerFinalize.js';
 import type { OMAgent } from '../agent.js';
 import type { AgentRunOptions, AgentRunResult, ChatMessage, ToolCall } from '../types.js';
 
@@ -686,92 +687,29 @@ export async function executeAgentRun(
       }
     }
 
-    if (currentStep >= maxSteps && !finalAnswer) {
-      finalAnswer = `[OM Notice] Reached maximum autonomous execution steps (${maxSteps}) without concluding.`;
-      agent.history.push({
-        role: 'assistant',
-        content: finalAnswer,
-        provider: activeTurnProvider,
-        model: activeTurnModel,
-        target: agent._getTarget(activeTurnProvider),
-        timestamp: new Date().toISOString()
-      });
-    }
-
-    const target = agent._getTarget(activeTurnProvider);
-    agent.answers.push({
+    const completion = await finalizeCompletedRun({
+      agent,
+      cpCtx,
       prompt,
-      answer: finalAnswer,
-      provider: activeTurnProvider,
-      requestedModel: agent.config.model,
-      model: activeTurnModel,
-      target,
-      fallbackUsed: fallbackEvents.length > 0,
+      finalAnswer,
+      activeTurnProvider,
+      activeTurnModel,
+      runUsage,
       fallbackEvents,
-      timestamp: new Date().toISOString(),
-      stepsCount: currentStep
-    });
-
-    agent.memory.saveSession(agent.sessionId, {
-      sessionId: agent.sessionId,
-      timestamp: new Date().toISOString(),
-      provider: activeTurnProvider,
-      model: activeTurnModel,
-      target,
-      usage: runUsage,
-      answers: agent.answers,
-      history: agent.history,
-      steps
-    });
-
-    persistRunCheckpoint(cpCtx, 'completed', { finishedAt: new Date().toISOString() });
-    agent.config.workspaceDir = originalWorkspaceDir;
-    const worktreeResult = finalizeRunWorktree(agent, activeWorktree, Boolean(options.autoMergeWorktree));
-    worktreeFinalized = true;
-
-    telemetry.flush({
-      runId,
-      provider: activeTurnProvider || agent.config.provider,
-      model: activeTurnModel || agent.config.model,
-      workspaceDir: agent.config.workspaceDir,
-      runWallStart,
-      steps: currentStep,
-      usage: runUsage,
-      success: true
-    });
-
-    const completion = {
-      content: finalAnswer,
-      answer: finalAnswer,
-      provider: activeTurnProvider,
-      model: activeTurnModel,
-      target,
-      usage: runUsage,
-      fallbackUsed: fallbackEvents.length > 0,
-      fallbackEvents,
-      selfHealed: healEvents.length > 0,
       healEvents,
-      ...(worktreeResult ? { worktree: worktreeResult } : {}),
-      ...(lastVerificationSummary ? { verification: lastVerificationSummary } : {}),
-      ...(isPlanMode ? { planMode: true } : {}),
-      answers: agent.answers,
       steps,
-      totalSteps: currentStep,
-      sessionId: agent.sessionId,
+      currentStep,
+      maxSteps,
       runId,
-      success: true
-    };
-
-    agent.emit('done', completion);
-    agent._recordActivity('done', {
-      sessionId: agent.sessionId,
-      runId,
-      provider: activeTurnProvider,
-      model: activeTurnModel,
-      totalSteps: currentStep,
-      fallbackUsed: fallbackEvents.length > 0
+      runWallStart,
+      originalWorkspaceDir,
+      activeWorktree,
+      autoMergeWorktree: Boolean(options.autoMergeWorktree),
+      telemetry,
+      lastVerificationSummary,
+      isPlanMode
     });
-    await agent.eventBus?.flush?.();
+    worktreeFinalized = true;
     return completion;
   } finally {
     await agent.eventBus?.flush?.();
