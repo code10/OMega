@@ -31,7 +31,10 @@ export function isPureConversationalPrompt(prompt: string): boolean {
   if (/\b(file|folder|dir|repo|code|bug|fix|edit|patch|write|read|run|exec|test|build|lint|git|commit|push|branch|install|search|grep|find|memory|remember|recall|email|gmail|browser|click|open|url|fetch|mcp|skill|agent|harness|benchmark|config|error|stack|trace|function|class|api|server|gateway|docker|ssh|terminal)\b/i.test(s)) {
     return false;
   }
-  return /^(?:hi|hey|hello|yo|sup|good\s+(?:morning|afternoon|evening|night)|thanks?(?:\s+you)?|thx|ok(?:ay)?|cool|nice|great|bye|goodbye|how\s+are\s+you|who\s+are\s+you|what(?:'s|\s+is)\s+up)\b/i.test(s);
+  if (/^(?:hi|hey|hello|yo|sup|good\s+(?:morning|afternoon|evening|night)|thanks?(?:(?:\s+you))?|thx|ok(?:ay)?|cool|nice|great|bye|goodbye|how\s+are\s+you|who\s+are\s+you|what(?:'s|\s+is)\s+up)\b/i.test(s)) {
+    return true;
+  }
+  return /^(?:what\s+is|calculate|compute|solve)\s+\d+(?:\.\d+)?\s*[+\-*/×÷^]\s*\d+(?:\.\d+)?(?:\s*[+\-*/×÷^]\s*\d+(?:\.\d+)?)*(?:\s*\?)?(?:\s+reply\s+with\s+(?:just|only)\s+the\s+(?:number|answer|result)\.?)?$/i.test(s);
 }
 
 /**

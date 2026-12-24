@@ -36,7 +36,7 @@ export const PROVIDER_CATALOG: Record<string, ProviderHelpInfo> = {
     id: 'gemini',
     displayName: 'Google Gemini',
     envVar: 'GEMINI_API_KEY',
-    defaultModel: 'gemini-2.5-flash',
+    defaultModel: 'gemini-3.5-flash',
     defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
     keyUrl: 'https://aistudio.google.com/apikey'
   },

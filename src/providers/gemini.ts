@@ -15,7 +15,7 @@ export class GeminiProvider extends BaseProvider {
   constructor(options: Record<string, any> = {}) {
     super({
       name: 'gemini',
-      model: options.model || process.env.OM_MODEL || 'gemini-3-flash-preview',
+      model: options.model || process.env.OM_MODEL || 'gemini-3.5-flash',
       baseUrl: options.baseUrl || 'https://generativelanguage.googleapis.com/v1beta'
     });
     this.apiKey = options.apiKey || process.env.GEMINI_API_KEY;

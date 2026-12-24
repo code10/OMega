@@ -538,7 +538,7 @@ export async function runEvalSuite(options: {
         workspaceDir,
         memoryDir,
         maxSteps: task.maxSteps ?? 6,
-        localToolProfile: 'full',
+        localToolProfile: task.category === 'assistant' ? 'full' : 'lite',
         systemOne: { enabled: false },
         security: {
           requireConfirmationForShell: false,

@@ -238,7 +238,7 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
   }
 
   const defaultModels: Record<string, string> = {
-    gemini: fileConfig.providers?.gemini?.model || 'gemini-3-flash-preview',
+    gemini: fileConfig.providers?.gemini?.model || 'gemini-3.5-flash',
     openai: fileConfig.providers?.openai?.model || 'gpt-4o',
     anthropic: fileConfig.providers?.anthropic?.model || 'claude-3-5-sonnet-20241022',
     openrouter: process.env.OPENROUTER_MODEL || fileConfig.providers?.openrouter?.model || 'openai/gpt-4o-mini',
@@ -309,8 +309,8 @@ export function loadConfig(overrides: OMAgentOptions = {}): OMConfig {
       maxRetries: 1,
       autoHandoffOnContextLimit: true,
       fallbackChain: [
-        { provider: 'gemini', model: 'gemini-3-flash-preview' },
-        { provider: 'gemini', model: 'gemini-3.1-flash-lite' },
+        { provider: 'gemini', model: 'gemini-3.5-flash' },
+        { provider: 'gemini', model: 'gemini-3.8-flash' },
         { provider: 'openai', model: 'gpt-4o' },
         { provider: 'anthropic', model: 'claude-3-5-sonnet-20241022' }
       ],

@@ -8,6 +8,7 @@ process.emitWarning = (warning, ...args) => {
 };
 
 const { runEvalSuite } = await import('../dist/eval/runner.js');
+const { loadEnv } = await import('../dist/config.js');
 
 const args = process.argv.slice(2);
 const getFlag = (name, fallback) => {
@@ -16,6 +17,9 @@ const getFlag = (name, fallback) => {
 };
 
 const provider = getFlag('--provider', 'mock');
+if (provider !== 'mock') {
+  loadEnv();
+}
 const model = getFlag('--model', provider === 'mock' ? 'mock-eval' : 'auto');
 const taskFilter = getFlag('--tasks', '');
 const minPassRate = Number(getFlag('--min-pass-rate', '80'));
